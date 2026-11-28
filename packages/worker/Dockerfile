@@ -5,7 +5,7 @@ FROM docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eeb
 # kubectl, for WORKSPACE_BACKEND=kubernetes (the worker runs `kubectl exec` into workspace pods). Same
 # named-stage trick so Dependabot tracks the tag; the official image is distroless, so only the binary is
 # taken. A client within one minor of the API server is supported, which covers managed clusters either side.
-FROM registry.k8s.io/kubectl:v1.37.2@sha256:fe049faa65ae483ac200009a949a68fa4c9985daea12c9cb1195c9c7965301fc AS kubectlcli
+FROM registry.k8s.io/kubectl:v1.37.3@sha256:82f06779a0dcd86225ffdb96c005418b9716093a39907a5ecf686d7a22e6b788 AS kubectlcli
 
 # ── Stage 1: Build ──
 FROM node:26-alpine@sha256:143494b1da2945f061539253adc65e4f1569ddf07da2d384c022c791a9d90a4a AS builder
