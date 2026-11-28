@@ -1,9 +1,12 @@
 services:
   watchtower:
-    # Pinned: an unpinned tag re-pulls whatever `latest` is on every restart,
-    # which for the container that redeploys the rest of the stack is the one
-    # place a surprise upgrade is least welcome. Dependabot bumps it.
-    image: containrrr/watchtower:${WATCHTOWER_VERSION:-1.7.1}
+    # nickfedor/watchtower is the maintained fork of containrrr/watchtower
+    # (archived 2025-12-17; last release 1.7.1, Nov 2023) — same
+    # `com.centurylinklabs.watchtower.*` labels and WATCHTOWER_* variables, so
+    # the swap is drop-in. Exact tag only, never a floating tag: this container
+    # is root-equivalent on the host through docker.sock. See
+    # conventions/docker-deploy.md § Watchtower.
+    image: nickfedor/watchtower:1.24.2
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
