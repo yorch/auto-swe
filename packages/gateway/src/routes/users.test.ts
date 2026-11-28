@@ -48,6 +48,10 @@ async function buildApp() {
 
   const mockPrisma = {
     $executeRaw: vi.fn().mockResolvedValue(1),
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray, id: string) =>
+      // A bulk close locks the open requests it will close, and gets their ids back.
+      strings.join('?').includes('team_join_requests') ? [{ id: 'jr-1' }] : [{ id }]
+    ),
     account: { create: vi.fn().mockResolvedValue({}) },
     configAuditLog: {
       create: vi.fn().mockResolvedValue({}),
@@ -1024,8 +1028,8 @@ describe('userRoutes', () => {
           [{ data: Record<string, unknown>; where: Record<string, unknown> }]
         >;
         expect(calls.map(([arg]) => arg.where)).toEqual([
-          { status: 'PENDING_TEAM', userId: USER_ID },
-          { status: 'PENDING_ORG', userId: USER_ID },
+          { id: { in: ['jr-1'] }, status: 'PENDING_TEAM' },
+          { id: { in: ['jr-1'] }, status: 'PENDING_ORG' },
         ]);
         expect(calls[0]?.[0].data).toMatchObject({
           closeReason: 'REQUESTER_DEACTIVATED',
@@ -1058,6 +1062,12 @@ describe('userRoutes', () => {
           order.push(`lock:${values.join(',')}`);
           return 1;
         });
+        (ctx.mockPrisma.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(
+          async (strings: TemplateStringsArray, id: string) => {
+            order.push(`row:${strings.join('?').includes('FROM users') ? 'user' : 'other'}:${id}`);
+            return [{ id }];
+          }
+        );
         ctx.mockPrisma.teamJoinRequest.updateManyAndReturn.mockImplementation(async () => {
           order.push('close');
           return [];
@@ -1069,9 +1079,11 @@ describe('userRoutes', () => {
           url: `/api/v1/users/${USER_ID}`,
         });
         expect(res.statusCode).toBe(200);
-        // The key is the one `createJoinRequest` takes, taken before the first close.
+        // The key is the one `createJoinRequest` takes, taken before the first close, then the
+        // account's own row (the lock order of `lib/lockOrder.ts`: the user row before request rows).
         expect(order[0]).toBe(`lock:join-request:${USER_ID}`);
-        expect(order).toContain('close');
+        expect(order[1]).toBe(`row:user:${USER_ID}`);
+        expect(order.indexOf('close')).toBeGreaterThan(1);
         ctx.mockPrisma.teamJoinRequest.updateManyAndReturn.mockReset();
         ctx.mockPrisma.teamJoinRequest.updateManyAndReturn.mockResolvedValue([]);
       });

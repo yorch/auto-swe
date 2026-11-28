@@ -10,7 +10,6 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Icon } from '@/components/ui/Icon';
 import { Skeleton } from '@/components/ui/LoadingState';
 import { QueryBoundary } from '@/components/ui/QueryBoundary';
-import { Select } from '@/components/ui/Select';
 import { SearchInput, Toolbar } from '@/components/ui/Toolbar';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useTeamDirectory } from '@/hooks/useJoinRequests';
@@ -19,11 +18,13 @@ import {
   type DirectoryTeam,
   directoryAction,
   directoryOrgOptions,
+  GOVERNS_NOTE,
   mergeOrgOptions,
 } from '@/lib/joinRequests';
 import { teamHref } from '@/lib/teamSpace';
 import { plural } from '@/lib/utils';
 import { CreateTeamDialog } from './CreateTeamDialog';
+import { OrganizationFilter } from './OrganizationFilter';
 import { RequestToJoinDialog } from './RequestToJoinDialog';
 
 /**
@@ -33,7 +34,9 @@ import { RequestToJoinDialog } from './RequestToJoinDialog';
  */
 export function TeamDirectoryView() {
   const [search, setSearch] = useState('');
-  const [orgId, setOrgId] = useState('');
+  // The chosen organization is kept whole: it may not be in any page the filter has loaded.
+  const [selectedOrg, setSelectedOrg] = useState<CreatableOrg | null>(null);
+  const orgId = selectedOrg?.id ?? '';
   const q = useDebouncedValue(search.trim(), 300);
   const directory = useTeamDirectory({ orgId, q });
   const [requesting, setRequesting] = useState<DirectoryTeam | null>(null);
@@ -68,6 +71,8 @@ export function TeamDirectoryView() {
       directoryOrgOptions({ creatable: creatableOrgs, known: orgs, listed: listedNow ?? listed }),
     [orgs, creatableOrgs, listedNow, listed]
   );
+  // More organizations than the first page lists: the filter searches the rest on the server.
+  const truncated = pages[0]?.organizationsTruncated === true;
   const filtering = q.length > 0 || orgId !== '';
 
   return (
@@ -88,17 +93,11 @@ export function TeamDirectoryView() {
           placeholder="Search teams…"
           value={search}
         />
-        {orgOptions.length > 1 && (
-          <Select
-            appearance="pill"
-            aria-label="Filter by organization"
-            onChange={setOrgId}
-            options={[
-              { label: 'All organizations', value: '' },
-              ...orgOptions.map((o) => ({ label: o.name, value: o.id })),
-            ]}
-            prefix="Organization"
-            value={orgId}
+        {(orgOptions.length > 1 || truncated || selectedOrg) && (
+          <OrganizationFilter
+            initial={orgOptions}
+            onChange={setSelectedOrg}
+            selected={selectedOrg}
           />
         )}
       </Toolbar>
@@ -130,7 +129,7 @@ export function TeamDirectoryView() {
                 <Button
                   onClick={() => {
                     setSearch('');
-                    setOrgId('');
+                    setSelectedOrg(null);
                   }}
                   size="sm"
                 >
@@ -192,7 +191,16 @@ function DirectoryRow({ onRequest, team }: { onRequest: () => void; team: Direct
             <p className="truncate text-xs text-paper-500">{team.orgName}</p>
           </div>
           {action.badge && (
-            <Badge tone={team.relationship === 'MEMBER' ? 'success' : 'warning'} variant="outline">
+            <Badge
+              tone={
+                team.relationship === 'MEMBER'
+                  ? 'success'
+                  : team.relationship === 'GOVERNS'
+                    ? 'info'
+                    : 'warning'
+              }
+              variant="outline"
+            >
               {action.badge}
             </Badge>
           )}
@@ -202,6 +210,9 @@ function DirectoryRow({ onRequest, team }: { onRequest: () => void; team: Direct
         >
           {team.description || 'No description'}
         </p>
+        {team.relationship === 'GOVERNS' && (
+          <p className="mt-2 text-xs text-paper-500">{GOVERNS_NOTE}</p>
+        )}
         <div className="mt-4 flex items-center justify-between gap-3 border-t border-ink-600 pt-3 text-xs text-paper-400">
           <span className="inline-flex items-center gap-1.5">
             <Icon className="text-paper-500" name="users" size={13} />
@@ -216,7 +227,7 @@ function DirectoryRow({ onRequest, team }: { onRequest: () => void; team: Direct
             >
               Request to join
             </Button>
-          ) : team.relationship === 'MEMBER' ? (
+          ) : action.canOpen ? (
             <Link
               aria-label={`Open ${team.name}`}
               className="text-accent-400 hover:underline"

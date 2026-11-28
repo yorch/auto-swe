@@ -50,7 +50,7 @@ library at `/agents`.
 | `appAssistant` | The dashboard's in-app assistant panel (`runAssistantTurn`), acting as the signed-in user; its read-only tools (`searchDocs`, `workflowInventory`, `getPageContext`, `describeApi`, `callApi`) are bound in code — see [architecture.md §5](./architecture.md#5-authentication) | `anthropic/claude-sonnet-5-5` |
 | `assistantTitler` | `nameAssistantConversation` — names an in-app assistant conversation from the user's first messages, alongside its turn; no tools | `anthropic/claude-haiku-4-5-20251001` |
 | `prTitler` | `resolvePrTitle` — picks the Conventional Commits type and a summary for a pull request title, from the request and the changed file paths, when a repository's format is `conventional` and no type is fixed; no tools; best-effort, so a failure falls back to `chore` rather than failing the run | `anthropic/claude-haiku-4-5-20251001` |
-| `orchestrator` | `runOrchestratorTurn`, the orchestration workflow's turn activity — talks to the launcher and records intents through four tools (`spawnAgent`, `messageAgent`, `cancelAgent`, `requestRepo`) that fixed code validates and applies; it reads children's results only as fenced, escaped data (`fenceChildResult`); no workspace tools, no MCP binding; not launchable as an agent run and never on an orchestration's own allowlist | `anthropic/claude-opus-5-5` |
+| `orchestrator` | `runOrchestratorTurn`, the orchestration workflow's turn activity — talks to the launcher and records intents through five tools (`spawnAgent`, `messageAgent`, `cancelAgent`, `requestRepo`, `proposeCampaign`) that fixed code validates and applies; it reads children's results only as fenced, escaped data (`fenceChildResult`); no workspace tools, no MCP binding; not launchable as an agent run and never on an orchestration's own allowlist | `anthropic/claude-opus-5-5` |
 | `runPlanRouter` | `routeRunPlan` — ranks the workflow templates a requester may launch for a stated goal, from each template's id, name and description (supplied by the gateway, which has already filtered by launch authorization); no tools; its answer is intersected with the supplied ids, so template text can reorder candidates but never add one | `anthropic/claude-haiku-4-5-20251001` |
 
 `assertConfigReady()` gates worker boot on the agents the **installed templates** can reach:
@@ -684,7 +684,8 @@ agent's `toolKeys` enable MCP as they do for its own connection (the agent's own
 add the union of their `Skill` and `Agent` tools (a `Skill` only for what a profile's
 own plugins declare, an `Agent` only in the foreground on the session's model), and stop stray processes
 and rewrite the profile directories from the snapshots before every turn (defence in depth: the
-container's own report of its files is never trusted). A profile's hook configuration is left out of the
+container's own report of its files is never trusted). A run that cannot establish a profile's pin relays none of that profile's plugin servers for the activity,
+and an `agent.plugin_mcp_skipped` event says why. A profile's hook configuration is left out of the
 container when its platform-wide hook switch is off: every auto-run source (hooks, frontmatter hooks in any markdown file of the plugin, monitors and LSP servers), with the run keeping the switch it pinned at its start. A plugin whose frontmatter cannot be read safely, including a skill or command whose frontmatter key is not a plain name, is refused with `PROFILE_HOOKS_UNREADABLE` ([harness-profiles.md §7](./harness-profiles.md#7-the-hook-switch)). On any other loop the run proceeds without the
 profiles and an `agent.profile_not_applicable` event says so; a profile that cannot be resolved fails a
 Claude Code run closed.
@@ -983,6 +984,21 @@ search when the Agent names it or the step pins KB snapshots, `browser_*` on an 
 grant, and the relayed MCP tools. `workerToolsFor` (`agents/sessionTools.ts`) decides the worker-side
 set once for both loops, so a grant that binds a tool on one binds it on the other rather than being
 remembered separately in each.
+
+**A trace row for every call.** Every tool call the model issues leaves one `AgentTrace` row,
+including the ones that never run. Ownership is fixed, so nothing is recorded twice: a refusal by
+`decide`, a worker tool's success by its own body, a browser call by the browser toolset (both
+outcomes), any other call that ran by `afterToolCall`, and everything else here. Two cases answer a call without running it — Pi rejects arguments **before**
+`beforeToolCall`, so no hook and no policy decision see it, and a call the policy allowed can still
+be stopped by the loop's abort check **after** that hook; both are recognised at the
+`tool_execution_end` event, which carries `durationMs` only when the tool ran. The whole batch is
+registered earlier still, from the assistant message (`message_end`), because a cancellation or a
+throw stops the loop before the rest of a batch is even prepared: whatever is left unrecorded when
+the turn ends gets a row then, saying whether it ran or the turn ended before it. Recording is best
+effort at that last step: if the tracer itself keeps failing, that row is the one the harness could
+not write, and the attempt is made again from what the loop reported once the turn ends. A model that reuses a call
+id inside one batch is outside every provider contract; each occurrence is accounted for, but the
+arguments and outcome attached to the repeats may come from a sibling.
 
 Pi resolves a tool's `path` itself before opening it: a leading `@` is dropped, a leading `~` is the
 loop's home directory (here the worker's), Unicode spaces are folded to ASCII, and a relative path is

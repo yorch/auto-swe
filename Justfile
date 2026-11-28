@@ -73,7 +73,7 @@ prod-pull:
 
 # Pull and start production with directly published host ports.
 prod-up: prod-pull
-    {{ prod }} up -d
+    {{ prod }} up -d --remove-orphans
 
 # Built from the base files only so teardown does not need the Traefik
 # domains; --remove-orphans catches overlay-only services (watchtower), and
@@ -83,7 +83,14 @@ prod-up: prod-pull
 # would replace COMPOSE_PROFILES and leave the others running.
 
 # Stop the production stack, whichever overlays started it.
+# Teardown deliberately needs no deploy secrets: `docker compose` interpolates
+# every `${VAR:?}` in the chain before it looks at the subcommand, so `down`
+# would otherwise demand the production values. The placeholders are overridden
+# by nothing and used by nothing — they only satisfy interpolation.
 prod-down:
+    POSTGRES_PASSWORD=teardown-placeholder JWT_SECRET=teardown-placeholder \
+    BETTER_AUTH_SECRET=teardown-placeholder CONFIG_ENCRYPTION_KEY=teardown-placeholder \
+    NEXT_PUBLIC_API_URL=teardown-placeholder \
     {{ prod }} --profile '*' down --remove-orphans
 
 # Follow production logs. Pass a service name to filter them.
@@ -101,14 +108,14 @@ prod-restart:
 # Pull and start production behind the external Traefik network.
 prod-traefik-up:
     {{ prod_traefik }} pull
-    {{ prod_traefik }} up -d
+    {{ prod_traefik }} up -d --remove-orphans
 
 # Pull and start production with opt-in Watchtower updates.
 prod-watchtower-up:
     {{ prod_watchtower }} pull
-    {{ prod_watchtower }} up -d
+    {{ prod_watchtower }} up -d --remove-orphans
 
 # Pull and start production behind Traefik with Watchtower updates enabled.
 prod-full-up:
     {{ prod_full }} pull
-    {{ prod_full }} up -d
+    {{ prod_full }} up -d --remove-orphans

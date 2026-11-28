@@ -2340,7 +2340,7 @@ action.
 
 **Verify.** The queries in the role-split entry above return no old values.
 
-### Join-request notification emails and per-organization directory scope (`<fixing commit SHA>`)
+### Join-request notification emails and per-organization directory scope (`456c74c`)
 
 **Affected.** Every deployment that runs migration `20261120100000_team_join_request_close_reason`, which
 the normal deployment migration step applies. Notifications are on by default, so no operator action is
@@ -2461,7 +2461,7 @@ instructions that assumed a skill's text was already in the system prompt.
 
 ---
 
-### Plugin MCP mappings: a new table, and a plugin's MCP servers are relayed only once mapped (`<fixing commit SHA>`)
+### Plugin MCP mappings: a new table, and a plugin's MCP servers are relayed only once mapped (`ce802844`)
 
 **Affected.** Any deployment that upgrades across migration `20261125000000_plugin_mcp_mappings`. The
 migration is additive: it creates the `plugin_mcp_mappings` table and changes no existing row.
@@ -2495,3 +2495,444 @@ Two further changes apply to every deployment, whether or not it maps a server:
 `mcpMappings`. After a mapping is saved, a run of an agent bound to that plugin records an
 `agent.plugin_mcp` event for the server, or an `agent.plugin_mcp_skipped` event with the reason it was not
 relayed.
+
+### Join-request notifications move to an outbox table; teams without Slack email their reviewers (`0702018`)
+
+**Affected.** Every deployment that runs migration `20261125100000_join_request_notifications`, which the
+normal deployment migration step applies, and where join requests are in use. The reviewer email is on by
+default, so a deployment with an SMTP or Resend transport configured for sign-in email starts emailing the
+active `LEAD` and `ADMIN` members of any team that has no usable Slack channel (no `slackNotifyChannel`, or
+no Slack bot token for it) each time someone asks to join. Teams with a usable Slack channel are unchanged:
+they get the Slack post and no email. Deployments without an email transport see no email.
+
+**What changes.** Notifications were sent after the request's transaction committed, and a failed send was
+only logged. They are now rows in `join_request_notifications`, written in the same transaction as the
+request or decision, and delivered by a poller in the gateway (see the next entry). The two new settings
+are `teams.joinRequestReviewerEmail` (default `true`) and `teams.joinRequestNotificationRetentionDays`
+(default `30`). Rows older than the retention are deleted once they are delivered, skipped or failed.
+Events that happened before the upgrade have no rows, so nothing is sent for them. A Slack bot token that
+cannot be decrypted counts as no usable channel, so the reviewers are emailed instead and the request is
+still created (logged at most once a minute, by error type only); a database error in that routing lookup
+fails the request instead. If a team's channel or token is removed after a request was created, the Slack
+row is skipped and the reviewers are not emailed for it.
+
+**Actions.**
+
+1. To keep the earlier behaviour for teams without a Slack channel (no email to their reviewers), set
+   `teams.joinRequestReviewerEmail` to `false` at `/admin/platform-settings`. To stop every join-request
+   notification, set `teams.joinRequestNotifications` to `false`; rows already queued are then skipped.
+2. Make sure the migration has run before the gateway of this build starts: the poller reads the new table.
+
+**Verify.** `SELECT to_regclass('join_request_notifications')` is not null. Open a join request to a team
+with no Slack channel while an email transport is configured: a row with `audience = 'TEAM_REVIEWERS'`
+appears and, within a few seconds, has `status = 'DELIVERED'`
+(`SELECT event, audience, status, attempts, last_error FROM join_request_notifications ORDER BY created_at DESC LIMIT 5`).
+With `teams.joinRequestReviewerEmail` set to `false` no such row is written.
+
+### Join-request notifications are queued and retried by the gateway (`0702018`)
+
+**Affected.** Every deployment that runs the gateway of this build. Several gateway replicas may run: each
+tick claims rows with `FOR UPDATE SKIP LOCKED`, and the row's `next_attempt_at` is its lease (10 minutes).
+The poller extends the lease before each row and before each recipient or Slack post with an update
+conditional on the value it holds; a poller that finds the value changed has lost the row, sends nothing
+further and records nothing. A row whose claimer crashed is taken again when its last extension ends.
+Delivery is at least once per recipient, not exactly once: a recipient is recorded in `reached` only after a
+transport accepted the message, and a recorded recipient is not sent again. An attempt with an unknown
+outcome (the 90 s per-message email deadline, a connection lost after the relay read the message, a Resend
+or Slack abort or lost answer, a crash between the send and the write, a lease lost in the middle of a send)
+can repeat that one recipient, up to 6 attempts; no other recipient is repeated. Sends are bounded (SMTP 15 s
+to connect, 15 s for the greeting, 30 s of socket silence; 90 s per message; 30 s for Resend; 2 s for a Slack
+post).
+
+**Clocks must agree.** The lease is evaluated on each gateway process's own clock (new rows take the
+database's). Keep the clocks of all gateway replicas in step: a replica more than about 8 minutes ahead
+treats rows another replica holds as due and takes them, and the recipient in flight is then emailed twice
+routinely. Closing a gateway waits up to 30 s for a running tick and releases the rows it had not started; a
+send still in flight can outlast that wait, and its row stays leased until the lease ends.
+
+**What changes.** A failed send is retried after 30 seconds, 2 minutes, 10 minutes, 1 hour and 6 hours,
+and the sixth failed attempt marks the row `FAILED`, about seven hours after the first. Each row records
+its status, attempts and a fixed error code (`transport_error`, `slack_error`, `transport_not_configured`,
+`no_recipients`, `request_state_changed`, `notifications_disabled` or `party_inactive`), never an address.
+A deployment with no email transport marks email rows `SKIPPED` with `transport_not_configured` at once,
+instead of retrying them, and the gateway logs one warning per process. A row that is `FAILED` stays until
+retention deletes it or a platform admin retries it. The poller deletes delivered, skipped and failed rows
+past `teams.joinRequestNotificationRetentionDays`, 500 a pass and at most once a minute, and never a
+`PENDING` row.
+
+**Skipped rows are final.** Only a `FAILED` row can be retried. A row skipped with
+`transport_not_configured` (or any other `SKIPPED` reason, `notifications_disabled` included) is not sent
+later, so an operator who configures SMTP, Resend or a Slack bot token after this upgrade does not receive
+the notices that were skipped before it, and turning `teams.joinRequestNotifications` back on replays
+nothing.
+
+**Actions.** None are required, and nothing is replayed for skipped rows. The requests behind them are still
+open in each team's review queue (and in the organization's Approvals panel), so reviewers can find them
+there; to see which were skipped, query `status = 'SKIPPED'` (below). To find failures, a platform admin calls
+`GET /api/v1/platform/join-request-notifications?status=FAILED` and re-queues a row with
+`POST /api/v1/platform/join-request-notifications/<id>/retry` (attempts reset, due at once; any other
+status is `409 NOTIFICATION_NOT_FAILED`; the re-queue and its audit row are one transaction, and
+recipients already reached are not resent). The CLI has `auto-swe notifications list --status=FAILED` and
+`notifications retry <id>`; there is no web page. In SQL:
+`SELECT id, event, audience, attempts, last_error FROM join_request_notifications WHERE status = 'FAILED'`
+(use `'SKIPPED'` to see rows that will not be retried).
+
+**Verify.** With the email transport disabled, create a join request to a team with reviewers: the row is
+`SKIPPED` with `last_error = 'transport_not_configured'`. With it enabled and then broken (a wrong SMTP
+host), the row shows `attempts = 1`, `status = 'PENDING'` and a later `next_attempt_at`.
+
+### Organizations can be deactivated, and a lock order replaces a launch deadlock (`0702018`)
+
+**Affected.** Deployments whose platform admins deactivate organizations, and deployments that saw
+`deadlock detected` errors from workflow launches or join-request approvals. No other action is needed.
+
+**What changes.** `PATCH /api/v1/platform/organizations/:orgId` (and the same route under
+`/api/v1/admin/organizations`) accepts `isActive` from a platform admin only. Deactivating closes the
+organization's open join requests (`REJECTED`, `ORGANIZATION_DEACTIVATED`; no cooldown, no notification),
+refuses the organization that owns the default team (`409 DEFAULT_ORGANIZATION`), and from then on
+approvals and rejections answer `409 ORGANIZATION_INACTIVE`, creating a team there answers
+`409 ORGANIZATION_INACTIVE`, and saving a `defaultTeamSlug` whose team is in it answers
+`409 DEFAULT_TEAM_ORGANIZATION_INACTIVE`. Team admins can still add members to the teams of an inactive
+organization, and the in-app assistant may call the route only after the user confirms. Reactivating
+reopens nothing. An organization that an operator
+deactivated directly in the database before this build keeps its open requests, and a decision on one is
+refused with `ORGANIZATION_INACTIVE`, until the organization is reactivated and deactivated through the API.
+Workflow launch, join approvals and the other membership writes now take their row locks in one order
+(`packages/gateway/src/lib/lockOrder.ts`), and a launch holds the launching user's row `FOR NO KEY UPDATE`.
+
+**Actions.** None. To close the requests of an organization that was deactivated by hand, reactivate it and
+deactivate it through the API.
+
+**Verify.** As a platform admin, deactivate a test organization: the response carries `isActive: false`, the
+audit row for the organization names `closedJoinRequests`, and
+`SELECT count(*) FROM team_join_requests r JOIN teams t ON t.id = r.team_id WHERE t.org_id = '<orgId>' AND r.status IN ('PENDING_TEAM', 'PENDING_ORG')`
+returns 0.
+
+### Plugin MCP servers wait for a pin, and bundle exports return `warnings` (`<fixing commit SHA>`)
+
+**Affected.** Deployments that map a plugin's MCP server (`plugin_mcp_mappings`), and tooling that reads the
+response of `POST /api/v1/platform/bundles/export`.
+
+**What changes.** A run's plugin MCP servers are relayed to an activity only when that run's profile pin can be
+established for the activity ([harness-profiles.md](./harness-profiles.md#17-plugin-mcp-servers)). Earlier builds
+relayed the live mappings when a run could not pin, for example when its run row was missing or its pin belonged
+to another execution. Such an activity relays none of the plugin's servers and records one
+`agent.plugin_mcp_skipped` event per plugin with a mapping, with server `*` and reason `run could not be pinned`,
+`pin belongs to another execution`, `pinned version differs`, `pin could not be written` or `pin could not be read`.
+The next activity tries again.
+
+The bundle export response carries a `warnings` array beside `data`: fixed-format strings, empty when no warning
+applies. The addition is additive, so a consumer that reads `data` is unaffected. The `bundles export` CLI prints
+each warning to stderr as `warning: <text>`; stdout stays the manifest.
+
+**Actions.** None for the bundle change. If a plugin's MCP tools are missing from a run, look for
+`agent.plugin_mcp_skipped` events on that run's trace with the reasons above; they name the cause.
+
+**Verify.** `POST /api/v1/platform/bundles/export` answers `{ data, warnings }`, with `warnings` an array in every
+response (empty when no warning applies).
+
+### SMTP can be required to use TLS; a closing gateway releases its row; the join-request `reached` hashes are keyed (`<fixing commit SHA>`)
+
+**Affected.** Every deployment of this build that sends email over SMTP or runs join-request
+notifications. Nothing changes for a deployment that leaves `SMTP_REQUIRE_TLS` unset, except the two
+behaviours below, which need no action.
+
+**What changes.**
+
+1. New environment variable `SMTP_REQUIRE_TLS` (off by default). When set to `true`, every SMTP send of
+   the gateway and the worker (sign-in and password-reset links, join-request notifications, report
+   digests) must be encrypted: port 465 stays implicit TLS and any other port must upgrade with STARTTLS,
+   or the send is refused before AUTH or any message is written. Without it, STARTTLS stays opportunistic
+   and a relay that lacks it, or an attacker who strips it, is used in plaintext, AUTH included. Any value
+   other than `false`, `0`, `no`, `off` or empty counts as on.
+2. A closing gateway aborts a send still in flight after a 5 s grace and writes the row back as due at once,
+   with no failed attempt counted, instead of leaving it leased for 10 minutes. The aborted recipient is not
+   recorded and is sent again, so it can receive one extra copy; no recipient is lost.
+3. The `reached` set of a join-request notification row now holds keyed hashes (`k1:` plus 32 hex digits of an
+   HMAC-SHA256 whose key is derived from `CONFIG_ENCRYPTION_KEY`) instead of the unsalted SHA-256 hashes of
+   earlier builds. Rows queued before the upgrade keep their old entries, which are still honoured, so no
+   recipient they had reached is emailed again. Only the keyed form is written, and the old entries leave the
+   table with the row when the retention purge deletes it (`teams.joinRequestNotificationRetentionDays`).
+
+**Actions.**
+
+- To require TLS, set `SMTP_REQUIRE_TLS=true` on the gateway and the worker and restart both. Confirm first
+  that the relay offers STARTTLS on its port (or use 465): a relay that does not will then refuse every send,
+  sign-in email included. A plain-SMTP relay on a trusted network must leave the switch off.
+- Rotating `CONFIG_ENCRYPTION_KEY`: keep the old key as `CONFIG_ENCRYPTION_KEY_PREVIOUS` for the rotation, as
+  the rotation procedure already says. If it is dropped while a join-request notification is still pending,
+  that row sends one more copy to each recipient it had already reached under the old key. No recipient is
+  lost.
+- To remove old unkeyed hashes before their retention ends, delete finished rows early:
+  `DELETE FROM join_request_notifications WHERE status IN ('DELIVERED', 'SKIPPED', 'FAILED')`.
+
+**Verify.** With `SMTP_REQUIRE_TLS=true` against a relay without STARTTLS, a magic-link request fails and the
+gateway logs `Cannot deliver magic-link email`, and a join-request email row shows `last_error = 'transport_error'`.
+A row delivered after the upgrade has `reached` entries beginning `k1:`
+(`SELECT reached FROM join_request_notifications ORDER BY created_at DESC LIMIT 1`).
+
+### The default organization follows the default team, and lock order covers more writers (`<fixing commit SHA>`)
+
+**Affected when.** The deployment's `defaultTeamSlug` names a team that lives in an organization other than the one slugged `default`, or a deployment runs more than one gateway replica during an upgrade.
+
+**What changed.**
+
+1. `POST /api/v1/teams` without an `orgId` now creates the team in the organization that owns the default team (the one `defaultTeamSlug` names), falling back to the organization slugged `default` only when no such team exists. Before, it always used the organization slugged `default`. The `org.teams.create` check moves with it: a caller who administers only the `default` organization is refused for a team created without an `orgId` when the default team is elsewhere. The refusal to deactivate "the default organization" follows the same definition, so the `default` organization can be deactivated once it no longer owns the default team.
+2. Bulk closes of join requests (a deactivated user, team or organization), repository moves and share edits, service-principal edits, device approval and orchestration wakes take their row locks through one documented order. During a rolling upgrade, an old replica and a new one can lock the same join-request rows in different orders, and one request can then fail with a deadlock error (`40P01`, HTTP 500). A retry succeeds.
+
+**Actions.**
+
+- Check `SELECT o.slug FROM teams t JOIN organizations o ON o.id = t.org_id WHERE t.slug = (SELECT default_team_slug FROM workflow_defaults WHERE id = 'default')`. If it is not `default`, team creation without an `orgId` now lands in that organization; send an explicit `orgId` where the old behaviour is wanted.
+- Roll gateway replicas without long overlap, and retry a request that fails with a deadlock error during the overlap.
+
+**Verify.** With the default team in another organization, `POST /api/v1/teams` with no `orgId` returns a team whose `orgId` is that organization's.
+
+---
+
+### Platform role on member responses is withheld from callers who cannot manage users (`<fixing commit SHA>`)
+
+**Affected.** Integrations and scripts that read the platform role (`user.role`) from `GET /api/v1/teams/:id/members`, from the `memberships` of `GET /api/v1/teams/:id`, or from `GET /api/v1/platform/organizations/:orgId/members` (and its `/api/v1/admin/organizations` alias), and that call those routes as a person who does not hold `platform.users.manage`. A caller who holds it, which in practice means a platform admin, is unaffected.
+
+**What changes.** The `role` key of each member's `user` is returned only to a caller who holds `platform.users.manage`. For any other caller the key is absent, not null or a placeholder. The team and organization roles on the membership rows are unchanged.
+
+**Actions.** A script that needs the platform role must run with a token that holds `platform.users.manage`, or stop reading the field. Treat an absent `role` as unknown, not as `USER`.
+
+**Verify.** Call `GET /api/v1/teams/<teamId>/members` with a token for a team member who is not a platform admin: no `user` object carries a `role` key. Repeat the call with a platform admin's token: each `user` carries `role`.
+
+### Campaign tracking: three additive migrations, a backfill of finished campaigns (`<fixing commit SHA>`)
+
+**Affected.** Every deployment that runs the migrations `20261125200000_campaign_goal_enum_values`,
+`20261125200100_campaign_goal_tracking` and `20261125210000_orchestration_campaign_proposal`, which the
+normal deployment migration step applies. Nothing is dropped, and every existing campaign keeps running as it
+did.
+
+**What changes.** The migrations are three on purpose. PostgreSQL refuses to use an enum value that was added
+in the same transaction, so the new enum values are added alone and the next migration uses them.
+
+1. `20261125200000_campaign_goal_enum_values` adds the campaign states `ACTIVE`, `PLANNING`, `PAUSED` and
+   `MONITORING`, and the target states `BLOCKED`, `MERGED`, `SATISFIED` and `NEEDS_ATTENTION`. The retired
+   values (`RUNNING`, `COMPLETED_WITH_FAILURES`, `NOT_AFFECTED`, `FAILED`) stay in the enums.
+2. `20261125200100_campaign_goal_tracking` adds the plan, gate, scope, limit, budget, expiry and launcher
+   columns to `campaigns`, the brief, `depends_on`, evidence, regression, stale and last-checked columns to
+   `campaign_targets` (`depends_on` is `NOT NULL` with an empty default, set after the backfill), and the
+   tables `campaign_attempts` and `campaign_proposals`. Every existing campaign
+   reads `workflow_kind = 'LEGACY'`. It then backfills: `launched_by_id` takes the value of `created_by_id`;
+   every target that started a child becomes attempt 1 with that child's workflow ID, path, verification and
+   outcome; and the targets of campaigns that are **already in a final state** (`COMPLETED`,
+   `COMPLETED_WITH_FAILURES`, `CANCELLED`, `FAILED_TO_START`) are remapped, and only those: `NOT_AFFECTED` becomes `SATISFIED`
+   with `evidence = {"kind":"initial"}`, and `FAILED` becomes `NEEDS_ATTENTION`. `PR_OPENED` stays. A campaign
+   still `STARTING`, `RUNNING` or `CANCELLING` keeps the target values the earlier workflow reads and writes,
+   and a campaign that finished before the migration is not reopened or reconciled.
+3. `20261125210000_orchestration_campaign_proposal` adds `CAMPAIGN_PROPOSAL` to `OrchestrationMessageKind`,
+   which the orchestrator's campaign proposals use. It, too, is alone, for the same reason.
+
+**Actions.**
+
+1. Apply the migrations before the gateway and the worker of this build start. The deployment migration step
+   (`yarn db:deploy`) applies them in order, one transaction each. If you apply the SQL by hand, run each file
+   in its own transaction and in filename order, and do not merge the first two.
+2. Nothing else is required; no environment variable changes. The backfill reads `campaign_targets` once, so a
+   deployment with an unusually large table should expect the second migration to take longer than the usual.
+
+**Verify.**
+`SELECT enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = 'CampaignState' ORDER BY e.enumsortorder`
+lists `ACTIVE`, `PLANNING`, `PAUSED` and `MONITORING`;
+`SELECT count(*) FROM campaigns WHERE workflow_kind <> 'LEGACY'` returns 0 until the reconciler is enabled
+(next entries); the number of rows in `campaign_attempts` equals
+`SELECT count(*) FROM campaign_targets WHERE child_workflow_id IS NOT NULL`; and
+`SELECT count(*) FROM campaign_targets t JOIN campaigns c ON c.id = t.campaign_id WHERE t.state IN ('NOT_AFFECTED', 'FAILED') AND c.state IN ('COMPLETED', 'COMPLETED_WITH_FAILURES', 'CANCELLED', 'FAILED_TO_START')`
+returns 0.
+
+### Campaign settings: the reconciler is off until an administrator turns it on (`<fixing commit SHA>`)
+
+**Affected.** Every deployment, because the settings exist with defaults everywhere. A deployment that wants
+tracked campaigns, or epics launched as planned campaigns, must act. A deployment that does nothing keeps
+launching campaigns and epics exactly as before.
+
+**What changes.** Five settings join `workflow.campaignsEnabled`, `workflow.campaignMaxTargets` and
+`workflow.campaignMaxParallelChildren` in the `workflow` group. All are overridable at team and organization
+scope, written by an administrator, and not pinned to a run.
+
+| Setting | Default |
+|---|---|
+| `workflow.campaignReconciler` | off |
+| `workflow.campaignMaxOpenPullRequests` | 10 (also the ceiling, 1 to 100) |
+| `workflow.campaignStaleAfterDays` | 14 |
+| `workflow.campaignRescanIntervalHours` | 24 |
+| `workflow.campaignLifetimeDays` | 90 |
+
+`workflow.campaignReconciler` decides, at **launch**, which workflow a campaign runs on, and the choice is
+recorded on the campaign. With it off, `POST /api/v1/campaigns` launches the campaign workflow, refuses the
+inputs only the reconciler honours (`plan: PLANNED`, `gate`, `scope`, the limits, `budgetUsd`, `lifetimeDays`,
+and an `@2` recipe) with `400 CAMPAIGN_RECONCILER_REQUIRED`, and the control routes (pause, resume, retry,
+take-over, add and remove targets, confirm) answer `409 CAMPAIGN_NOT_RECONCILED` for the campaigns it launched.
+With it on, `POST /api/v1/epics` launches an epic as a planned campaign, but only when
+`workflow.campaignsEnabled` is on for the team that owns the first repository listed and for every
+repository's team, and the repositories fit `workflow.campaignMaxTargets`; otherwise the epic runs on the epic
+workflow as before.
+
+**Actions.** To use the reconciler for a team, first complete the rollout in the next entry (the gateway and the
+worker on this build), then, at `/admin/platform-settings`, set `workflow.campaignReconciler` to on at that
+team's scope (or its organization's, or GLOBAL). For epics also set `workflow.campaignsEnabled` on for every
+team whose repositories epics name; it is off by default and an epic that meets a team with it off silently
+takes the epic path. Adjust the other four where the defaults do not suit. Turning the setting on or off
+moves no running campaign or epic.
+
+**Verify.** With the setting on, a lead of the owning team calls `POST /api/v1/campaigns` with
+`"plan": "PLANNED"` and a brief: it answers `201` with `"state": "PLANNING"`. With the setting off the same
+call answers `400 CAMPAIGN_RECONCILER_REQUIRED`. `SELECT workflow_kind, count(*) FROM campaigns GROUP BY 1`
+shows `RECONCILER` rows only from the launches made after the setting was turned on.
+
+### Campaign API: counts change shape, and `PR_OPENED` is no longer final for reconciled campaigns (`<fixing commit SHA>`)
+
+**Affected.** Scripts, dashboards and other clients that call `GET /api/v1/campaigns` or
+`GET /api/v1/campaigns/:id` and read `counts`, a target's `state` or a campaign's `state`, and any web build
+older than the gateway.
+
+**What changes.** `counts` was an object keyed by target state name (`PENDING`, `RUNNING`, `PR_OPENED`,
+`NOT_AFFECTED`, `FAILED`, `SKIPPED`, `CANCELLED`). It is now
+`{ total, pending, blocked, running, prOpened, merged, satisfied, needsAttention, skipped, cancelled }`, for
+every campaign, legacy included. The retired values are folded in: `NOT_AFFECTED` counts as `satisfied` and
+`FAILED` as `needsAttention`. The backfill (first entry) rewrites the targets of already-finished campaigns the
+same way, so `GET /api/v1/campaigns/:id` shows `SATISFIED` and `NEEDS_ATTENTION` where it showed
+`NOT_AFFECTED` and `FAILED`. A campaign that launched on the campaign workflow keeps those values on its
+targets until it finishes, and `PR_OPENED` is still final for it. For a reconciled campaign `PR_OPENED` is
+not final: the target moves on to `MERGED` and `SATISFIED`, or to `NEEDS_ATTENTION`. A reconciled campaign with
+no check (no recipe, an `@1` recipe, or a planned campaign) has no step after the merge, so `MERGED` is final
+for it and the campaign completes when its pull requests have merged. The campaign states
+`ACTIVE`, `PLANNING`, `PAUSED` and `MONITORING` exist for reconciled campaigns, which never end
+`COMPLETED_WITH_FAILURES`: a target that needs a person keeps the campaign `ACTIVE`. The list accepts a `plan`
+filter, and summaries carry `plan`, `gate`, `workflowKind`, `pausedReason` and `expiresAt`.
+
+**Actions.** Update every consumer to the camelCase counts, and treat `COMPLETED`, `COMPLETED_WITH_FAILURES`,
+`CANCELLED` and `FAILED_TO_START` as the final states (a `MONITORING` campaign is satisfied everywhere and still
+watching, not finished). A client that waited for every target to be `PR_OPENED` or `NOT_AFFECTED` as the end
+state must wait for `SATISFIED` (or `MERGED` for a campaign with no check), or for the campaign's own final state. Deploy the web build with the gateway:
+an older dashboard reads `counts.PR_OPENED` and shows zeros.
+
+**Verify.** `GET /api/v1/campaigns` answers rows whose `counts` has a `total` key, and a campaign finished
+before the upgrade shows no `NOT_AFFECTED` or `FAILED` target.
+
+### Campaign tokens: the gateway and the worker must be deployed together (`<fixing commit SHA>`)
+
+**Affected.** Every deployment that turns on `workflow.campaignReconciler` (or whose epics then launch as
+campaigns). Until then nothing calls the new route and nothing changes.
+
+**What changes.** A reconciled campaign starts each attempt through the gateway:
+`POST /api/v1/campaigns/:id/targets/:targetId/attempts`. The worker authenticates with a per-call **campaign
+token**, a `camp_` value valid for two minutes, scoped to one campaign, one target and one call, signed with a
+key derived from `CONFIG_ENCRYPTION_KEY` under its own derivation (an orchestration token never verifies as
+one). The route accepts no other credential. A gateway that does not have the route answers `404` to a
+worker that calls it, and a worker without `CampaignReconcilerWorkflow` registered leaves a campaign
+launched by a newer gateway with no worker to run it, so it sits in `STARTING`.
+
+**Actions.**
+
+1. Deploy the gateway and the worker of this build together, and confirm both run it (`printenv COMMIT_HASH`
+   in each container) before turning the setting on. With it off, either may be upgraded first.
+2. The gateway and the worker must share `CONFIG_ENCRYPTION_KEY` and its version, as for orchestration tokens;
+   during a rotation the previous key stays loaded on both.
+3. The worker reaches the gateway at `API_INTERNAL_URL`, as for orchestrations; no new variable is needed.
+4. If a log pipeline masks the `orch_` token prefix, mask `camp_` the same way. The worker already masks it in
+   its own errors.
+
+**Verify.** Launch a uniform campaign for a repository of the team: its target is `RUNNING` within a pass and
+the campaign's audit log has an `UPDATE` row with no actor naming the attempt. A worker that cannot reach the
+gateway logs `the gateway could not start the attempt` and the campaign's first target stays `PENDING`.
+
+### The earlier campaign and epic workflows stay registered; running ones finish where they started (`<fixing commit SHA>`)
+
+**Affected.** Every deployment with a campaign or an epic running at the upgrade, and anyone who plans to remove
+the registration of `CampaignWorkflow` or `EpicOrchestratorWorkflow` from a later build.
+
+**What changes.** Both workflows remain registered, with their replay fixtures, because an execution that
+started on one runs to the end on it: a campaign launched with `workflow.campaignReconciler` off finishes on
+`CampaignWorkflow` (at most 30 days after it started), and an epic launched on the epic workflow finishes on
+`EpicOrchestratorWorkflow`. Turning the setting on moves neither, and turning it off later moves no reconciled
+campaign back; a reconciled campaign keeps its pause, resume and take-over controls whatever the setting says.
+
+**Actions.** Do not remove either registration until both queries return 0 and no execution of the type is
+still running. A legacy campaign stuck in `CANCELLING` with no execution is counted until it is cancelled again
+(`POST /api/v1/campaigns/:id/cancel` closes it).
+
+```sql
+-- campaigns still on the campaign workflow
+SELECT count(*) FROM campaigns
+WHERE workflow_kind = 'LEGACY' AND state IN ('STARTING', 'RUNNING', 'CANCELLING');
+
+-- epics still on the epic workflow
+SELECT count(*) FROM active_workflows
+WHERE temporal_workflow_id LIKE 'epic-%' AND parent_workflow_id IS NULL
+  AND current_status IN ('STARTING', 'PLANNING', 'FANNING_OUT');
+```
+
+**Verify.** In the Temporal admin tools,
+`temporal workflow list --query 'WorkflowType = "CampaignWorkflow" AND ExecutionStatus = "Running"'` returns
+nothing once the first query is 0 (and the same for `EpicOrchestratorWorkflow` against the second).
+
+### Campaign planning failures and discovery records: one additive migration (`<fixing commit SHA>`)
+
+**Affected.** Every deployment that runs the migration `20261125220000_campaign_plan_failure_and_discovery_checks`,
+which the normal deployment migration step applies. Nothing is dropped and no existing row changes.
+
+**What changes.** The migration adds two nullable columns to `campaigns`, `plan_failed_at` and
+`plan_failure_reason`, which record why the planner produced no plan for a planned campaign, and the table
+`campaign_discovery_checks` (campaign, repository, base sha, time; unique per campaign and repository, deleted
+with either), which lets discovery skip a repository it found satisfied while that repository's base branch is
+unchanged. The columns are null and the table is empty until a worker of this build writes them.
+
+**Actions.** None. No environment variable or setting changes.
+
+**Verify.**
+`SELECT column_name FROM information_schema.columns WHERE table_name = 'campaigns' AND column_name IN ('plan_failed_at', 'plan_failure_reason')`
+returns both rows, and `SELECT count(*) FROM campaign_discovery_checks` answers without an error.
+
+### Campaign rescan floor, plan editing and the stale-pull-request notice (`<fixing commit SHA>`)
+
+**Affected.** Every deployment that runs reconciled campaigns (`workflow.campaignReconciler` on). A team whose
+`slackNotifyChannel` is set and for which a Slack bot token resolves will see new Slack messages. Nothing else
+needs action.
+
+**What changes.**
+
+- The setting `workflow.campaignRescanFloorHours` (default 1, 1 to 720, overridable at team and organization
+  scope, written by an administrator) is the shortest interval a campaign may re-check at. A launch that asks for
+  a shorter `rescanIntervalHours` is refused with `400 CAMPAIGN_RESCAN_TOO_FREQUENT`, and a campaign already
+  running with an interval below the floor re-checks at the floor from its next pass. The default of 1 changes
+  no campaign launched with the default interval of 24 or any interval of 1 hour or more.
+- Routes are added: `PATCH /api/v1/campaigns/:id/targets/:targetId` (the launcher edits a brief and upstreams
+  while the campaign is `PLANNING`) and `DELETE /api/v1/campaigns/:id/targets/:targetId/dependencies/:upstreamId`
+  (remove an upstream from a running campaign's target). `POST /api/v1/campaigns/:id/targets` now answers
+  `409 CAMPAIGN_PLANNING` for a campaign still `PLANNING`, and a resume answers `409 LAUNCHER_UNAVAILABLE` when the
+  launcher left the organization or no longer leads the owning team, as the attempt route already did. The in-app
+  assistant is refused both new routes.
+- A control action (not cancel) or pull-request event sent to a reconciled campaign whose workflow is not running
+  now starts the workflow again from the campaign's rows.
+- When a pass finds one or more of a campaign's draft pull requests newly stale, the worker posts one digest
+  message for the pass to the owning team's Slack notification channel (`Team.slackNotifyChannel`). It names only
+  repositories of the owning team or shared with it (at most 10, then "and N more") and counts the rest without
+  naming them.
+
+**Actions.** None are required. To keep stale pull requests from producing Slack messages, leave the owning
+teams' Slack notification channel unset; the same channel also receives the team's other notices, so unsetting it
+stops those too. To allow shorter re-check intervals on a team, lower `workflow.campaignRescanFloorHours` at that
+team's scope (the floor cannot go below 1); to forbid them, raise it.
+
+**Verify.** `/admin/platform-settings` lists `workflow.campaignRescanFloorHours` at 1. A `POST /api/v1/campaigns` with `rescanIntervalHours` below the configured floor answers
+`400 CAMPAIGN_RESCAN_TOO_FREQUENT`.
+
+### Campaign regression limit is a setting (`<fixing commit SHA>`)
+
+**Affected.** Every deployment that runs reconciled campaigns (`workflow.campaignReconciler` on). Nothing needs
+action.
+
+**What changes.** The number of times a satisfied target's check may regress before the target needs a person is
+the setting `workflow.campaignRegressionLimit` (1 to 20, default 3, overridable at team and organization scope,
+written by an administrator), resolved for the owning team on every check. The default equals the limit that was
+built in, so a campaign behaves as before until an administrator changes the setting, and a change reaches
+campaigns already running.
+
+**Actions.** None. To allow more or fewer regressions on a team, set the value at that team's scope in
+`/admin/platform-settings`.
+
+**Verify.** `/admin/platform-settings` lists `workflow.campaignRegressionLimit` at 3.

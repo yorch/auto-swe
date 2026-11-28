@@ -20,9 +20,11 @@ import { type AuditContext, auditContextOf } from '../lib/auditContext.js';
 import { writeAuditLog } from '../lib/auditLog.js';
 import { actorOf, can, replyRefusal } from '../lib/authz.js';
 import { sendConflict } from '../lib/conflict.js';
+import { resolveDefaultOrganizationId } from '../lib/defaultOrganization.js';
 import { loadEgressReadiness } from '../lib/egressReadiness.js';
 import { sendError } from '../lib/httpErrors.js';
 import { inviteUser } from '../lib/inviteUser.js';
+import { lockOrganizations, lockOrgThenTeam, lockTeams } from '../lib/lockOrder.js';
 import { asPlatformAdmin } from '../lib/platformAdminScope.js';
 import { isUniqueConstraintError } from '../lib/prismaErrors.js';
 import { booleanQueryParam } from '../lib/queryParams.js';
@@ -62,7 +64,7 @@ const CreateTeamSchema = z.object({
   adminUserId: z.string().uuid().optional(),
   description: z.string().max(500).default(''),
   name: z.string().min(1).max(100),
-  /** P5: owning organization. Defaults to the 'default' org when omitted. */
+  /** P5: owning organization. Defaults to the default organization (the one that owns the default team) when omitted. */
   orgId: z.string().uuid().optional(),
   slug: z
     .string()
@@ -72,6 +74,14 @@ const CreateTeamSchema = z.object({
 });
 
 class OrganizationMemberRequired extends Error {}
+
+/**
+ * The organization was deactivated, as read under its row lock: no team is created in it. An
+ * organization's administrators keep administering it (members, invitations), but a team created
+ * after the deactivation closed its teams' requests would be a new team in an organization that
+ * accepts no new work.
+ */
+export class OrganizationInactive extends Error {}
 
 /** A self-service creator already has as many teams as `teams.maxCreatedPerUser` allows. */
 export class TeamLimitReached extends Error {}
@@ -137,9 +147,18 @@ export async function createTeam(
       // so two creations by the same person serialize here before either counts.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`team-create:${actor.sub}`}, 0))`;
     }
-    // CLAUDE.md §7 exception: the organization lock serializes the first admin's membership checks
-    // with an organization removal, which deletes team memberships under the same lock.
-    await tx.$executeRaw`SELECT 1 FROM organizations WHERE id = ${orgId}::uuid FOR UPDATE`;
+    // The organization lock serializes the first admin's membership checks with an organization
+    // removal, which deletes team memberships under the same lock.
+    await lockOrganizations(tx, [orgId]);
+    // Read under the lock, so a deactivation that committed while this waited has taken effect, and
+    // one that comes next waits for this team to exist.
+    const owner = await tx.organization.findUnique({
+      select: { isActive: true },
+      where: { id: orgId },
+    });
+    if (!owner?.isActive) {
+      throw new OrganizationInactive();
+    }
     if (selfService && (await countCreatedTeams(tx, actor.sub)) >= selfService.limit) {
       throw new TeamLimitReached();
     }
@@ -246,6 +265,14 @@ export const orgTeamRoutes: FastifyPluginAsync = async (fastify) => {
         const team = await createTeam(fastify, actor, request.body, org.id, context, selfService);
         return reply.status(201).send({ data: team });
       } catch (err) {
+        if (err instanceof OrganizationInactive) {
+          return sendError(
+            reply,
+            409,
+            'ORGANIZATION_INACTIVE',
+            'The organization is not active, so it accepts no new teams'
+          );
+        }
         if (err instanceof TeamLimitReached) {
           return sendError(
             reply,
@@ -346,6 +373,38 @@ function guardTeamMembershipChange(
   return null;
 }
 
+/** A team membership row without the member's platform role. */
+function withoutPlatformRole<T extends { user: { role: string } }>(
+  member: T
+): Omit<T, 'user'> & { user: Omit<T['user'], 'role'> } {
+  const { user, ...rest } = member;
+  const { role: _platformRole, ...userRest } = user;
+  return { ...rest, user: userRest as Omit<T['user'], 'role'> };
+}
+
+/**
+ * `removesAdmin` for `applyMembershipChange`, decided from the membership row as it is under the
+ * team lock (null when the row is gone).
+ */
+function removesAdminOfRow(
+  membershipId: string,
+  action: 'delete' | 'update',
+  newRole?: string
+): (db: Prisma.TransactionClient) => Promise<boolean | null> {
+  return async (db) => {
+    const current = await db.teamMembership.findUnique({
+      select: { role: true },
+      where: { id: membershipId },
+    });
+    return current ? removesTeamAdmin(current.role, action, newRole) : null;
+  };
+}
+
+const MEMBER_GONE: TeamGuardResult = {
+  code: 'MEMBER_GONE',
+  message: 'Membership no longer exists',
+};
+
 const LAST_TEAM_ADMIN: TeamGuardResult = {
   code: 'LAST_TEAM_ADMIN',
   message: 'Cannot remove or demote the last team admin',
@@ -373,7 +432,13 @@ function removesTeamAdmin(
 async function applyMembershipChange<T>(
   prisma: FastifyInstance['prisma'],
   teamId: string,
-  removesAdmin: boolean,
+  /**
+   * Whether the change takes an ADMIN away. A function is evaluated INSIDE the transaction after
+   * the team lock, so it sees the membership as it is now (a role changed or a row removed since
+   * the handler's own read); it answers `null` when the row is gone, which is refused as
+   * `MEMBER_GONE`.
+   */
+  removesAdmin: boolean | ((db: Prisma.TransactionClient) => Promise<boolean | null>),
   write: (db: Prisma.TransactionClient) => Promise<T>,
   /**
    * The team's organization, for a write that reads or creates an organization membership. Its row
@@ -383,15 +448,19 @@ async function applyMembershipChange<T>(
   orgId?: string
 ): Promise<{ ok: true; value: T } | { ok: false; guard: TeamGuardResult }> {
   return prisma.$transaction(async (tx) => {
+    // The organization lock serializes this membership write with an organization removal, which
+    // deletes the user's team memberships under the same lock; the team lock is shared with source
+    // checks and serializes all membership changes for this team. The organization's comes first.
     if (orgId) {
-      // CLAUDE.md §7 exception: the organization lock serializes this membership write with an
-      // organization removal, which deletes the user's team memberships under the same lock.
-      await tx.$executeRaw`SELECT 1 FROM organizations WHERE id = ${orgId}::uuid FOR UPDATE`;
+      await lockOrgThenTeam(tx, orgId, teamId);
+    } else {
+      await lockTeams(tx, [teamId]);
     }
-    // CLAUDE.md §7 exception: this lock is shared with source checks and serializes all
-    // membership changes for this team.
-    await tx.$executeRaw`SELECT 1 FROM teams WHERE id = ${teamId}::uuid FOR UPDATE`;
-    if (removesAdmin) {
+    const removes = typeof removesAdmin === 'function' ? await removesAdmin(tx) : removesAdmin;
+    if (removes === null) {
+      return { guard: MEMBER_GONE, ok: false as const };
+    }
+    if (removes) {
       const roles = await tx.teamMembership.findMany({ select: { role: true }, where: { teamId } });
       const adminCount = roles.filter((m) => teamRankMeets(teamRankOf(m.role), 'ADMIN')).length;
       if (adminCount <= 1) {
@@ -421,11 +490,13 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
     async (request, reply) => {
       const { name, slug, orgId } = request.body;
 
-      // P5: every team nests under an organization. Use the requested org, else
-      // fall back to the seeded 'default' org so single-tenant flows still work.
-      const org = orgId
-        ? await fastify.prisma.organization.findUnique({ where: { id: orgId } })
-        : await fastify.prisma.organization.findUnique({ where: { slug: 'default' } });
+      // Every team nests under an organization. Use the requested org, else the default
+      // organization (the one that owns the default team), so single-tenant flows still work.
+      const defaultOrgId = orgId ? null : await resolveDefaultOrganizationId(fastify.prisma);
+      const orgKey = orgId ?? defaultOrgId;
+      const org = orgKey
+        ? await fastify.prisma.organization.findUnique({ where: { id: orgKey } })
+        : null;
 
       // The capability is decided before anything else is said about the team or the
       // organization, so a caller without it learns neither whether a name is taken nor
@@ -462,6 +533,14 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
       try {
         team = await createTeam(fastify, requireUser(request), request.body, org.id, context);
       } catch (err) {
+        if (err instanceof OrganizationInactive) {
+          return sendError(
+            reply,
+            409,
+            'ORGANIZATION_INACTIVE',
+            'The organization is not active, so it accepts no new teams'
+          );
+        }
         if (err instanceof OrganizationMemberRequired) {
           return sendError(
             reply,
@@ -617,7 +696,15 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
           `${a.organizationName}/${a.repoName}`.localeCompare(`${b.organizationName}/${b.repoName}`)
         );
 
-      return { data: { ...team, repositories: ownedRepositories, sharedRepositories } };
+      // The platform role of each member is for the people who manage users; it is absent for
+      // everyone else.
+      const memberships = (await can(request, 'platform.users.manage')).allowed
+        ? team.memberships
+        : team.memberships.map(withoutPlatformRole);
+
+      return {
+        data: { ...team, memberships, repositories: ownedRepositories, sharedRepositories },
+      };
     }
   );
 
@@ -819,8 +906,8 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       await fastify.prisma.$transaction(async (tx) => {
-        // CLAUDE.md §7 exception: serialize team deactivation with source checks.
-        await tx.$executeRaw`SELECT 1 FROM teams WHERE id = ${request.params.id}::uuid FOR UPDATE`;
+        // Serialize team deactivation with source checks.
+        await lockTeams(tx, [request.params.id]);
         await tx.team.update({
           data: { isActive: false },
           where: { id: request.params.id },
@@ -865,7 +952,12 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
         where: { teamId: request.params.id },
       });
 
-      return { data: members };
+      // Who the platform's operators are is for the people who manage users: every other caller
+      // gets the member without the platform role (the field is absent, not a placeholder).
+      const mayReadPlatformRole = (await can(request, 'platform.users.manage')).allowed;
+      return {
+        data: mayReadPlatformRole ? members : members.map(withoutPlatformRole),
+      };
     }
   );
 
@@ -994,7 +1086,10 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
         if (!result.ok) {
           return sendError(reply, 409, result.guard.code, result.guard.message);
         }
-        return reply.status(201).send({ data: result.value });
+        const mayReadPlatformRole = (await can(request, 'platform.users.manage')).allowed;
+        return reply
+          .status(201)
+          .send({ data: mayReadPlatformRole ? result.value : withoutPlatformRole(result.value) });
       } catch (err) {
         if (err instanceof OrganizationMemberRequired) {
           return sendError(
@@ -1046,7 +1141,7 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
       const result = await applyMembershipChange(
         fastify.prisma,
         request.params.id,
-        removesTeamAdmin(membership.role, 'update', request.body.role),
+        removesAdminOfRow(membership.id, 'update', request.body.role),
         async (db) => {
           const updated = await db.teamMembership.update({
             data: { role: request.body.role },
@@ -1065,10 +1160,67 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
         }
       );
       if (!result.ok) {
+        if (result.guard === MEMBER_GONE) {
+          return sendError(reply, 404, 'MEMBER_NOT_FOUND', 'Membership not found');
+        }
         return sendError(reply, 409, result.guard.code, result.guard.message);
       }
 
       return { data: result.value };
+    }
+  );
+
+  // DELETE /api/v1/teams/:id/members/me — Leave the team. Any member may remove themselves, so
+  // the route asks for authentication only and the handler checks the membership; the last team
+  // ADMIN is refused (hand the team over first). The write is the removal path's own
+  // (`applyMembershipChange`: locks, last-admin count, audit row).
+  app.delete(
+    '/:id/members/me',
+    {
+      onRequest: requireAuth(),
+      schema: { params: TeamParamsSchema },
+    },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const membership = await fastify.prisma.teamMembership.findUnique({
+        where: { userId_teamId: { teamId: request.params.id, userId: user.sub } },
+      });
+      if (!membership) {
+        return sendError(reply, 404, 'NOT_A_MEMBER', 'You are not a member of this team');
+      }
+
+      const result = await applyMembershipChange(
+        fastify.prisma,
+        request.params.id,
+        removesAdminOfRow(membership.id, 'delete'),
+        async (db) => {
+          const removed = await db.teamMembership.delete({ where: { id: membership.id } });
+          await writeAuditLog(fastify, {
+            action: 'DELETE',
+            actor: user,
+            before: membershipAuditFields(membership),
+            client: db,
+            entityId: membership.id,
+            entityType: 'TeamMembership',
+          });
+          return removed;
+        }
+      );
+      if (!result.ok) {
+        if (result.guard === MEMBER_GONE) {
+          return sendError(reply, 404, 'NOT_A_MEMBER', 'You are not a member of this team');
+        }
+        return sendError(
+          reply,
+          409,
+          result.guard.code,
+          result.guard.code === LAST_TEAM_ADMIN.code
+            ? 'You are the only admin of this team. Make another member an admin before you leave.'
+            : result.guard.message
+        );
+      }
+
+      return { data: { removed: true } };
     }
   );
 
@@ -1105,7 +1257,7 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
       const result = await applyMembershipChange(
         fastify.prisma,
         request.params.id,
-        removesTeamAdmin(membership.role, 'delete'),
+        removesAdminOfRow(membership.id, 'delete'),
         async (db) => {
           const removed = await db.teamMembership.delete({ where: { id: membership.id } });
           await writeAuditLog(fastify, {
@@ -1120,6 +1272,9 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
         }
       );
       if (!result.ok) {
+        if (result.guard === MEMBER_GONE) {
+          return sendError(reply, 404, 'MEMBER_NOT_FOUND', 'Membership not found');
+        }
         return sendError(reply, 409, result.guard.code, result.guard.message);
       }
 

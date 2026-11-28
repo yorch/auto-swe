@@ -28,3 +28,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # A major bump of a stateful image cannot start on the old data directory
+      # (Postgres) and needs a migration nobody wants to discover from a PR.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+      - dependency-name: redis
+        update-types: [version-update:semver-major]
+      - dependency-name: minio
+        update-types: [version-update:semver-major]

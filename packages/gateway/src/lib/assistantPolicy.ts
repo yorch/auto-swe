@@ -67,6 +67,12 @@ export type RoutePolicyEntry = 'read' | 'confirm' | { read: string } | { never: 
 export type AssistantAccess = 'read' | 'confirm' | 'never';
 
 export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> = {
+  // Takes a target out of a campaign: a destructive change to someone else's tracked goal.
+  'DELETE /api/v1/campaigns/:id/targets/:targetId': { never: 'destructive' },
+  // Removes an ordering the person set: a running campaign then starts the target sooner.
+  'DELETE /api/v1/campaigns/:id/targets/:targetId/dependencies/:upstreamId': {
+    never: 'destructive',
+  },
   'DELETE /api/v1/integrations/github-approver-app': { never: 'secret' },
   'DELETE /api/v1/knowledge-base-links/:id': 'confirm',
   'DELETE /api/v1/knowledge-bases/:id': 'confirm',
@@ -78,6 +84,7 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'DELETE /api/v1/pull-requests/:id/drafts/:draftId': { never: 'humanDecision' },
   'DELETE /api/v1/report-digests/:id': 'confirm',
   'DELETE /api/v1/repositories/:id/setup/secrets/:name': { never: 'secret' },
+  'DELETE /api/v1/teams/:id/members/me': { never: 'identity' },
   'DELETE /api/v1/teams/:teamId/plugins/:name': { never: 'trustDecision' },
   'DELETE /api/v1/teams/:teamId/secrets/:name': { never: 'secret' },
   'GET /api/v1/agent-runs/agents': 'read',
@@ -183,6 +190,7 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'GET /api/v1/platform/harness-profiles': 'read',
   'GET /api/v1/platform/harness-profiles/:name': 'read',
   'GET /api/v1/platform/harness-profiles/:name/enablements': 'read',
+  'GET /api/v1/platform/join-request-notifications': { never: 'identity' },
   'GET /api/v1/platform/marketplaces': 'read',
   'GET /api/v1/platform/marketplaces/:id': 'read',
   'GET /api/v1/platform/mcp-connections': 'read',
@@ -273,6 +281,7 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'GET /api/v1/teams/:id/attention/failures': 'read',
   'GET /api/v1/teams/:id/budget': 'read',
   'GET /api/v1/teams/:id/budget-requests': 'read',
+  'GET /api/v1/teams/:id/budget-requests/mine': 'read',
   'GET /api/v1/teams/:id/budget/status': 'read',
   'GET /api/v1/teams/:id/credentials': { never: 'secret' },
   'GET /api/v1/teams/:id/egress-allowlist': 'read',
@@ -291,6 +300,7 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'GET /api/v1/teams/:teamId/service-principals/:id/tokens': { never: 'secret' },
   'GET /api/v1/teams/:teamId/skills': 'read',
   'GET /api/v1/teams/directory': 'read',
+  'GET /api/v1/teams/directory/organizations': 'read',
   'GET /api/v1/tickets': 'read',
   'GET /api/v1/tickets/preview': { never: 'untrustedText' },
   'GET /api/v1/transcripts/:id': { never: 'secret' },
@@ -328,6 +338,8 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'GET /api/v1/workflows/:id': 'read',
   'PATCH /api/v1/assistant/conversations/:id': { never: 'assistantPanel' },
   'PATCH /api/v1/automations/events/:id': 'confirm',
+  // Rewrites the brief a draft pull request is opened from: the launcher's own decision, as confirm.
+  'PATCH /api/v1/campaigns/:id/targets/:targetId': { never: 'humanDecision' },
   'PATCH /api/v1/knowledge-base-links/:id': 'confirm',
   'PATCH /api/v1/knowledge-bases/:id': 'confirm',
   'PATCH /api/v1/me/preferences': 'confirm',
@@ -382,6 +394,20 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'POST /api/v1/campaigns': { never: 'runsWorkload' },
   // Only stops work: opened drafts are left alone.
   'POST /api/v1/campaigns/:id/cancel': 'confirm',
+  // Confirms the planner's briefs: the launcher's own decision, which authorizes draft pull requests
+  // in other teams' repositories.
+  'POST /api/v1/campaigns/:id/confirm': { never: 'humanDecision' },
+  // Stops and restarts the starting of new attempts; opened drafts and running attempts are untouched.
+  'POST /api/v1/campaigns/:id/pause': 'confirm',
+  'POST /api/v1/campaigns/:id/resume': 'confirm',
+  // Hands the campaign, and so the identity of every child, to another person.
+  'POST /api/v1/campaigns/:id/takeover': { never: 'identity' },
+  // Adds repositories whose pull requests the platform will open, and retries a target: each
+  // authorizes a run in another team's repository.
+  'POST /api/v1/campaigns/:id/targets': { never: 'runsWorkload' },
+  // The worker's call, authenticated by a campaign token. It starts a run, so never a tool call.
+  'POST /api/v1/campaigns/:id/targets/:targetId/attempts': { never: 'runsWorkload' },
+  'POST /api/v1/campaigns/:id/targets/:targetId/retry': { never: 'runsWorkload' },
   'POST /api/v1/epics': 'confirm',
   'POST /api/v1/human-error-baselines': 'confirm',
   'POST /api/v1/human-steps/:id/nudge': 'confirm',
@@ -405,6 +431,7 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'POST /api/v1/orchestrations/:id/approvals/:approvalId': { never: 'humanDecision' },
   'POST /api/v1/orchestrations/:id/attach': { never: 'humanDecision' },
   'POST /api/v1/orchestrations/:id/attach/decline': { never: 'humanDecision' },
+  'POST /api/v1/orchestrations/:id/campaign-proposals': { never: 'runsWorkload' },
   'POST /api/v1/orchestrations/:id/cancel': { never: 'destructive' },
   'POST /api/v1/orchestrations/:id/children': { never: 'runsWorkload' },
   'POST /api/v1/orchestrations/:id/children/:childId/cancel': { never: 'destructive' },
@@ -454,6 +481,7 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'POST /api/v1/platform/harness-profiles/:name/check': { never: 'trustDecision' },
   'POST /api/v1/platform/harness-profiles/:name/preview-update': { never: 'trustDecision' },
   'POST /api/v1/platform/harness-profiles/preview': { never: 'trustDecision' },
+  'POST /api/v1/platform/join-request-notifications/:id/retry': { never: 'identity' },
   'POST /api/v1/platform/marketplaces': { never: 'trustDecision' },
   'POST /api/v1/platform/marketplaces/:id/accept-update': { never: 'trustDecision' },
   'POST /api/v1/platform/marketplaces/:id/check': { never: 'trustDecision' },
@@ -543,6 +571,7 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'POST /api/v1/teams': 'confirm',
   'POST /api/v1/teams/:id/agent-library': 'confirm',
   'POST /api/v1/teams/:id/budget-requests': 'confirm',
+  'POST /api/v1/teams/:id/budget-requests/:requestId/cancel': 'confirm',
   'POST /api/v1/teams/:id/budget-requests/:requestId/dismiss': 'confirm',
   'POST /api/v1/teams/:id/credentials': { never: 'secret' },
   'POST /api/v1/teams/:id/failure-assignments': 'confirm',
@@ -627,6 +656,39 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'PUT /api/v1/workflow-runs/:id/transcripts/legal-hold': { never: 'destructive' },
   'PUT /api/v1/workflow-templates/:id/webhook/require-signature': 'confirm',
 };
+
+/**
+ * Fields a `confirm` route takes that the assistant may never send, whatever the user would
+ * confirm. A route-level entry cannot say this: `PATCH /platform/organizations/:orgId` carries
+ * harmless edits (a name) beside `isActive`, and deactivating closes every open join request of
+ * the organization's teams and blocks approvals there, a decision for the person and not for a
+ * tool call acting as them. The refusal reads the request body, so it holds for a change the
+ * user confirmed too.
+ */
+export const ASSISTANT_REFUSED_BODY_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  'PATCH /api/v1/platform/organizations/:orgId': ['isActive'],
+};
+
+/**
+ * The body fields of this call the assistant may not send, or an empty list. `pattern` is the
+ * route's registered pattern. A body that is not an object names no field.
+ */
+export function assistantRefusedBodyFields(
+  method: string,
+  pattern: string | undefined,
+  body: unknown
+): string[] {
+  if (!pattern || body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return [];
+  }
+  const refused = ASSISTANT_REFUSED_BODY_FIELDS[policyKey(method, pattern)] ?? [];
+  return refused.filter((field) => Object.hasOwn(body, field));
+}
+
+/** The message a refusal by {@link assistantRefusedBodyFields} carries. */
+export function assistantRefusedFieldsMessage(fields: readonly string[]): string {
+  return `The assistant may not set ${fields.join(', ')} on this route; a person makes that change from the dashboard`;
+}
 
 /** The table key for a route: its method and its URL pattern as Fastify registered it. */
 export function policyKey(method: string, url: string): string {

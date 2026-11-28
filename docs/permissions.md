@@ -141,7 +141,7 @@ decide(standing, capability, resource?)    // Decision, with no database
 
 `GET /api/v1/me/permissions[?teamId=]` returns the caller's effective permissions, derived from the
 same standing and decision code as the checks above, so it cannot disagree with them. See
-[teams](./teams.md#leaving-an-organization) for the shape. The in-app assistant may call it.
+[teams](./teams.md#leaving-an-organization) for the shape. The in-app assistant may call it. The answer also carries `canWriteAnySetting`, true for a platform admin or a person a configuration grant covers for at least one setting. It decides the **Platform settings** navigation entry and page; each write is still checked per setting and scope.
 
 ### In the dashboard
 
@@ -169,6 +169,9 @@ usePlatformAdmin()                          // the person holds every capability
   authority held through the organization or the platform, the person's own team role and below for
   authority held through a team role. The gateway applies the same rule and refuses the rest.
 - This only hides controls. Every request is checked again by the gateway.
+- A `403 FORBIDDEN` from any request refreshes the cached permissions, at most once every five seconds, because it may mean the person's role changed. A refused permissions read does not refresh itself.
+- A refusal that reads `Requires <ROLE> in this team or <ROLE> in the team's organization` is shown with role labels (for example "Needs a Team lead in this team or an Org admin in the team's organization") and the capability's description. Any other message is shown as the server wrote it.
+- **Your access** on `/settings` lists the person's platform role, each organization role and each team role. A team entry with no role of its own is shown as held through organization or platform authority.
 
 ### Declaring a route
 
@@ -206,6 +209,18 @@ review a generated template version they created themselves. A single-admin depl
 otherwise never promote a generated version, and an administrator can already author an unreviewed
 version. Any other author is refused with `SELF_REVIEW_FORBIDDEN`.
 
+A campaign composes the same pieces. Launching needs `team.launch.multi-repo` on the owning team and on
+the team that owns every repository. Pausing, resuming, cancelling, retrying, removing and adding
+targets, and removing a dependency between targets, are open to the campaign's creator, to a holder of `team.launch.multi-repo` on the owning
+team, and to a platform administrator, who must also be able to see the campaign. Taking a campaign
+over needs the capability on the owning team (the creator holds no right of its own) and is refused to
+the current launcher. Confirming a planned campaign, and editing its plan (a target's brief and upstreams) before it is
+confirmed, are the launcher's alone, an `isLauncher` check that an administrator does not satisfy.
+Resuming a campaign also needs its launcher to be an active user, still in the campaign's organization
+and still holding the capability on the owning team. The in-app assistant may read campaigns and, after a confirmation, pause, resume and cancel
+one, and is refused every other campaign route, the plan edit and the
+dependency removal included. See [campaigns.md](./campaigns.md#8-api).
+
 ## Reach is not a capability
 
 Which repositories a person reaches (team membership or a share, `canLaunch` on a share, the
@@ -230,7 +245,9 @@ _Generated from `packages/shared/src/permissions/catalog/` by `scripts/gen-permi
 | `platform.catalog.manage` | platform | governance | — | — | yes | — | Manage the model and tool catalogs, global skills and agents, autonomy policies, harness profiles, evals, readiness and outcome reports. |
 | `platform.config.grants.manage` | platform | governance | — | — | yes | — | Create and remove settings grants. |
 | `platform.integrations.manage` | platform | sensitive | — | — | yes | — | Configure GitHub credentials, webhook secrets and installations, system config, Slack install, MCP connections, package registries, marketplaces, skill sources and bundles. |
+| `platform.join-request-notifications.manage` | platform | operation | — | — | yes | — | List the team join-request notification outbox and re-queue a failed notification. |
 | `platform.lessons.stats` | platform | read | — | — | yes | — | Read platform-wide lesson statistics. |
+| `platform.orgs.deactivate` | platform | governance | — | — | yes | — | Deactivate and reactivate an organization. Deactivating closes its teams' open join requests. |
 | `platform.orgs.trust-invites.manage` | platform | governance | — | — | yes | — | Decide which email domains an organization trusts for invitations. |
 | `platform.pr-evaluation.auto-mode` | platform | sensitive | — | — | yes | — | Set a repository's pull-request evaluation to auto mode, or enable bot approval. |
 | `platform.repo-dependencies.scan` | platform | operation | — | — | yes | — | Start a repository dependency scan. |
@@ -385,3 +402,4 @@ _Generated from `packages/shared/src/permissions/catalog/` by `scripts/gen-permi
 - The audit context's `authority` is the one decision of the route's own capability check. A
   `handler-checked` route's handler passes the authority of its decision to the audit writer
   itself; nothing records it for it.
+- **The permissions refresh is throttled, and the refusal wording is narrow.** A refusal within five seconds of the last refresh does not refetch the permissions, so a stale control can stay visible for that window. Refusal wording is rewritten only for the gateway's `Requires ...` message; any other message is shown unchanged.

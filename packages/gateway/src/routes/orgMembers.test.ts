@@ -68,7 +68,12 @@ function buildApp(
       lockOrder.push(`team:${id}`);
       return 1;
     }),
-    $queryRaw: vi.fn(async () => {
+    // The row locks of `lib/lockOrder.ts`: an organization's, or a team's, by the statement.
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray, id: string) => {
+      if (strings.join('?').includes('FROM teams')) {
+        lockOrder.push(`team:${id}`);
+        return [{ id }];
+      }
       lockOrder.push('org');
       orgLockCalls.push(ORG_ID);
       return [{ id: ORG_ID }];
@@ -163,6 +168,23 @@ describe('GET /:orgId/members', () => {
     const body = JSON.parse(res.body);
     expect(Array.isArray(body.data)).toBe(true);
     expect(body.data[0].userId).toBe(TARGET_USER);
+  });
+
+  it('sends the platform role of each member to a platform admin', async () => {
+    const app = buildApp('ADMIN');
+    await app.ready();
+    const res = await app.inject({ method: 'GET', url: `${PREFIX}/${ORG_ID}/members` });
+    expect(res.json().data[0].user.role).toBe('USER');
+  });
+
+  it('leaves the platform role out for a caller who does not manage users', async () => {
+    const app = buildApp('USER', 'ADMIN');
+    await app.ready();
+    const res = await app.inject({ method: 'GET', url: `${PREFIX}/${ORG_ID}/members` });
+    expect(res.statusCode).toBe(200);
+    const user = res.json().data[0].user;
+    expect(user).toEqual({ email: 'lead@test.com', id: TARGET_USER, name: null });
+    expect('role' in user).toBe(false);
   });
 
   it('returns 403 when non-member tries to list', async () => {
