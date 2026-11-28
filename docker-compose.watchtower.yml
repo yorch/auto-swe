@@ -29,6 +29,11 @@ services:
       WATCHTOWER_SCOPE: ${WATCHTOWER_SCOPE:-auto-swe}
       WATCHTOWER_CLEANUP: "true"
       WATCHTOWER_POLL_INTERVAL: ${WATCHTOWER_POLL_INTERVAL:-300}
+    labels:
+      # Own scope label only — never the enable label, or it would update itself.
+      # Without it a scoped instance counts as unscoped to its siblings, and an
+      # unscoped Watchtower on the same host would remove it.
+      - "com.centurylinklabs.watchtower.scope=${WATCHTOWER_SCOPE:-auto-swe}"
 
   gateway:
     labels:
