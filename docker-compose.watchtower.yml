@@ -10,6 +10,20 @@ services:
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      # The published image is a private registry package (anonymous pulls get
+      # 401), so Watchtower needs credentials to compare and pull tags — without
+      # them every poll silently finds nothing. Long syntax with
+      # create_host_path: false so a missing file fails `up` loudly instead of
+      # Docker creating a root-owned DIRECTORY at the path (which then breaks
+      # `docker login` for that user). `docker login ghcr.io` on the deploy host
+      # writes this file; override the path with DOCKER_CONFIG_JSON. A `credsStore`
+      # entry is not enough: the file must carry the `auths` block itself.
+      - type: bind
+        source: ${DOCKER_CONFIG_JSON:-${HOME}/.docker/config.json}
+        target: /config.json
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       WATCHTOWER_LABEL_ENABLE: "true"
       WATCHTOWER_SCOPE: ${WATCHTOWER_SCOPE:-auto-swe}

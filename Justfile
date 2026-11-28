@@ -73,7 +73,7 @@ prod-pull:
 
 # Pull and start production with directly published host ports.
 prod-up: prod-pull
-    {{ prod }} up -d
+    {{ prod }} up -d --remove-orphans
 
 # Built from the base files only so teardown does not need the Traefik
 # domains; --remove-orphans catches overlay-only services (watchtower), and
@@ -101,14 +101,14 @@ prod-restart:
 # Pull and start production behind the external Traefik network.
 prod-traefik-up:
     {{ prod_traefik }} pull
-    {{ prod_traefik }} up -d
+    {{ prod_traefik }} up -d --remove-orphans
 
 # Pull and start production with opt-in Watchtower updates.
 prod-watchtower-up:
     {{ prod_watchtower }} pull
-    {{ prod_watchtower }} up -d
+    {{ prod_watchtower }} up -d --remove-orphans
 
 # Pull and start production behind Traefik with Watchtower updates enabled.
 prod-full-up:
     {{ prod_full }} pull
-    {{ prod_full }} up -d
+    {{ prod_full }} up -d --remove-orphans
