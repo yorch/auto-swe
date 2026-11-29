@@ -321,6 +321,7 @@ describe.skipIf(!enabled)('join-request notification outbox against Postgres', (
     'SMTP_PORT',
     'SMTP_USER',
     'SMTP_PASS',
+    'SMTP_PASSWORD',
     'AUTH_FROM_EMAIL',
     'RESEND_API_KEY',
     'CORS_ORIGIN',
@@ -1283,6 +1284,7 @@ describe.skipIf(!enabled)('join-request notification outbox against Postgres', (
       process.env.AUTH_FROM_EMAIL = 'noreply@auto-swe.test';
       delete process.env.SMTP_USER;
       delete process.env.SMTP_PASS;
+      delete process.env.SMTP_PASSWORD;
       delete process.env.RESEND_API_KEY;
     };
 

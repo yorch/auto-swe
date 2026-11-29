@@ -680,7 +680,7 @@ digests for it.
 
 ---
 
-### HTTP capture on by default, and the workspace egress proxy (`<fixing commit SHA>`)
+### HTTP capture on by default, and the workspace egress proxy (`this PR (see the merge commit)`)
 
 **Affected.** Deployments that ran a build without `workflow.httpCaptureEnabled` (now `true` by
 default) and that did not set it themselves, and deployments that set `EGRESS_PROXY_PORT` while
@@ -707,7 +707,7 @@ non-git hosts your workspaces need; no migration is involved.
 **Verify the fix is running.** `NO_PROXY` in a new workspace contains the repository's host, and a
 `git ls-remote origin` there succeeds with a restrictive team allowlist.
 
-### Reporting rollups: built-day markers, first-sweep rebuild load and index builds (`<fixing commit SHA>`)
+### Reporting rollups: built-day markers, first-sweep rebuild load and index builds (`this PR (see the merge commit)`)
 
 **Affected.** Deployments that applied `20261029201256_rollup_dirty_source_timestamps` or
 `20261029195849_rollup_duration_buckets_and_dirty_days`, or that apply
@@ -998,7 +998,7 @@ promote the new version. Nothing else needs to be done.
 
 ---
 
-### Review routing: a repository override can only tighten, and the queue follows the host's head (`<fixing commit SHA>`)
+### Review routing: a repository override can only tighten, and the queue follows the host's head (`this PR (see the merge commit)`)
 
 **Affected.** Deployments with a stored `connections.review_routing` override that is looser than
 the team or organization `prEvaluation.humanMinRisk`, `humanAboveLines`, `humanPaths`,
@@ -1288,7 +1288,7 @@ repository (connection-less runs) while TEAM-scope credentials, agents or settin
 team the launch is billed to, that set a team monthly budget, or that use the in-app assistant
 with team caps.
 
-**Fix commit.** `<fixing commit SHA>`; migration `20261114100000_team_budget_notices`.
+**Fix commit.** `this PR (see the merge commit)`; migration `20261114100000_team_budget_notices`.
 
 **Actions.**
 
@@ -1314,7 +1314,7 @@ team, shows that team's agent and credential in its run trace.
 **Affected.** Deployments that ran the earlier orchestration token: the gateway signed one token
 when an orchestration launched or restarted and passed it to the worker in the workflow input.
 
-**Fix commit.** `<fixing commit SHA>`.
+**Fix commit.** `this PR (see the merge commit)`.
 
 **Actions.**
 
@@ -1353,7 +1353,7 @@ made with a token from before the update answers `401 TOKEN_INVALID`.
 gateway start. It does nothing until an ADMIN sets `workflow.runRetentionDays` above `0`. The rest
 of this entry applies only to a deployment that sets it.
 
-**Fix commit.** `<fixing commit SHA>`.
+**Fix commit.** `this PR (see the merge commit)`.
 
 **Actions.**
 
@@ -1377,7 +1377,7 @@ D days` after the next 05:17 UTC run (or `RUN_HISTORY_PRUNE_CRON`); with `0` it 
 
 ---
 
-### UN-31. Built-in workflows use `resetVisits` and `ciLoop@2`, and the Notion templates are merged (`<fixing commit SHA>`)
+### UN-31. Built-in workflows use `resetVisits` and `ciLoop@2`, and the Notion templates are merged (`this PR (see the merge commit)`)
 
 **Affected.** Any deployment where the gateway or a worker can run different code from the rest,
 even briefly; any deployment that calls `notion-content-draft` from an automation, schedule,
@@ -1479,7 +1479,7 @@ fail preview resolution instead of behaving as an unconfigured repository.
 
 ---
 
-### UN-28. Generic steps on `http_api`, `hubspot` and `mcp` connections, and `runTool` on `notion`, make real requests (`<fixing commit SHA>`)
+### UN-28. Generic steps on `http_api`, `hubspot` and `mcp` connections, and `runTool` on `notion`, make real requests (`this PR (see the merge commit)`)
 
 **Affected.** Deployments with a template that runs `readSource`, `writeOutcome` or `runTool` on an
 `http_api`, `hubspot` or `mcp` connection, or `runTool` on a `notion` connection, and deployments
@@ -1640,7 +1640,7 @@ platform-generated ID rather than the ticket's.
 
 ---
 
-### Workspace commits skip repository hooks and global git config; steps record their base first (`<fixing commit SHA>`)
+### Workspace commits skip repository hooks and global git config; steps record their base first (`this PR (see the merge commit)`)
 
 **Affected.** Deployments whose repositories rely on a commit hook running inside the agent
 workspace (a `pre-commit` formatter or `lint-staged`, a `commit-msg` check, anything wired through
@@ -1686,7 +1686,7 @@ credential rotation.
 
 ---
 
-### Shell audit prune now deletes rows of archived templates (`<fixing commit SHA>`)
+### Shell audit prune now deletes rows of archived templates (`this PR (see the merge commit)`)
 
 **Affected.** Deployments with a cron or script that calls `POST /api/v1/platform/shell-audit/prune`.
 
@@ -1704,7 +1704,7 @@ that would go and deletes none.
 
 ---
 
-### Node clients in workspaces use the egress proxy (`<fixing commit SHA>`)
+### Node clients in workspaces use the egress proxy (`this PR (see the merge commit)`)
 
 **Affected.** Deployments with the egress proxy configured whose repositories' Node code (global
 `fetch`, `node:http` and `node:https`, axios) reaches hosts outside the team or baseline allowlist,
@@ -1794,7 +1794,7 @@ gets `403` `Requires LEAD role in this team` on that team's member routes.
 
 ---
 
-### Onboarding draft egress follows the seeded agent's content (`<fixing commit SHA>`)
+### Onboarding draft egress follows the seeded agent's content (`this PR (see the merge commit)`)
 
 **Affected.** Deployments that use the egress proxy under the `restricted` or `blocked` policy
 where `repo-onboarder` was overridden at team, organization, channel or workflow-template scope, or
@@ -1828,7 +1828,7 @@ channel or workflow-template override exists for it; a new draft run's package i
 
 ---
 
-### Onboarding draft egress requires a trusted model credential (`<fixing commit SHA>`)
+### Onboarding draft egress requires a trusted model credential (`this PR (see the merge commit)`)
 
 **Affected.** Deployments that use the egress proxy under the `restricted` or `blocked` policy
 where the provider credential the `repo-onboarder` model resolves to is TEAM or ORGANIZATION scope
@@ -1864,7 +1864,7 @@ install is still refused, the worker log for that run should show no `credential
 
 ---
 
-### MCP admin read tools need the `mcp:admin` scope (`<fixing commit SHA>`)
+### MCP admin read tools need the `mcp:admin` scope (`this PR (see the merge commit)`)
 
 **Affected.** Deployments where users connected MCP clients (a coding agent or an editor) that use the
 admin-tier tools `list_agent_library`, `list_agent_versions`, `list_skills` or `get_budget_report`.
@@ -1976,7 +1976,7 @@ disable stamped.
 list. A run of a team-scoped agent bound to a plugin completes once the plugin is enabled for that team,
 and its `agent.plugin_hooks` event records the hook switch the run used.
 
-### A global template named `Planned Run` stops the platform from starting (`<fixing commit SHA>`)
+### A global template named `Planned Run` stops the platform from starting (`this PR (see the merge commit)`)
 
 **Affected.** Deployments with a GLOBAL workflow template (no team) named `Planned Run` that the
 platform did not create: its origin is anything other than `system:planned-run`, such as a template
@@ -2058,7 +2058,7 @@ Both `to_regclass` values are non-null and the column query returns one row.
 
 ---
 
-### Launched run plans are scrubbed after 90 days by default (`<fixing commit SHA>`)
+### Launched run plans are scrubbed after 90 days by default (`this PR (see the merge commit)`)
 
 **Affected.** Deployments that have launched [run plans](./run-plans.md). The retention applies to every
 launched plan older than the period: the sweep scrubs up to 200 plans per run until the backlog
@@ -2087,7 +2087,7 @@ events can be lower.
 
 ---
 
-### Bundle installs refuse the seeded origin and clear an agent's verified flag (`<fixing commit SHA>`)
+### Bundle installs refuse the seeded origin and clear an agent's verified flag (`this PR (see the merge commit)`)
 
 **Affected:** deployments where an installed bundle names `swe-starter` as its `metadata.source`
 (`SELECT name, source FROM installed_bundles WHERE source = 'swe-starter'`), and deployments that
@@ -2134,7 +2134,7 @@ team memberships.
 
 ---
 
-### Role enums are split and renamed; role-grantee settings grants are deleted (`<fixing commit SHA>`)
+### Role enums are split and renamed; role-grantee settings grants are deleted (`this PR (see the merge commit)`)
 
 **Affected.** Every deployment that ran code before this change, because the migration
 `20261119000000_split_role_enums` rewrites stored role values. A deployment with rows in
@@ -2298,7 +2298,7 @@ tool installed by `provisionTool` runs by name in the agent's `bash`.
 
 ---
 
-### A team-role settings grant now covers every higher role in its team (`<fixing commit SHA>`)
+### A team-role settings grant now covers every higher role in its team (`this PR (see the merge commit)`)
 
 **Affected.** Deployments with role-grantee settings grants
 (`SELECT count(*) FROM config_permissions WHERE role IS NOT NULL` returns a non-zero count). A
@@ -2326,7 +2326,7 @@ that coverage needs narrowing or removing.
 
 ---
 
-### Retired role spellings are no longer recognised (`<fixing commit SHA>`)
+### Retired role spellings are no longer recognised (`this PR (see the merge commit)`)
 
 **Affected.** Deployments that ran a build between the role split and this change and kept a stored
 role string anywhere other than the migrated enum columns.
@@ -2388,7 +2388,7 @@ of each organization the viewer belongs to and the teams of every organization w
 value. With GLOBAL `organization` and no organization override, `GET /api/v1/teams/directory` returns only
 teams whose organization the viewer belongs to.
 
-### Instruction-file refusals carry their own security tag (`<fixing commit SHA>`)
+### Instruction-file refusals carry their own security tag (`this PR (see the merge commit)`)
 
 **Affected.** Deployments that filter or alert on `/api/v1/platform/security-events`, or read
 `/admin/security`, for writes refused to a repository's root `AGENTS.md` or `CLAUDE.md`.
@@ -2416,7 +2416,7 @@ does. Nothing else needs changing, and no migration is needed.
 **Verify.** A refused write to root `AGENTS.md` shows as **Instruction file write blocked** in
 `/admin/security`, and `GET /api/v1/platform/security-events?type=INSTRUCTION_FILE_BLOCK` returns it.
 
-### The Claude Code harness gets the platform's tools, a skill menu, and its own refusal tag (`<fixing commit SHA>`)
+### The Claude Code harness gets the platform's tools, a skill menu, and its own refusal tag (`this PR (see the merge commit)`)
 
 **Affected.** Deployments that run an agent on the `claude-code` runtime, and anything that filters
 `/api/v1/platform/security-events` or reads `/admin/security`.
@@ -2608,7 +2608,7 @@ audit row for the organization names `closedJoinRequests`, and
 `SELECT count(*) FROM team_join_requests r JOIN teams t ON t.id = r.team_id WHERE t.org_id = '<orgId>' AND r.status IN ('PENDING_TEAM', 'PENDING_ORG')`
 returns 0.
 
-### Plugin MCP servers wait for a pin, and bundle exports return `warnings` (`<fixing commit SHA>`)
+### Plugin MCP servers wait for a pin, and bundle exports return `warnings` (`this PR (see the merge commit)`)
 
 **Affected.** Deployments that map a plugin's MCP server (`plugin_mcp_mappings`), and tooling that reads the
 response of `POST /api/v1/platform/bundles/export`.
@@ -2631,7 +2631,7 @@ each warning to stderr as `warning: <text>`; stdout stays the manifest.
 **Verify.** `POST /api/v1/platform/bundles/export` answers `{ data, warnings }`, with `warnings` an array in every
 response (empty when no warning applies).
 
-### SMTP can be required to use TLS; a closing gateway releases its row; the join-request `reached` hashes are keyed (`<fixing commit SHA>`)
+### SMTP can be required to use TLS; a closing gateway releases its row; the join-request `reached` hashes are keyed (`this PR (see the merge commit)`)
 
 **Affected.** Every deployment of this build that sends email over SMTP or runs join-request
 notifications. Nothing changes for a deployment that leaves `SMTP_REQUIRE_TLS` unset, except the two
@@ -2671,7 +2671,7 @@ gateway logs `Cannot deliver magic-link email`, and a join-request email row sho
 A row delivered after the upgrade has `reached` entries beginning `k1:`
 (`SELECT reached FROM join_request_notifications ORDER BY created_at DESC LIMIT 1`).
 
-### The default organization follows the default team, and lock order covers more writers (`<fixing commit SHA>`)
+### The default organization follows the default team, and lock order covers more writers (`this PR (see the merge commit)`)
 
 **Affected when.** The deployment's `defaultTeamSlug` names a team that lives in an organization other than the one slugged `default`, or a deployment runs more than one gateway replica during an upgrade.
 
@@ -2689,7 +2689,7 @@ A row delivered after the upgrade has `reached` entries beginning `k1:`
 
 ---
 
-### Platform role on member responses is withheld from callers who cannot manage users (`<fixing commit SHA>`)
+### Platform role on member responses is withheld from callers who cannot manage users (`this PR (see the merge commit)`)
 
 **Affected.** Integrations and scripts that read the platform role (`user.role`) from `GET /api/v1/teams/:id/members`, from the `memberships` of `GET /api/v1/teams/:id`, or from `GET /api/v1/platform/organizations/:orgId/members` (and its `/api/v1/admin/organizations` alias), and that call those routes as a person who does not hold `platform.users.manage`. A caller who holds it, which in practice means a platform admin, is unaffected.
 
@@ -2699,7 +2699,7 @@ A row delivered after the upgrade has `reached` entries beginning `k1:`
 
 **Verify.** Call `GET /api/v1/teams/<teamId>/members` with a token for a team member who is not a platform admin: no `user` object carries a `role` key. Repeat the call with a platform admin's token: each `user` carries `role`.
 
-### Campaign tracking: three additive migrations, a backfill of finished campaigns (`<fixing commit SHA>`)
+### Campaign tracking: three additive migrations, a backfill of finished campaigns (`this PR (see the merge commit)`)
 
 **Affected.** Every deployment that runs the migrations `20261125200000_campaign_goal_enum_values`,
 `20261125200100_campaign_goal_tracking` and `20261125210000_orchestration_campaign_proposal`, which the
@@ -2743,7 +2743,7 @@ lists `ACTIVE`, `PLANNING`, `PAUSED` and `MONITORING`;
 `SELECT count(*) FROM campaign_targets t JOIN campaigns c ON c.id = t.campaign_id WHERE t.state IN ('NOT_AFFECTED', 'FAILED') AND c.state IN ('COMPLETED', 'COMPLETED_WITH_FAILURES', 'CANCELLED', 'FAILED_TO_START')`
 returns 0.
 
-### Campaign settings: the reconciler is off until an administrator turns it on (`<fixing commit SHA>`)
+### Campaign settings: the reconciler is off until an administrator turns it on (`this PR (see the merge commit)`)
 
 **Affected.** Every deployment, because the settings exist with defaults everywhere. A deployment that wants
 tracked campaigns, or epics launched as planned campaigns, must act. A deployment that does nothing keeps
@@ -2783,7 +2783,7 @@ moves no running campaign or epic.
 call answers `400 CAMPAIGN_RECONCILER_REQUIRED`. `SELECT workflow_kind, count(*) FROM campaigns GROUP BY 1`
 shows `RECONCILER` rows only from the launches made after the setting was turned on.
 
-### Campaign API: counts change shape, and `PR_OPENED` is no longer final for reconciled campaigns (`<fixing commit SHA>`)
+### Campaign API: counts change shape, and `PR_OPENED` is no longer final for reconciled campaigns (`this PR (see the merge commit)`)
 
 **Affected.** Scripts, dashboards and other clients that call `GET /api/v1/campaigns` or
 `GET /api/v1/campaigns/:id` and read `counts`, a target's `state` or a campaign's `state`, and any web build
@@ -2813,7 +2813,7 @@ an older dashboard reads `counts.PR_OPENED` and shows zeros.
 **Verify.** `GET /api/v1/campaigns` answers rows whose `counts` has a `total` key, and a campaign finished
 before the upgrade shows no `NOT_AFFECTED` or `FAILED` target.
 
-### Campaign tokens: the gateway and the worker must be deployed together (`<fixing commit SHA>`)
+### Campaign tokens: the gateway and the worker must be deployed together (`this PR (see the merge commit)`)
 
 **Affected.** Every deployment that turns on `workflow.campaignReconciler` (or whose epics then launch as
 campaigns). Until then nothing calls the new route and nothing changes.
@@ -2840,7 +2840,7 @@ launched by a newer gateway with no worker to run it, so it sits in `STARTING`.
 the campaign's audit log has an `UPDATE` row with no actor naming the attempt. A worker that cannot reach the
 gateway logs `the gateway could not start the attempt` and the campaign's first target stays `PENDING`.
 
-### The earlier campaign and epic workflows stay registered; running ones finish where they started (`<fixing commit SHA>`)
+### The earlier campaign and epic workflows stay registered; running ones finish where they started (`this PR (see the merge commit)`)
 
 **Affected.** Every deployment with a campaign or an epic running at the upgrade, and anyone who plans to remove
 the registration of `CampaignWorkflow` or `EpicOrchestratorWorkflow` from a later build.
@@ -2870,7 +2870,7 @@ WHERE temporal_workflow_id LIKE 'epic-%' AND parent_workflow_id IS NULL
 `temporal workflow list --query 'WorkflowType = "CampaignWorkflow" AND ExecutionStatus = "Running"'` returns
 nothing once the first query is 0 (and the same for `EpicOrchestratorWorkflow` against the second).
 
-### Campaign planning failures and discovery records: one additive migration (`<fixing commit SHA>`)
+### Campaign planning failures and discovery records: one additive migration (`this PR (see the merge commit)`)
 
 **Affected.** Every deployment that runs the migration `20261125220000_campaign_plan_failure_and_discovery_checks`,
 which the normal deployment migration step applies. Nothing is dropped and no existing row changes.
@@ -2887,7 +2887,7 @@ unchanged. The columns are null and the table is empty until a worker of this bu
 `SELECT column_name FROM information_schema.columns WHERE table_name = 'campaigns' AND column_name IN ('plan_failed_at', 'plan_failure_reason')`
 returns both rows, and `SELECT count(*) FROM campaign_discovery_checks` answers without an error.
 
-### Campaign rescan floor, plan editing and the stale-pull-request notice (`<fixing commit SHA>`)
+### Campaign rescan floor, plan editing and the stale-pull-request notice (`this PR (see the merge commit)`)
 
 **Affected.** Every deployment that runs reconciled campaigns (`workflow.campaignReconciler` on). A team whose
 `slackNotifyChannel` is set and for which a Slack bot token resolves will see new Slack messages. Nothing else
@@ -2921,7 +2921,7 @@ team's scope (the floor cannot go below 1); to forbid them, raise it.
 **Verify.** `/admin/platform-settings` lists `workflow.campaignRescanFloorHours` at 1. A `POST /api/v1/campaigns` with `rescanIntervalHours` below the configured floor answers
 `400 CAMPAIGN_RESCAN_TOO_FREQUENT`.
 
-### Campaign regression limit is a setting (`<fixing commit SHA>`)
+### Campaign regression limit is a setting (`this PR (see the merge commit)`)
 
 **Affected.** Every deployment that runs reconciled campaigns (`workflow.campaignReconciler` on). Nothing needs
 action.
@@ -2936,3 +2936,17 @@ campaigns already running.
 `/admin/platform-settings`.
 
 **Verify.** `/admin/platform-settings` lists `workflow.campaignRegressionLimit` at 3.
+
+### SMTP password variable is `SMTP_PASSWORD` (`this PR (see the merge commit)`)
+
+**Affected.** Every deployment that sets `SMTP_PASS` for SMTP authentication. Nothing breaks.
+
+**What changes.** The SMTP password is read from `SMTP_PASSWORD`. `SMTP_PASS` is its deprecated old name: it is
+still read while `SMTP_PASSWORD` is unset or empty, and the gateway and worker then log one warning per process
+naming both variables. When both are set, `SMTP_PASSWORD` wins.
+
+**Actions.** Rename `SMTP_PASS` to `SMTP_PASSWORD` in the `.env` or secrets store the gateway and worker read, then
+restart them.
+
+**Verify.** After the restart no `[config] SMTP_PASS is deprecated` line appears in the gateway or worker log, and
+a magic-link email still sends.
