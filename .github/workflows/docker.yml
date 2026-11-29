@@ -49,6 +49,7 @@ jobs:
             {"component":"gateway","dockerfile":"packages/gateway/Dockerfile"},
             {"component":"web","dockerfile":"packages/web/Dockerfile"},
             {"component":"worker","dockerfile":"packages/worker/Dockerfile"},
+            {"component":"docker-broker","dockerfile":"packages/docker-broker/Dockerfile"},
             {"component":"executor-node","dockerfile":"defaults/Dockerfile.node","context":"defaults"},
             {"component":"executor-python","dockerfile":"defaults/Dockerfile.python","context":"defaults"},
             {"component":"executor-jvm","dockerfile":"defaults/Dockerfile.jvm","context":"defaults"},
