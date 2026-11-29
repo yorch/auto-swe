@@ -397,7 +397,7 @@ function configure(port: number, extra: { host?: string; user?: string; pass?: s
   process.env.SMTP_PORT = String(port);
   if (extra.user) {
     process.env.SMTP_USER = extra.user;
-    process.env.SMTP_PASS = extra.pass ?? '';
+    process.env.SMTP_PASSWORD = extra.pass ?? '';
   }
 }
 

@@ -16,6 +16,7 @@ vi.mock('@auto-swe/shared/db', () => ({
 import { prisma } from '@auto-swe/shared/db';
 import { encryptSecret } from './crypto.js';
 import {
+  __resetSmtpPassAliasWarningForTests,
   assertScheduledSweepsEnv,
   assertWorkspaceInfraEnv,
   resolveApproverBotSlugs,
@@ -1623,5 +1624,68 @@ describe('resolveAuthEmailConfig smtpRequireTls', () => {
       process.env.SMTP_REQUIRE_TLS = raw;
     }
     expect(resolveAuthEmailConfig().smtpRequireTls).toBe(expected);
+  });
+});
+
+describe('resolveAuthEmailConfig SMTP_PASSWORD (SMTP_PASS deprecated alias)', () => {
+  const saved = { legacy: process.env.SMTP_PASS, primary: process.env.SMTP_PASSWORD };
+  let warn: ReturnType<typeof vi.spyOn>;
+  const set = (name: string, value: string | undefined) => {
+    if (value === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
+  };
+  beforeEach(() => {
+    __resetSmtpPassAliasWarningForTests();
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warn.mockRestore();
+    set('SMTP_PASSWORD', saved.primary);
+    set('SMTP_PASS', saved.legacy);
+  });
+
+  it('reads SMTP_PASSWORD without warning', () => {
+    set('SMTP_PASSWORD', 'new-secret');
+    set('SMTP_PASS', undefined);
+    expect(resolveAuthEmailConfig().smtpPass).toBe('new-secret');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('prefers SMTP_PASSWORD when both are set, without warning', () => {
+    set('SMTP_PASSWORD', 'new-secret');
+    set('SMTP_PASS', 'old-secret');
+    expect(resolveAuthEmailConfig().smtpPass).toBe('new-secret');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unset', undefined],
+    ['empty', ''],
+  ])('falls back to SMTP_PASS when SMTP_PASSWORD is %s', (_label, primary) => {
+    set('SMTP_PASSWORD', primary);
+    set('SMTP_PASS', 'old-secret');
+    expect(resolveAuthEmailConfig().smtpPass).toBe('old-secret');
+  });
+
+  it('warns once per process, naming both variables and never the value', () => {
+    set('SMTP_PASSWORD', undefined);
+    set('SMTP_PASS', 'old-secret');
+    resolveAuthEmailConfig();
+    resolveAuthEmailConfig();
+    expect(warn).toHaveBeenCalledTimes(1);
+    const text = String(warn.mock.calls[0]?.[0]);
+    expect(text).toContain('SMTP_PASS');
+    expect(text).toContain('SMTP_PASSWORD');
+    expect(text).not.toContain('old-secret');
+  });
+
+  it('is null when neither is set', () => {
+    set('SMTP_PASSWORD', undefined);
+    set('SMTP_PASS', undefined);
+    expect(resolveAuthEmailConfig().smtpPass).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
   });
 });

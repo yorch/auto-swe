@@ -194,7 +194,7 @@ SEED_ADMIN_EMAIL=admin@example.com   # optional, defaults to admin@auto-swe.loca
 SMTP_HOST=smtp.example.com
 SMTP_PORT=587
 SMTP_USER=postmaster@example.com
-SMTP_PASS=<from secrets manager>
+SMTP_PASSWORD=<from secrets manager>   # SMTP_PASS is the deprecated old name, still read while this is unset
 AUTH_FROM_EMAIL=auth@example.com
 # SMTP_REQUIRE_TLS=true   # refuse any SMTP session that cannot be encrypted (see configuration.md)
 # Option B — Resend

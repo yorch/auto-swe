@@ -219,7 +219,7 @@ curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/workflow-ru
 | `NEXT_PUBLIC_SUPPORT_URL` / `NEXT_PUBLIC_SUPPORT_EMAIL` / `NEXT_PUBLIC_SUPPORT_SLACK` | Web (optional) | Support contact shown on the sign-in, error and not-found screens and in the sidebar; omit all to hide it (see `docs/configuration.md` §8) |
 | `RESEND_API_KEY`            | Optional³ | Resend HTTP API key for magic-link email delivery                                              |
 | `SMTP_HOST` / `SMTP_PORT`   | Optional³ | SMTP transport for magic-link email (alternative to Resend)                                    |
-| `SMTP_USER` / `SMTP_PASS`   | Optional³ | SMTP auth credentials (omit for unauthenticated relays)                                        |
+| `SMTP_USER` / `SMTP_PASSWORD` | Optional³ | SMTP auth credentials (omit for unauthenticated relays); `SMTP_PASS` is the deprecated old name, read while `SMTP_PASSWORD` is unset |
 | `AUTH_FROM_EMAIL`           | Optional³ | `From` address for magic-link / verification emails                                            |
 | `GITHUB_CLIENT_ID`          | Optional⁴ | GitHub OAuth client id (enables "Continue with GitHub")                                        |
 | `GITHUB_CLIENT_SECRET`      | Optional⁴ | GitHub OAuth client secret                                                                     |

@@ -754,7 +754,7 @@ platform ADMIN can list and retry failed ones; behaviour is in
 ### Email transport
 
 Sign-in email and the join-request notification emails share one transport, chosen from SMTP
-(`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, plus `AUTH_FROM_EMAIL`) or Resend
+(`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, plus `AUTH_FROM_EMAIL`; `SMTP_PASS` is the deprecated old name of `SMTP_PASSWORD`, still read while it is unset or empty) or Resend
 (`RESEND_API_KEY` plus `AUTH_FROM_EMAIL`); see [deployment.md](./deployment.md). SMTP is used first, and Resend
 only after an SMTP failure.
 

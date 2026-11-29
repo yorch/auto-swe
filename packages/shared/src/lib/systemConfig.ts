@@ -878,12 +878,40 @@ function parseRequireTls(raw: string | undefined): boolean {
   return !SMTP_REQUIRE_TLS_OFF.has((raw ?? '').trim().toLowerCase());
 }
 
+let warnedSmtpPassAlias = false;
+
+/// `SMTP_PASSWORD` is the standard name. `SMTP_PASS` is its DEPRECATED alias, still read while
+/// `SMTP_PASSWORD` is unset or empty so an older `.env` keeps sending; the first such read logs one
+/// warning per process naming both variables (never the value).
+function resolveSmtpPassword(): string | null {
+  const primary = process.env.SMTP_PASSWORD;
+  if (primary) {
+    return primary;
+  }
+  const legacy = process.env.SMTP_PASS; // deprecated alias of SMTP_PASSWORD
+  if (!legacy) {
+    return primary ?? null;
+  }
+  if (!warnedSmtpPassAlias) {
+    warnedSmtpPassAlias = true;
+    console.warn(
+      '[config] SMTP_PASS is deprecated; set SMTP_PASSWORD instead (SMTP_PASS is read while SMTP_PASSWORD is unset or empty).'
+    );
+  }
+  return legacy;
+}
+
+/// Test-only: re-arm the one-time `SMTP_PASS` deprecation warning.
+export function __resetSmtpPassAliasWarningForTests(): void {
+  warnedSmtpPassAlias = false;
+}
+
 export function resolveAuthEmailConfig(): AuthEmailConfig {
   return {
     authFromEmail: process.env.AUTH_FROM_EMAIL ?? null,
     resendApiKey: process.env.RESEND_API_KEY ?? null,
     smtpHost: process.env.SMTP_HOST ?? null,
-    smtpPass: process.env.SMTP_PASS ?? null,
+    smtpPass: resolveSmtpPassword(),
     smtpPort: process.env.SMTP_PORT ? Number(process.env.SMTP_PORT) : undefined,
     smtpRequireTls: parseRequireTls(process.env.SMTP_REQUIRE_TLS),
     smtpUser: process.env.SMTP_USER ?? null,
