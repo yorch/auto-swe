@@ -6,6 +6,7 @@ import { Icon } from '@/components/ui/Icon';
 import { RelativeTime } from '@/components/ui/RelativeTime';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { describeRunInitiator, RUN_TRIGGER_LABELS } from '@/lib/runInitiator';
+import { summarizeTitle } from '@/lib/runTitle';
 import { cn, formatCost, formatDuration } from '@/lib/utils';
 
 /**
@@ -20,7 +21,7 @@ export function workTitle(
 ): string {
   return (
     run.workRequest?.title ||
-    run.workRequest?.description ||
+    summarizeTitle(run.workRequest?.description) ||
     run.workRequest?.externalTicketId ||
     run.templateName ||
     fallback
