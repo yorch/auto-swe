@@ -11,6 +11,7 @@ import { useVisibleNavGroups } from '@/hooks/useVisibleNav';
 import { runHref, templateHref } from '@/lib/entityLinks';
 import { flattenNavItems, USER_NAV_ITEMS } from '@/lib/navigation';
 import { requestHref } from '@/lib/requestDisplay';
+import { summarizeTitle } from '@/lib/runTitle';
 import { teamHref } from '@/lib/teamSpace';
 import { cn, FOCUS_RING } from '@/lib/utils';
 import { useThemeStore } from '@/stores/themeStore';
@@ -25,12 +26,6 @@ interface Entry {
   icon: string;
   /** Quiet secondary text after the label, such as a ticket ID. */
   hint?: string;
-}
-
-/** First line of free text, trimmed to a length a result row can show. */
-function titleOf(text: string | null | undefined): string {
-  const line = (text ?? '').trim().split('\n')[0] ?? '';
-  return line.length > 90 ? `${line.slice(0, 89)}…` : line;
 }
 
 /** Case-insensitive subsequence match, scored so a prefix or word-start hit ranks first. */
@@ -180,7 +175,8 @@ function PaletteDialog({ onClose }: { onClose: () => void }) {
         href: r.workRequest ? requestHref(r.workRequest.id) : runHref(r.id),
         icon: 'list',
         id: `request:${r.workRequest?.id ?? r.id}`,
-        label: titleOf(r.workRequest?.title ?? r.workRequest?.description) || 'Untitled request',
+        label:
+          summarizeTitle(r.workRequest?.title ?? r.workRequest?.description) || 'Untitled request',
       })),
       ...remote.runs.map((r) => ({
         group: 'Runs',
@@ -191,7 +187,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }) {
         icon: 'runs',
         id: `run:${r.id}`,
         label:
-          titleOf(r.workRequest?.title ?? r.workRequest?.description) ||
+          summarizeTitle(r.workRequest?.title ?? r.workRequest?.description) ||
           r.templateName ||
           'Untitled run',
       })),

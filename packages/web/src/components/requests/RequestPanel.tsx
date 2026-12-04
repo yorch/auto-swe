@@ -24,6 +24,7 @@ import { useRetriedRun, useRetryWorkRequest, useWorkflowRun } from '@/hooks/useR
 import { agentRunDeliver, describeLaunchError, rerunConsequence } from '@/lib/agentRun';
 import { buildDagOverlay } from '@/lib/dagOverlay';
 import { findFailedStep } from '@/lib/runFailure';
+import { summarizeTitle } from '@/lib/runTitle';
 import { cn, FOCUS_RING, formatDate, formatRelativeTime } from '@/lib/utils';
 
 const SUMMARY =
@@ -101,7 +102,7 @@ function RequestDetail({
   const run = query.data;
   const requestTitle =
     run?.workRequest?.title ||
-    run?.workRequest?.description.split('\n')[0].slice(0, 80) ||
+    summarizeTitle(run?.workRequest?.description) ||
     run?.workRequest?.externalTicketId ||
     run?.templateName;
   useDocumentTitle(requestTitle ? `Request · ${requestTitle}` : null);
@@ -139,7 +140,7 @@ function RequestDetail({
                 <div className="space-y-3">
                   <h3 className="break-words text-xl font-semibold leading-snug tracking-tight text-paper-50">
                     {run.workRequest?.title ||
-                      run.workRequest?.description.split('\n')[0].slice(0, 200) ||
+                      summarizeTitle(run.workRequest?.description) ||
                       run.workRequest?.externalTicketId ||
                       run.templateName}
                   </h3>
