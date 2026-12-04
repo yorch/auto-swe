@@ -322,6 +322,18 @@ Each step is priced at the model the run resolved for the agent (the owning orga
 or the pinned version), not at whatever the ambient context would resolve, so the run's tier budget
 and the organization's usage are charged for the model that ran.
 
+### Run titles
+
+An agent run carries no label, so its prompt is all a list has to show. After a new launch the
+gateway starts `RunTitleWorkflow` (`run-title-<workRequestId>`), whose one activity, `nameAgentRun`,
+shows the `runTitler` agent the prompt (first 2,000 characters, fenced as data) and writes the
+short title it returns to `RunInput.generatedTitle`. The trigger that derives `RunInput.title` from
+the launch label falls back to that column, so every list, search and summary reads one `title`
+and a label always wins. Where there is no generated title the dashboard falls back to the prompt
+itself. A re-run reuses its request and its title. The setting
+`workflow.generateRunTitles` (default on) switches the model call off, and the agent's model is set
+in the agent library.
+
 ---
 
 ## 9. Relation to the channel assistant
@@ -428,6 +440,10 @@ takes no new slot.
 
 ## Limitations
 
+- **A run title is best-effort and written once.** The model call runs after the launch, so a list
+  shows the prompt until it lands, and a run whose call fails, is declined or is skipped (setting
+  off, no credential) keeps showing the prompt. A title is never regenerated, and the
+  call is not retried.
 - **Only a failure with a recognised type is explained.** The viewer names a refusal when the
   recorded error starts with one of the types it knows; any other failure shows the generic failure
   card with the recorded `<TYPE>: <message>`. Runs that failed before the interpreter recorded the

@@ -2161,9 +2161,14 @@ model RunInput {
   /// the request's title, so a text search can match it. A database trigger
   /// (migration `20261017120000_run_input_title`) derives it from `requestPayload`
   /// on every insert and update, so every launch path has it without writing it,
-  /// and a value written here is replaced. Null when the payload is not a JSON
-  /// object or carries no string label.
+  /// and a value written here is replaced. With no string label (or a payload that
+  /// is not a JSON object) it is `generatedTitle`, which is null until one is written.
   title                   String?
+  /// A title the `runTitler` agent wrote for a launch that carried no label, written after the
+  /// launch by `nameAgentRun`. The same trigger that derives `title` from the label falls back to
+  /// this, so a label always wins and every reader of `title` sees the generated one without
+  /// knowing it exists. Null until, and unless, one is written.
+  generatedTitle          String?     @map("generated_title")
   /// Generic run-input payload (P3); validated against the template's
   /// `inputSchema`. Null on rows created before this column existed.
   payload                 Json?

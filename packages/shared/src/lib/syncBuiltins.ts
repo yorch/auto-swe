@@ -39,6 +39,7 @@ import {
   REPO_ONBOARDER_PROMPT,
   REVIEW_FIX_SYSTEM_PROMPT,
   RUN_PLAN_ROUTER_PROMPT,
+  RUN_TITLER_PROMPT,
   SECURITY_AUDITOR_PROMPT,
   SECURITY_REVIEW_PROMPT,
   SUPPORT_RESPONDER_PROMPT,
@@ -927,6 +928,17 @@ export const SWE_AGENTS: ReadonlyArray<SweAgentDef> = [
     modelSpec: 'anthropic/claude-haiku-4-5-20251001',
     name: 'Assistant Titler',
     systemPrompt: ASSISTANT_TITLER_PROMPT,
+  },
+  {
+    // Titles an agent run from its prompt after launch (`nameAgentRun`), because an agent run has
+    // no label and lists would show the whole prompt. A few words of output, so the cheap model;
+    // resolved on demand and best-effort, so not in MODEL_BACKED_AGENT_KEYS: a missing credential
+    // costs a title (the list falls back to the prompt), never a run.
+    description: 'Titles an agent run from its launch prompt. No tools.',
+    key: 'runTitler',
+    modelSpec: 'anthropic/claude-haiku-4-5-20251001',
+    name: 'Run Titler',
+    systemPrompt: RUN_TITLER_PROMPT,
   },
   // ── Orchestration ──────────────────────────────────────────────────────────
   {

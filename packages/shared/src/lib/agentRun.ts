@@ -73,6 +73,7 @@ export const NON_LAUNCHABLE_AGENT_KEYS: ReadonlySet<string> = new Set([
   'channelAssistant',
   'appAssistant',
   'assistantTitler',
+  'runTitler',
   'ciTriager',
   'prFeedbackResponder',
   'runPlanRouter',

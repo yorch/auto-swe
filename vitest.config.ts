@@ -52,6 +52,10 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/assistantConversation.ts'),
       },
       {
+        find: '@auto-swe/shared/lib/runTitle',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/runTitle.ts'),
+      },
+      {
         find: '@auto-swe/shared/lib/docFiles',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/docFiles.ts'),
       },

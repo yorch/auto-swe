@@ -41,6 +41,7 @@ export { reviewFixRetryWorkflow } from './reviewFixRetry.js';
 export { RunnableWorkflow } from './runnable.js';
 export { RunPlanGenerationWorkflow } from './runPlanGeneration.js';
 export { RunPlanRouteWorkflow } from './runPlanRoute.js';
+export { RunTitleWorkflow } from './runTitle.js';
 export { ScheduledAgentTraceRollupWorkflow } from './scheduledAgentTraceRollup.js';
 export { ScheduledAgentTranscriptPruneWorkflow } from './scheduledAgentTranscriptPrune.js';
 export { ScheduledAuditActivityPruneWorkflow } from './scheduledAuditActivityPrune.js';

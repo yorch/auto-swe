@@ -90,6 +90,8 @@ describe('POST /api/v1/agent-runs', () => {
   let runInputs: Array<Record<string, unknown>>;
   let ledgers: Array<Record<string, unknown>>;
   let started: Array<{ id: string; input: Record<string, unknown> }>;
+  let titled: Array<{ workRequestId: string }>;
+  let titleFails: boolean;
   let agentQueries: Array<Record<string, unknown>>;
 
   beforeEach(async () => {
@@ -124,6 +126,8 @@ describe('POST /api/v1/agent-runs', () => {
     runInputs = [];
     ledgers = [];
     started = [];
+    titled = [];
+    titleFails = false;
     agentQueries = [];
 
     app = Fastify();
@@ -253,6 +257,12 @@ describe('POST /api/v1/agent-runs', () => {
         }
         return s.temporal[id] === 'finished';
       },
+      nameAgentRun: async (input: { workRequestId: string }) => {
+        titled.push(input);
+        if (titleFails) {
+          throw new Error('temporal down');
+        }
+      },
       startRunnableWorkflow: async (id: string, input: Record<string, unknown>) => {
         events.push('start');
         s.onStart?.();
@@ -353,6 +363,28 @@ describe('POST /api/v1/agent-runs', () => {
       templateId: TEMPLATE,
       ticketIsSynthetic: true,
     });
+  });
+
+  it('asks for a model title for the new request once the workflow has started', async () => {
+    const res = await post({});
+    expect(res.statusCode).toBe(201);
+    await vi.waitFor(() => expect(titled).toHaveLength(1));
+    expect(titled[0]?.workRequestId).toBe(runInputs[0]?.id);
+    expect(res.json().data.workRequestId).toBe(runInputs[0]?.id);
+  });
+
+  it('launches anyway when the title workflow cannot be started', async () => {
+    titleFails = true;
+    const res = await post({});
+    expect(res.statusCode).toBe(201);
+    await vi.waitFor(() => expect(titled).toHaveLength(1));
+  });
+
+  it('does not ask for a title when the workflow fails to start', async () => {
+    s.startFails = true;
+    const res = await post({});
+    expect(res.statusCode).not.toBe(201);
+    expect(titled).toEqual([]);
   });
 
   it('applies the MCP cap inside the launch transaction before ledger writes', async () => {
@@ -828,14 +860,18 @@ describe('POST /api/v1/agent-runs/:id/rerun', () => {
       },
     };
     app.decorate('prisma', prisma as unknown as never);
+    const titled: Array<{ workRequestId: string }> = [];
     app.decorate('temporal', {
+      nameAgentRun: async (input: { workRequestId: string }) => {
+        titled.push(input);
+      },
       startRunnableWorkflow: async (id: string, input: Record<string, unknown>) => {
         started.push({ id, input });
       },
     } as unknown as never);
     app.register(agentRunRoutes, { prefix: '/api/v1/agent-runs' });
     await app.ready();
-    return { app, started };
+    return { app, started, titled };
   }
 
   const prevRun = {
@@ -846,13 +882,15 @@ describe('POST /api/v1/agent-runs/:id/rerun', () => {
   };
 
   it('starts a NEW run (new ticket id and branch) as the re-runner, with the stored parameters', async () => {
-    const { app, started } = await build(prevRun);
+    const { app, started, titled } = await build(prevRun);
     const res = await app.inject({
       headers: { authorization: 'Bearer t' },
       method: 'POST',
       url: `/api/v1/agent-runs/${PREV_RUN}/rerun`,
     });
     expect(res.statusCode).toBe(201);
+    // The re-run reuses the request, which has its title already.
+    expect(titled).toEqual([]);
     const req = started[0]?.input.request as Record<string, unknown>;
     expect(req.workRequestId).toBe(PREV_RUN);
     expect(req.externalTicketId).toMatch(/^agent-[0-9a-f]{32}$/);
