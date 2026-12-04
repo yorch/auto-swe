@@ -49,6 +49,7 @@ import { IMPLEMENTER_RUNTIME_LABELS } from '@/lib/evalRuntime';
 import { RUN_TOUR } from '@/lib/pageTours';
 import { validateRouteParam } from '@/lib/routeParams';
 import { findFailedStep } from '@/lib/runFailure';
+import { summarizeTitle } from '@/lib/runTitle';
 import { deriveRunVerdict, toPendingHumanSteps } from '@/lib/runVerdict';
 import { runControlReason } from '@/lib/teamPermissions';
 import { buildTraceLinker } from '@/lib/traceLinkage';
@@ -144,7 +145,7 @@ export default function RunDetailPage({ params }: PageProps) {
   } = useRunDetail(id ?? '');
   const runTitle =
     run?.workRequest?.title ||
-    run?.workRequest?.description ||
+    summarizeTitle(run?.workRequest?.description) ||
     run?.workRequest?.externalTicketId ||
     run?.templateName ||
     'Run';
