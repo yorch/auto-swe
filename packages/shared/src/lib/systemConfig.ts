@@ -1028,6 +1028,9 @@ export interface RegistryProxyConfig {
   cacheDir: string | null;
   /// Cache size cap in bytes (`REGISTRY_PROXY_CACHE_MAX_BYTES`, default 2 GiB).
   cacheMaxBytes: number;
+  /// Largest single Maven file the proxy relays, in bytes (`REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES`,
+  /// default 512 MiB). Maven files stream, so raising it costs no worker memory.
+  maxMavenFileBytes: number;
 }
 
 /// The host a workspace container reaches its Docker host at, through the
@@ -1106,6 +1109,12 @@ function resolveRegistryProxy(): RegistryProxyConfig | null {
     cacheMaxBytes: boundedEnvInt(
       'REGISTRY_PROXY_CACHE_MAX_BYTES',
       2 * 1024 * 1024 * 1024,
+      1024 * 1024,
+      Number.MAX_SAFE_INTEGER
+    ),
+    maxMavenFileBytes: boundedEnvInt(
+      'REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES',
+      512 * 1024 * 1024,
       1024 * 1024,
       Number.MAX_SAFE_INTEGER
     ),
@@ -1432,6 +1441,7 @@ export function validateWorkspaceInfraEnv(): string[] {
   check('REGISTRY_PROXY_URL', isHttpUrl, 'an http(s) URL with no credentials');
   check('REGISTRY_PROXY_BIND', (raw) => raw.length > 0 && !raw.includes(' '), 'a listen address');
   check('REGISTRY_PROXY_CACHE_MAX_BYTES', positiveInt, 'a positive integer (bytes)');
+  check('REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES', positiveInt, 'a positive integer (bytes)');
   check('WORKSPACE_NETWORK', (raw) => DOCKER_NETWORK_RE.test(raw), 'a Docker network name');
   check('WORKSPACE_RUNTIME', (raw) => DOCKER_RUNTIME_RE.test(raw), 'a Docker runtime name');
   check('WORKSPACE_DNS', (raw) => parseDnsList(raw) !== null, DNS_HINT);

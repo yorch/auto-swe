@@ -93,6 +93,7 @@ const AMBIENT_ENV_KEYS = [
   'KB_API_TOKEN',
   'REGISTRY_PROXY_PORT',
   'REGISTRY_PROXY_URL',
+  'REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES',
   'EGRESS_PROXY_PORT',
   'EGRESS_PROXY_URL',
   'EGRESS_PROXY_BIND',
@@ -599,6 +600,24 @@ describe('systemConfig resolvers', () => {
         python: 'registry.example/executor-python:1',
       });
       err.mockRestore();
+    });
+
+    it('lets the operator raise the registry proxy Maven file cap, 512 MiB by default', () => {
+      process.env.REGISTRY_PROXY_PORT = '8791';
+      expect(resolveWorkspaceInfra().registryProxy?.maxMavenFileBytes).toBe(512 * 1024 * 1024);
+      process.env.REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES = String(1024 * 1024 * 1024);
+      expect(resolveWorkspaceInfra().registryProxy?.maxMavenFileBytes).toBe(1024 * 1024 * 1024);
+      process.env.REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES = 'a lot';
+      expect(resolveWorkspaceInfra().registryProxy?.maxMavenFileBytes).toBe(512 * 1024 * 1024);
+    });
+
+    it('refuses, at boot, a registry proxy Maven file cap that is not a positive integer', () => {
+      vi.stubEnv('REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES', '1.5');
+      expect(validateWorkspaceInfraEnv().join('\n')).toContain(
+        'REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES'
+      );
+      vi.stubEnv('REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES', '1073741824');
+      expect(validateWorkspaceInfraEnv()).toEqual([]);
     });
 
     it('opts into the egress proxy with validated worker advertisement', () => {

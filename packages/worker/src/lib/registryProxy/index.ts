@@ -1945,6 +1945,7 @@ export function workerRegistryProxy(): RegistryProxy | null {
             : undefined,
           listenHost: config.bindHost,
           listenPort: config.port,
+          maxMavenFileBytes: config.maxMavenFileBytes,
         })
       : null;
   }

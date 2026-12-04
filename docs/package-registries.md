@@ -350,6 +350,7 @@ under 90%. Cache errors fall through to the upstream.
 | `REGISTRY_PROXY_BIND` | Listen address, default `0.0.0.0`. |
 | `REGISTRY_PROXY_CACHE_DIR` | Tarball cache directory; unset disables the cache. |
 | `REGISTRY_PROXY_CACHE_MAX_BYTES` | Cache cap, default 2 GiB. |
+| `REGISTRY_PROXY_MAX_MAVEN_FILE_BYTES` | Largest single Maven file the proxy relays, default 512 MiB; a larger file answers 502 "the upstream Maven file is too large to proxy". Files stream, so raising it costs no worker memory. |
 
 ## Limitations
 
