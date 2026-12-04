@@ -805,6 +805,17 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
       }
       return error(reply, 409, 'RUN_CONFLICT', 'A run with this idempotency key already exists');
     }
+    if (!input.workRequestId) {
+      // A new request only: a re-run reuses a request that has its title already. Best-effort and
+      // off the launch's path: a run never fails, or waits, over its title.
+      void (async () => {
+        try {
+          await fastify.temporal.nameAgentRun({ workRequestId });
+        } catch (err) {
+          fastify.log.warn({ err, workRequestId }, 'could not start the run-title workflow');
+        }
+      })();
+    }
     if (orch) {
       if (orch.afterStart) {
         const late = await orch.afterStart({ temporalWorkflowId, workRequestId });

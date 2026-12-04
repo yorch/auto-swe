@@ -149,6 +149,7 @@ Top-level files that matter:
 | Campaign workflow ID / child workflow ID / branch | `campaign-<campaignId>` / `campaign-<campaignId>-<connectionId>` / `<BRANCH_PREFIX>/CAMPAIGN-<id12>` (`<id12>`: the first 12 hex digits of the campaign id; the children's ticket id is `CAMPAIGN-<id12>`; the first attempt of a target pushes `<BRANCH_PREFIX>/CAMPAIGN-<id12>` in its own repository, and a retry (attempt `n` above 1) runs as `campaign-<campaignId>-<connectionId>-<n>` on `<BRANCH_PREFIX>/CAMPAIGN-<id12>-<n>`; with an `Idempotency-Key`, `<campaignId>` is a version-8 UUID derived from SHA-256 of the caller, the owning team and the key instead of a random one) | `campaign-0b1c2d3e-…` / `campaign-0b1c2d3e-…-9f8e7d6c-…` / `auto/CAMPAIGN-0b1c2d3e4f5a` |
 | Planned-run workflow ID / branch | `plan-<plan8>-<hex16>` (`<plan8>`: the first 8 hex digits of the plan id, `<hex16>` 16 random hex digits) / `<BRANCH_PREFIX>/plan-<32hex>` (the whole plan id without dashes; the run's ticket id is `plan-<32hex>`; an output-only plan has no branch) | `plan-1a2b3c4d-9f8e7d6c5b4a3f2e` / `auto/plan-1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6` |
 | Run-plan generation / routing workflow ID | `runplan-<user8>-<hex16>` / `runplan-route-<key>` (with an `Idempotency-Key`, the key part is derived from the caller and the key) | `runplan-0a1b2c3d-9f8e7d6c5b4a3f2e` / `runplan-route-…` |
+| Run-title workflow ID | `run-title-<workRequestId>` (request/response; no branch) | `run-title-0b1c2d3e-…` |
 | Docker workspace container    | `workspace-<random-hex>`          | `workspace-a1b2c3d4`                      |
 | Prisma table mapping          | `snake_case` via `@@map`          | `active_workflows`                        |
 | Team slug                     | `lowercase-kebab-case`            | `payments`, `platform-eng`                |
@@ -537,7 +538,7 @@ are added as data, not code. Seeded built-ins split by how they bind a model:
   `planner`, `securityReview`, `validateContext`, `commitToMemory`, `channelAssistant`, `evalJudge`,
   `workflowAuthor`, `workflowExplainer`, `repoDependencyInferrer`. `appAssistant` answers in the
   dashboard's assistant panel, acting as the signed-in user, and `assistantTitler` names its
-  conversations. `prTitler` picks the type and summary of a Conventional Commits pull request title. `orchestrator` records intents that start sub-agent runs. `runPlanRouter` ranks the templates a requester may launch for a stated goal. The rest exist because the
+  conversations. `runTitler` gives a new agent run a short title from its prompt. `prTitler` picks the type and summary of a Conventional Commits pull request title. `orchestrator` records intents that start sub-agent runs. `runPlanRouter` ranks the templates a requester may launch for a stated goal. The rest exist because the
   platform is not only for engineering teams: `contentWriter`, `brandReviewer` (content and comms),
   `supportResponder` (support and ops), `productAnalyst`, `prdWriter`, `issueDrafter` (product),
   `docsMaintainer`, `docReviewer`, `ticketPlanner` (documentation and document review), and

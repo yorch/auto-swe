@@ -2083,6 +2083,19 @@ export const SETTING_DEFINITIONS = {
     unit: 'branches',
     writeAccess: 'grantable',
   }),
+  // Read by the run-title activity each time it titles an agent run.
+  'workflow.generateRunTitles': defineSetting({
+    defaultValue: true,
+    description:
+      'Whether the runTitler agent gives each agent run a short title from its prompt after it launches. Its model is set in the agent library. Off, or when the call fails, a run is listed under its prompt.',
+    group: 'workflow',
+    label: 'Title agent runs with the model',
+    overridableAt: [],
+    restartRequired: false,
+    runPinned: false,
+    schema: z.boolean(),
+    writeAccess: 'admin',
+  }),
   'workflow.httpCaptureBodyMaxBytes': defineSetting({
     defaultValue: 8192,
     description: 'Maximum redacted bytes per non-model HTTP body; zero disables body storage.',

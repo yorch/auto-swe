@@ -31,6 +31,11 @@ import {
   RUN_PLAN_GENERATION_WORKFLOW,
   RUN_PLAN_ROUTE_WORKFLOW,
 } from '@auto-swe/shared/lib/runPlanWorkflows';
+import {
+  RUN_TITLE_WORKFLOW,
+  type RunTitleInput,
+  runTitleWorkflowId,
+} from '@auto-swe/shared/lib/runTitle';
 import { resolveTemporalAddress } from '@auto-swe/shared/lib/systemConfig';
 import { traceContextClientInterceptor } from '@auto-swe/shared/lib/temporalTracing';
 import type {
@@ -593,6 +598,11 @@ declare module 'fastify' {
        * request while one runs for the same conversation joins it.
        */
       nameAssistantConversation: (input: AssistantTitleInput) => Promise<void>;
+      /**
+       * Title an agent run from its prompt, after it launched. A second request for the same run
+       * while one runs joins it.
+       */
+      nameAgentRun: (input: RunTitleInput) => Promise<void>;
       /** Explain a WorkflowSpec in plain language (request/response). */
       explainWorkflowSpec: (
         workflowId: string,
@@ -1528,6 +1538,21 @@ const temporalPlugin: FastifyPluginAsync<TemporalPluginOptions> = async (fastify
           return false;
         }
         throw err;
+      }
+    },
+
+    async nameAgentRun(input) {
+      try {
+        await client.workflow.start(RUN_TITLE_WORKFLOW, {
+          args: [input],
+          taskQueue: 'engineering-workflow',
+          workflowId: runTitleWorkflowId(input.workRequestId),
+          workflowIdConflictPolicy: WorkflowIdConflictPolicy.USE_EXISTING,
+        });
+      } catch (err) {
+        if (getErrorName(err) !== 'WorkflowExecutionAlreadyStartedError') {
+          throw err;
+        }
       }
     },
 
