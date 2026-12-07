@@ -610,6 +610,14 @@ jobs:
           SYNC_BUILTINS_PG_TEST: '1'
         run: yarn test packages/shared/src/lib/syncBuiltins.pg.test.ts
 
+      # Run titles: the `run_inputs_title` trigger derives `title` from the launch label,
+      # else from `generated_title`. A label must win in either order of writes, and the
+      # run-title activity's guarded write must land once. A fake client cannot run a trigger.
+      - name: Run input titles (database-backed tests)
+        env:
+          RUN_INPUT_TITLE_PG_TEST: '1'
+        run: yarn test packages/shared/src/lib/runInputTitle.pg.test.ts
+
       # Template names: the check's name predicate must agree with the (team_id, name)
       # unique index the save routes rely on (exact comparison, NULL team never collides).
       - name: Template names (database-backed tests)
