@@ -6,7 +6,7 @@ services:
     # the swap is drop-in. Exact tag only, never a floating tag: this container
     # is root-equivalent on the host through docker.sock. See
     # conventions/docker-deploy.md § Watchtower.
-    image: nickfedor/watchtower:1.24.2
+    image: nickfedor/watchtower:1.24.3
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
