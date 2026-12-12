@@ -32,7 +32,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { QueryBoundary } from '@/components/ui/QueryBoundary';
 import { usePlatformAdmin, useTeamIdsCan } from '@/hooks/useCan';
 import { useTeams } from '@/hooks/useTeams';
-import { useWorkflowTemplates } from '@/hooks/useTemplates';
+import { useTemplateApprovalRules, useWorkflowTemplates } from '@/hooks/useTemplates';
 import { useWorkflowProcess } from '@/hooks/useWorkflowProcess';
 import { HELP_LINKS } from '@/lib/helpLinks';
 import { requestHref } from '@/lib/requestDisplay';
@@ -329,7 +329,22 @@ export function StartWork({
   }));
   const template = runnable.find((item) => item.id === templateId);
   const { summary } = useWorkflowProcess(mode === 'workflow' ? (template?.id ?? '') : '');
-  const workflowRail = workflowGuide(summary, template?.workspaceProvider);
+  // The team the run would be attributed to, as far as this page knows it: the team the work is
+  // started for, else the one that owns the workflow. The repository chosen in the form can name
+  // another team, which is only known there. Without any, the rules resolve for the workflow and
+  // the platform default alone.
+  const policyTeamId = scopeTeam?.id ?? template?.team?.id ?? null;
+  const hasGatedStep = summary?.humanStepDetails.some((step) => step.riskClass !== null) ?? false;
+  const approvalRules = useTemplateApprovalRules(
+    mode === 'workflow' ? (template?.id ?? '') : '',
+    policyTeamId,
+    { enabled: hasGatedStep }
+  );
+  const workflowRail = workflowGuide(
+    summary,
+    template?.workspaceProvider,
+    approvalRules.data?.rules
+  );
   const unrunnableTemplate =
     !!initialTemplateId &&
     !teamsPending &&
@@ -497,7 +512,7 @@ export function StartWork({
                     )}
                     {template && (
                       <div className="mt-4">
-                        <WorkflowLaunchSummary templateId={template.id} />
+                        <WorkflowLaunchSummary teamId={policyTeamId} templateId={template.id} />
                       </div>
                     )}
                   </QueryBoundary>

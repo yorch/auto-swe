@@ -273,6 +273,69 @@ describe('StartWork', () => {
     expect(form.getAttribute('data-summary')).toBe('false');
   });
 
+  it('resolves the approval rule for the team the work is started for and qualifies the rail', async () => {
+    const gated = {
+      entry: 'gate',
+      name: 'Gated',
+      nodes: {
+        approve: {
+          approverCount: { from: 'nodes.gate.output.approverCount' },
+          onApprove: 'done',
+          onReject: 'done',
+          onTimeout: 'done',
+          timeout: '24h',
+          title: 'Approve write',
+          type: 'humanApproval',
+        },
+        done: { result: { text: { literal: 'x' } }, status: 'SUCCESS', type: 'terminate' },
+        gate: {
+          config: { action: 'internal_write' },
+          next: 'approve',
+          step: 'publishOutcome',
+          type: 'step',
+        },
+      },
+      schemaVersion: 1,
+    };
+    const fetchSpy = setupFetchMock({
+      'GET /api/v1/me/permissions': () => permissionsFor([team('payments', 'Payments', 'LEAD')]),
+      'GET /api/v1/teams': () => ({ data: [team('payments', 'Payments', 'LEAD')] }),
+      'GET /api/v1/workflow-templates': () => ({
+        data: [workflow('hotfix', { isDefault: true })],
+      }),
+      'GET /api/v1/workflow-templates/hotfix': () => ({
+        data: { ...workflow('hotfix'), activeVersionSpec: { spec: gated } },
+      }),
+      'GET /api/v1/workflow-templates/hotfix/approval-rules': () => ({
+        data: {
+          rules: [
+            {
+              action: 'require_approval',
+              approverCount: 2,
+              policyName: 'Payments',
+              riskClass: 'internal_write',
+            },
+          ],
+          teamId: 'id-payments',
+          templateId: 'hotfix',
+        },
+      }),
+    });
+    render(withQuery(<StartWork initialTeamSlug="payments" />));
+    expect(
+      await screen.findByText('Approve write — needs 2 approvers (policy Payments)')
+    ).toBeTruthy();
+    const rulesCalls = fetchSpy.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.includes('/approval-rules'));
+    expect(rulesCalls.length).toBeGreaterThan(0);
+    expect(rulesCalls.every((url) => url.endsWith('/approval-rules?teamId=id-payments'))).toBe(
+      true
+    );
+    const rail = screen.getByLabelText('What happens next').textContent ?? '';
+    expect(rail).toContain('Approve write (needs 2 approvers)');
+  });
+
   it('keeps the form available when a process summary cannot be parsed', async () => {
     workflowsGateway([workflow('hotfix', { isDefault: true })], null);
     render(withQuery(<StartWork />));

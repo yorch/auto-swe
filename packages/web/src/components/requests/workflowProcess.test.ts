@@ -56,6 +56,35 @@ describe('workflow process', () => {
     expect(guide.points.join(' ')).not.toContain('pull request');
   });
 
+  it('qualifies a policy-gated step as one that may ask, until its rule is known', () => {
+    const process = {
+      ...summary,
+      humanStepDetails: [
+        { label: 'Check', riskClass: null },
+        { label: 'Approve write', riskClass: 'internal_write' },
+      ],
+      humanSteps: ['Check', 'Approve write'],
+    };
+    expect(workflowGuide(process, 'git_repo').points.join(' ')).toContain(
+      'Human steps: Check, Approve write (may ask for approval).'
+    );
+    expect(
+      workflowGuide(process, 'git_repo', [
+        { action: 'auto', policyName: null, riskClass: 'internal_write' },
+      ]).points.join(' ')
+    ).toContain('Approve write (automatic under your policy)');
+    expect(
+      workflowGuide(process, 'git_repo', [
+        {
+          action: 'require_approval',
+          approverCount: 2,
+          policyName: 'P',
+          riskClass: 'internal_write',
+        },
+      ]).points.join(' ')
+    ).toContain('Approve write (needs 2 approvers)');
+  });
+
   it('makes no delivery promise for an empty git workflow', () => {
     expect(workflowGuide(summary, 'git_repo').producesPr).toBe(false);
     expect(workflowGuide(summary, 'git_repo').points.join(' ')).toContain('declared results');
