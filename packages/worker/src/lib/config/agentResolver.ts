@@ -69,6 +69,15 @@ export interface ResolvedAgent {
    * matches the override. Optional so a hand-built value (tests, fixtures) need not name it.
    */
   credentialPinId?: string | null;
+  /**
+   * The adversary paired with this version (`Agent.adversaryKey`): the key of the agent that
+   * reviews an agent run's output, or null for none. Read from the resolved version ITSELF, like
+   * `harnessProfiles`: a persona never inherits its parent's pairing. Optional so a hand-built
+   * value need not name it; absent reads as null.
+   */
+  adversaryKey?: string | null;
+  /** The number of adversary reviews the pairing allows (`Agent.adversaryRounds`); null = the default. */
+  adversaryRounds?: number | null;
 }
 
 export type AgentRow = NonNullable<Awaited<ReturnType<typeof fetchActiveAgent>>>;
@@ -667,6 +676,8 @@ async function resolveAgentUncached(key: string, ctx?: ResolveCtx): Promise<Reso
   const { credentialPinId, model, runtime } = await resolveModelForAgent(agent, ctx);
 
   return {
+    adversaryKey: agent.adversaryKey ?? null,
+    adversaryRounds: agent.adversaryRounds ?? null,
     credentialPinId,
     harnessProfiles: agent.harnessProfiles,
     id: agent.id,

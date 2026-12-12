@@ -697,6 +697,34 @@ describe('resolveAgent — harness profile', () => {
   });
 });
 
+describe('resolveAgent — adversary pairing', () => {
+  it('reads the version’s own pairing, and an absent one as null', async () => {
+    agentFindFirst.mockResolvedValueOnce(
+      agentRow({ adversaryKey: 'adversarialReviewer', adversaryRounds: 3, key: 'docsMaintainer' })
+    );
+    expect(await resolveAgent('docsMaintainer')).toMatchObject({
+      adversaryKey: 'adversarialReviewer',
+      adversaryRounds: 3,
+    });
+    agentFindFirst.mockResolvedValueOnce(agentRow({ key: 'planner' }));
+    expect(await resolveAgent('planner')).toMatchObject({
+      adversaryKey: null,
+      adversaryRounds: null,
+    });
+  });
+
+  it('does not inherit the pairing along inheritsModelFrom', async () => {
+    agentFindFirst.mockImplementation(async ({ where }: { where: { key: string } }) =>
+      where.key === 'ciFixer'
+        ? agentRow({ inheritsModelFrom: 'implementer', key: 'ciFixer', modelSpec: null })
+        : agentRow({ adversaryKey: 'adversarialReviewer', adversaryRounds: 2, key: 'implementer' })
+    );
+    const r = await resolveAgent('ciFixer');
+    expect(r.adversaryKey).toBeNull();
+    expect(r.adversaryRounds).toBeNull();
+  });
+});
+
 describe('resolveAgent — runtime', () => {
   it('reads the row’s own runtime, and null as no opinion', async () => {
     agentFindFirst.mockResolvedValueOnce(agentRow({ runtime: 'claude-code' }));

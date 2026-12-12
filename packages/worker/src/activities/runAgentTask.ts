@@ -1,13 +1,19 @@
 import { resolveSettings } from '@auto-swe/shared/config';
 import { prisma } from '@auto-swe/shared/db';
 import {
+  type AdversaryFinding,
+  AGENT_RUN_MAX_GATED_DIFF_CHARS,
   AGENT_RUN_MAX_OUTPUT_DIFF_CHARS,
   AGENT_RUN_MAX_TEXT_CHARS,
   AGENT_RUN_TEMPLATE_NAME,
   AGENT_RUN_TEMPLATE_ORIGIN,
+  type AgentRunAdversaryOutcome,
+  type AgentRunAdversaryRequest,
   AgentRunPayloadSchema,
   clampToCeiling,
   isLaunchableAgentKey,
+  isSelectableModel,
+  MULTI_MODEL_ERROR_CODES,
 } from '@auto-swe/shared/lib/agentRun';
 import { type AdmissionDecision, decideAdmission } from '@auto-swe/shared/lib/agentRunAdmission';
 import { executorImageFor } from '@auto-swe/shared/lib/executorImage';
@@ -44,7 +50,11 @@ import { loadLiveAgentRunSlots } from '../lib/agentRunSlots.js';
 import { AgentTracer, redactString } from '../lib/agentTracer.js';
 import { boundToolKeys } from '../lib/boundToolKeys.js';
 import { parseAgentRef } from '../lib/config/agentRef.js';
-import { type ResolvedAgent, resolveAgent } from '../lib/config/agentResolver.js';
+import {
+  type ResolvedAgent,
+  resolveAgent,
+  withModelOverride,
+} from '../lib/config/agentResolver.js';
 import { resolveAgentRuntime } from '../lib/config/agentRuntime.js';
 import { type AgentTools, composeAgentPrompt, resolveAgentSpec } from '../lib/config/agentSpec.js';
 import { currentRequestContext } from '../lib/config/contextLookup.js';
@@ -69,6 +79,7 @@ import {
   pausable,
   pauseForInput,
   readResumeInput,
+  readSurfaceState,
   restoreForResume,
   resumeCheckoutSha,
   resumeMessage,
@@ -84,6 +95,18 @@ import { DraftPullRequestUnsupportedError } from '../lib/scm/types.js';
 import { storedFixInput } from '../lib/storedAgentChange.js';
 import { applyStoredPatch } from '../lib/storedPatch.js';
 import { assertModelPricedForUsdCap } from '../lib/usdCapGuard.js';
+import {
+  AdversaryPauseStateSchema,
+  type AdversaryPlan,
+  adversaryPrSection,
+  bindResolvedModel,
+  findingsForPauseState,
+  outcomeFindings,
+  outcomeSummary,
+  planAdversary,
+  reviewWithAdversary,
+  revisionPrompt,
+} from './agentRunAdversary.js';
 import {
   commitTrustedTree,
   gateTrustedCommit,
@@ -126,6 +149,8 @@ export interface RunAgentTaskResult {
   effective: { maxSteps: number; maxWallClockSeconds: number };
   steps?: number;
   costUsd?: number;
+  /** The adversary's review of the run, when the run had an adversary. */
+  adversary?: AgentRunAdversaryOutcome;
 }
 
 const TICKET_RE = /^agent-[0-9a-f]{32}$/;
@@ -208,11 +233,25 @@ export interface AgentTaskCoreInput extends PauseOptions {
   /** Whether the gate lets the agent touch workflow files. */
   allowWorkflowChanges: boolean;
   /**
+   * The launch's worker model, already checked against `models.selectableAllowlist`. Replaces
+   * the resolved Agent's model before the price check and the harness bind. Set only by an
+   * agent-run launch (`runAgentTask`).
+   */
+  modelOverride?: string;
+  /**
+   * Present only for an agent-run launch: the run may have an adversary, which is planned from
+   * the resolved Agent version's pairing and this request (its model already checked against
+   * the allowlist). A follow-up (PR feedback, a stored review fix) never sets it, so it runs no
+   * adversary.
+   */
+  adversary?: { request?: AgentRunAdversaryRequest };
+  /**
    * Runs inside the core's try after a pushed commit, before the trace persists — the caller's
    * publish step (the agent run's draft pull request). Never called for `deliver: 'none'` or
    * a `no_changes` result.
    */
   afterPush?: (args: {
+    adversary?: AgentRunAdversaryOutcome;
     branch: string;
     filesChanged: FileChange[];
     findingsCount: number;
@@ -224,6 +263,8 @@ export interface AgentTaskCoreInput extends PauseOptions {
 }
 
 export interface AgentTaskCoreResult {
+  /** The adversary's review, when the run had an adversary. */
+  adversary?: AgentRunAdversaryOutcome;
   agent: string;
   baseSha: string;
   branch?: string;
@@ -290,10 +331,22 @@ export async function runAgentTaskCore(
   if (resume) {
     checkSurfaceState(resume.resume, { agentKey: key, branch, kind: 'runAgentTask' });
   }
-  const resolved = await resolveAgent(key, agentCtx);
+  const versionResolved = await resolveAgent(key, agentCtx);
+  // The launch's worker model replaces the version's own before anything reads it: the price
+  // check, the harness bind and every step's pricing see the override.
+  const resolved = input.modelOverride
+    ? await withModelOverride(versionResolved, input.modelOverride, agentCtx)
+    : versionResolved;
   // Before any container exists: an unpriced model under a USD cap is refused
   // here rather than after a clone (runAgent checks again before the call).
   await assertModelPricedForUsdCap(resolved.model.spec);
+  // The adversary, for an agent-run launch: planned from this version's pairing, resolved at the
+  // same GLOBAL + ORGANIZATION scope as the worker, its model overridden and priced, all before
+  // a clone.
+  const adversaryPlan = input.adversary
+    ? planAdversary(versionResolved, input.adversary.request)
+    : undefined;
+  const adversary = adversaryPlan ? await resolveAdversary(adversaryPlan, agentCtx) : undefined;
   // The Agent resolves without the owning team (agentCtx); the loop's setting is an enum with
   // nothing of the team's to expose, so it reads with the repository's owning team and the
   // run's pinned settings.
@@ -302,9 +355,7 @@ export async function runAgentTaskCore(
     pinnedSettings: baseCtx.pinnedSettings,
   });
   const harness =
-    loop.runtime === 'mastra'
-      ? undefined
-      : HARNESSES.select(loop.runtime).bind(key, resolved.model);
+    loop.runtime === 'mastra' ? undefined : bindHarness(loop.runtime, key, resolved, input);
 
   const repoRef = toRepoRef(repo);
   const scm = getScmProvider(repoRef);
@@ -339,7 +390,8 @@ export async function runAgentTaskCore(
   });
   let agentWs: Workspace | undefined;
   let trusted: Workspace | undefined;
-  let closeMcp: (() => Promise<void>) | undefined;
+  // Each Mastra round hands over the close of the MCP client and browser it opened.
+  const closers: Array<() => Promise<void>> = [];
   const stopTraceFlushing = startTraceFlushing(tracer, resolved.key);
   try {
     // The agent's container is cloned with the credential (a private repo needs
@@ -418,17 +470,19 @@ export async function runAgentTaskCore(
     // can overshoot a cap by at most the pause limit's rounds plus one (one step each).
     const used = carriedUsage(resume);
     const loopStartedAt = Date.now();
+    // One deadline for every round: the adversary's revisions share the run's wall clock.
+    const deadline = AbortSignal.timeout(
+      Math.max(1000, effective.maxWallClockSeconds * 1000 - used.elapsedMs)
+    );
     const loopInput: AgentLoopInput = {
       ...pausable(input.allowPause, loop.runtime),
       agentCtx,
-      deadline: AbortSignal.timeout(
-        Math.max(1000, effective.maxWallClockSeconds * 1000 - used.elapsedMs)
-      ),
+      deadline,
       key,
       maxSteps: Math.max(1, effective.maxSteps - used.steps),
       maxToolOutputChars: settings['workspace.maxToolOutputChars'],
       profiles,
-      prompt: resume ? resumeMessage(resume, prompt) : prompt,
+      prompt,
       repoId: input.repo.id,
       resolved,
       settingsCtx,
@@ -438,29 +492,154 @@ export async function runAgentTaskCore(
       tracer,
       workspace: agentWs,
     };
-    const result = harness
-      ? await runOnHarness(loopInput, harness)
-      : await runOnMastra(loopInput, (close) => {
-          closeMcp = close;
+    // A run paused in a revision round resumes in that round, answering the same findings.
+    const saved =
+      resume && adversaryPlan
+        ? readSurfaceState(
+            resume.resume,
+            { agentKey: key, branch, kind: 'runAgentTask' },
+            AdversaryPauseStateSchema
+          )
+        : undefined;
+    let round = Math.min(saved?.adversaryRound ?? 1, adversaryPlan?.rounds ?? 1);
+    let pending: AdversaryFinding[] | undefined =
+      round > 1 ? (saved?.adversaryFindings ?? []) : undefined;
+    let resumeTurn = resume;
+    let steps = used.steps;
+    let costUsd: number | undefined;
+    let stoppedReason: 'max_steps' | 'wall_clock' | undefined;
+    let outcome: AgentRunAdversaryOutcome | undefined;
+    let lastVerdict: { findings: AdversaryFinding[]; summary: string } | undefined = pending
+      ? { findings: pending, summary: '' }
+      : undefined;
+    // Reviews made so far: those before a resumed round, then one per review here.
+    let roundsRun = round - 1;
+    const outcomeOf = (
+      status: AgentRunAdversaryOutcome['status'],
+      reason?: string
+    ): AgentRunAdversaryOutcome => ({
+      agentKey: adversary?.key ?? '',
+      findings: outcomeFindings(lastVerdict?.findings ?? []),
+      modelSpec: adversary?.model.spec ?? '',
+      ...(reason ? { reason } : {}),
+      roundsAllowed: adversaryPlan?.rounds ?? 0,
+      roundsRun,
+      status,
+      ...(lastVerdict?.summary ? { summary: outcomeSummary(lastVerdict.summary) } : {}),
+      workerModelSpec: resolved.model.spec,
+    });
+    let result: AgentLoopResult;
+    // The round loop: the worker works, the adversary reviews, and an unapproved change goes
+    // back to the worker in the same container (its files kept) until a review approves it,
+    // the reviews run out, or a cap or an empty attempt stops it. Delivery follows whatever
+    // the verdict.
+    for (;;) {
+      const taskPrompt = pending ? await revisionPrompt(prompt, pending) : prompt;
+      const turnInput: AgentLoopInput = {
+        ...loopInput,
+        maxSteps: Math.max(1, effective.maxSteps - steps),
+        prompt: resumeTurn ? resumeMessage(resumeTurn, taskPrompt) : taskPrompt,
+      };
+      resumeTurn = undefined;
+      result = harness
+        ? await runOnHarness(turnInput, harness)
+        : await runOnMastra(turnInput, (close) => {
+            closers.push(close);
+          });
+      steps += result.steps ?? 0;
+      costUsd = addCost(costUsd, result.costUsd);
+      // The agent asked a person: nothing is delivered. The tree is saved from the agent's
+      // container, and both containers are removed below as for any run.
+      if (result.needsInput) {
+        return await pauseForInput({
+          lastText: result.text,
+          questions: result.needsInput,
+          secrets: cloneCredentialSecrets(authedCloneUrl),
+          startSha: baseSha,
+          state: {
+            agentKey: key,
+            branch,
+            usedElapsedMs: used.elapsedMs + (Date.now() - loopStartedAt),
+            usedSteps: steps,
+            ...(adversaryPlan
+              ? {
+                  adversaryRound: round,
+                  ...(pending ? { adversaryFindings: findingsForPauseState(pending) } : {}),
+                }
+              : {}),
+          },
+          surface: 'runAgentTask',
+          tracer,
+          workspace: agentWs,
         });
-    // The agent asked a person: nothing is delivered. The tree is saved from the agent's
-    // container, and both containers are removed below as for any run.
-    if (result.needsInput) {
-      return await pauseForInput({
-        lastText: result.text,
-        questions: result.needsInput,
-        secrets: cloneCredentialSecrets(authedCloneUrl),
-        startSha: baseSha,
-        state: {
-          agentKey: key,
-          branch,
-          usedElapsedMs: used.elapsedMs + (Date.now() - loopStartedAt),
-          usedSteps: used.steps + (result.steps ?? 0),
-        },
-        surface: 'runAgentTask',
-        tracer,
-        workspace: agentWs,
-      });
+      }
+      stoppedReason = result.stoppedReason;
+      if (!adversaryPlan || !adversary) {
+        break;
+      }
+      if (result.stoppedReason) {
+        outcome = outcomeOf('incomplete', result.stoppedReason);
+        break;
+      }
+      const reviewText = redactString(result.text ?? '').slice(0, AGENT_RUN_MAX_TEXT_CHARS);
+      const reviewDiff = await agentDiff(agentWs, baseSha);
+      const shortOf = (reason: string) =>
+        outcomeOf(roundsRun > 0 ? 'incomplete' : 'skipped', reason);
+      if (!reviewText.trim() && !reviewDiff) {
+        outcome = shortOf('no_output');
+        break;
+      }
+      if (reviewDiff.length > AGENT_RUN_MAX_GATED_DIFF_CHARS) {
+        outcome = shortOf('diff_too_large');
+        break;
+      }
+      let review: Awaited<ReturnType<typeof reviewWithAdversary>>;
+      try {
+        review = await reviewWithAdversary({
+          adversary,
+          ctx: settingsCtx,
+          diff: reviewDiff,
+          round,
+          task: prompt,
+          text: reviewText,
+          tracer,
+        });
+      } catch (err) {
+        // A refusal (the budget, a price) and a cancellation stop the run as anywhere else; a
+        // review that merely failed does not keep the worker's change from being delivered.
+        if (err instanceof ApplicationFailure) {
+          throw err;
+        }
+        throwIfActivityCancelled();
+        const error = err instanceof Error ? err.message : String(err);
+        logWarn('agent run adversary review failed; delivering without it', { error, round });
+        tracer.addActivityEvent({
+          error,
+          name: 'agent_run.adversary',
+          outputJson: { modelSpec: adversary.model.spec, round },
+        });
+        outcome = shortOf('adversary_error');
+        break;
+      }
+      costUsd = addCost(costUsd, review.costUsd);
+      lastVerdict = review.verdict;
+      roundsRun = round;
+      if (review.approved) {
+        outcome = outcomeOf('approved');
+        break;
+      }
+      if (round >= adversaryPlan.rounds) {
+        outcome = outcomeOf('not_approved');
+        break;
+      }
+      // Another revision needs what is left of the caps the rounds share.
+      if (steps >= effective.maxSteps || deadline.aborted) {
+        stoppedReason = steps >= effective.maxSteps ? 'max_steps' : 'wall_clock';
+        outcome = outcomeOf('incomplete', stoppedReason);
+        break;
+      }
+      pending = review.verdict.findings;
+      round += 1;
     }
     const text = redactString(result.text ?? '').slice(0, AGENT_RUN_MAX_TEXT_CHARS);
     const base: Omit<
@@ -472,12 +651,13 @@ export async function runAgentTaskCore(
       | 'gate'
       | 'codeSecurityFindingCount'
     > = {
+      ...(outcome ? { adversary: outcome } : {}),
       agent: key,
       baseSha,
-      costUsd: result.costUsd,
+      costUsd,
       effective,
-      steps: used.steps + (result.steps ?? 0),
-      stoppedReason: result.stoppedReason,
+      steps,
+      stoppedReason,
       text,
     };
     if (deliver === 'none') {
@@ -536,11 +716,12 @@ export async function runAgentTaskCore(
       outputJson: { branch, headSha: gated.sha },
     });
     await input.afterPush?.({
+      ...(outcome ? { adversary: outcome } : {}),
       branch,
       filesChanged: gated.filesChanged,
       findingsCount: gated.codeSecurityFindings.length,
       headSha: gated.sha,
-      stoppedReason: result.stoppedReason,
+      stoppedReason,
       text,
       tracer,
     });
@@ -556,7 +737,9 @@ export async function runAgentTaskCore(
     };
   } finally {
     stopTraceFlushing();
-    await closeMcp?.();
+    for (const close of closers) {
+      await close();
+    }
     await persistActivityTrace(tracer, resolved.key);
     // The agent workspace never holds the push credential, but both are removed.
     await agentWs?.destroy();
@@ -672,9 +855,24 @@ async function runAgentTaskImpl({
       'workspace.agentRunMaxConcurrentPerTeam',
       'workspace.agentRunAllowWorkflowChanges',
       'workspace.maxToolOutputChars',
+      'models.selectableAllowlist',
     ],
     settingsCtx
   );
+  // A launch's worker and adversary models, re-checked against the allowlist as it is now (a
+  // re-run re-validates what it stored), before any container exists.
+  const allowlist = settings['models.selectableAllowlist'];
+  for (const [spec, what] of [
+    [payload.model, 'worker'],
+    [payload.adversary?.model, 'adversary'],
+  ] as const) {
+    if (spec !== undefined && !isSelectableModel(spec, Array.isArray(allowlist) ? allowlist : [])) {
+      throw refuse(
+        `The ${what} model '${spec}' is not on the models.selectableAllowlist setting for this repository's team`,
+        MULTI_MODEL_ERROR_CODES.MODEL_NOT_ALLOWED
+      );
+    }
+  }
   const limits = {
     global: settings['workspace.agentRunMaxConcurrentGlobal'],
     perTeam: settings['workspace.agentRunMaxConcurrentPerTeam'],
@@ -759,6 +957,12 @@ async function runAgentTaskImpl({
     initialChange,
     key,
     knowledgeBases,
+    ...(payload.model ? { modelOverride: payload.model } : {}),
+    // A stored review fix answers a review already, so it runs no adversary (its payload is a
+    // copy of the source run's and may name one).
+    ...(payload.reviewFixOfRunId
+      ? {}
+      : { adversary: payload.adversary ? { request: payload.adversary } : {} }),
     prompt: request.description,
     repo,
     resumeInput,
@@ -791,6 +995,7 @@ async function runAgentTaskImpl({
               pr = await scm.createOrUpdatePullRequest({
                 baseBranch,
                 body: prBody({
+                  adversary: pushed.adversary,
                   agent: payload.agentRef,
                   files: pushed.filesChanged,
                   findings: pushed.findingsCount,
@@ -841,6 +1046,53 @@ async function runAgentTaskImpl({
     deliver: payload.deliver,
     ...(pr ? { prNumber: pr.prNumber, prUrl: pr.prUrl } : {}),
   };
+}
+
+/** The sum of two optional costs; undefined only when neither was reported. */
+function addCost(total: number | undefined, more: number | undefined): number | undefined {
+  return more === undefined ? total : (total ?? 0) + more;
+}
+
+/**
+ * The harness for `runtime`, bound to the worker's resolved model. A harness refuses a model it
+ * cannot drive before any container exists; when the model is the launch's override, that
+ * refusal is the launch's to fix and says so (`MODEL_RUNTIME_UNSUPPORTED`).
+ */
+function bindHarness(
+  runtime: string,
+  key: string,
+  resolved: ResolvedAgent,
+  input: Pick<AgentTaskCoreInput, 'modelOverride'>
+): BoundHarness {
+  const registered = HARNESSES.select(runtime);
+  try {
+    return registered.bind(key, resolved.model);
+  } catch (err) {
+    if (
+      input.modelOverride &&
+      err instanceof ApplicationFailure &&
+      err.type === 'HARNESS_UNSUPPORTED_MODEL'
+    ) {
+      throw refuse(
+        `The ${registered.label} runtime this agent runs on cannot drive the launch's model '${input.modelOverride}': ${err.message}`,
+        MULTI_MODEL_ERROR_CODES.MODEL_RUNTIME_UNSUPPORTED
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * The adversary's Agent, resolved at the worker's GLOBAL + ORGANIZATION scope, its model the
+ * launch's override when one was given, and priced under a USD cap before any container exists.
+ */
+async function resolveAdversary(plan: AdversaryPlan, agentCtx: ResolveCtx): Promise<ResolvedAgent> {
+  const base = await resolveAgent(plan.agentKey, agentCtx);
+  const adversary = plan.modelOverride
+    ? await withModelOverride(base, plan.modelOverride, agentCtx)
+    : base;
+  await assertModelPricedForUsdCap(adversary.model.spec);
+  return adversary;
 }
 
 /**
@@ -945,26 +1197,31 @@ async function runOnMastra(
   onMcp(async () => {
     await Promise.allSettled(closeFns.map((close) => close()));
   });
-  const spec = await resolveAgentSpec(
-    {
-      agentKey: key as ModelBackedAgentKey,
-      // Knowledge tools are offered only when the Agent names them; resolveAgentSpec
-      // intersects offered tools with `toolKeys`, so nothing else binds them.
-      // SAFETY: every value is a Mastra tool — `createTool` from the workspace builders,
-      // `createMastraBrowserTools`, `toMastraTools` — and `AgentTools` is Mastra's record of them
-      // keyed by name. The cast only reconciles the several independent record types the spreads
-      // produce into that one keyed record; no tool's shape is being asserted.
-      availableTools: {
-        ...selectAgentRunTools(built, resolved.toolKeys),
-        ...(browserTools ?? {}),
-        ...workerToolset,
-        ...(resolved.toolKeys?.includes('searchKnowledge')
-          ? { searchKnowledge: knowledgeTools.searchKnowledge }
-          : {}),
-      } as unknown as AgentTools,
-      basePrompt: '',
-    },
-    agentCtx
+  // Bound to `resolved`'s model: a launch's override, which a second resolution would not see,
+  // and the model the run was priced and checked against before its container existed.
+  const spec = bindResolvedModel(
+    await resolveAgentSpec(
+      {
+        agentKey: key as ModelBackedAgentKey,
+        // Knowledge tools are offered only when the Agent names them; resolveAgentSpec
+        // intersects offered tools with `toolKeys`, so nothing else binds them.
+        // SAFETY: every value is a Mastra tool — `createTool` from the workspace builders,
+        // `createMastraBrowserTools`, `toMastraTools` — and `AgentTools` is Mastra's record of them
+        // keyed by name. The cast only reconciles the several independent record types the spreads
+        // produce into that one keyed record; no tool's shape is being asserted.
+        availableTools: {
+          ...selectAgentRunTools(built, resolved.toolKeys),
+          ...(browserTools ?? {}),
+          ...workerToolset,
+          ...(resolved.toolKeys?.includes('searchKnowledge')
+            ? { searchKnowledge: knowledgeTools.searchKnowledge }
+            : {}),
+        } as unknown as AgentTools,
+        basePrompt: '',
+      },
+      agentCtx
+    ),
+    resolved
   );
   // `toolKeys` names the grant (`browser`), not the concrete tool ids, so the
   // intersection above would drop every browser tool. The grant is explicit and
@@ -1256,6 +1513,7 @@ function prTitle(prompt: string): string {
 }
 
 function prBody(args: {
+  adversary?: AgentRunAdversaryOutcome;
   agent: string;
   files: FileChange[];
   findings: number;
@@ -1283,6 +1541,7 @@ function prBody(args: {
       ? `> ${neutraliseMentions(args.text.slice(0, 3000)).replace(/\n/g, '\n> ')}`
       : '_(no summary)_',
     '',
+    ...(args.adversary ? [adversaryPrSection(args.adversary), ''] : []),
     '---',
     '_Generated by auto-swe. Humans merge._',
   ]
