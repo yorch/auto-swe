@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { create } from 'zustand';
-import { api } from '@/lib/api';
+import { api, sendWithRateLimitRetry } from '@/lib/api';
 import { API_BASE, COOKIE_ACCESS_TOKEN, COOKIE_SESSION_MARKER } from '@/lib/config';
 import { resumeUrl } from '@/lib/mcpConsent';
 import { gatewayUnreachableMessage } from '@/lib/networkErrors';
@@ -199,7 +199,9 @@ async function fetchBetterAuthSession(): Promise<SessionProbe> {
   // fetch" crash; the login page surfaces its own gateway-offline banner.
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/api/auth/get-session`, { credentials: 'include' });
+    res = await sendWithRateLimitRetry(`${API_BASE}/api/auth/get-session`, {
+      credentials: 'include',
+    });
   } catch {
     return { status: 'unknown' };
   }

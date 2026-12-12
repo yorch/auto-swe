@@ -21,7 +21,7 @@ export function useRequests(
     limit?: number;
   },
   /** `teamId` narrows to one team's work (`?team=` or the team space's route); omit for all teams. */
-  options: { enabled?: boolean; teamId?: string } = {}
+  options: { enabled?: boolean; teamId?: string; poll?: boolean } = {}
 ) {
   const scoped = { ...filters, ...(options.teamId ? { teamId: options.teamId } : {}) };
   const params = new URLSearchParams();
@@ -35,7 +35,7 @@ export function useRequests(
     queryFn: () =>
       api.get<Page<WorkspaceRequestSummary>>(`/api/v1/workflow-runs/requests?${params}`),
     queryKey: ['workflow-runs', 'requests', scoped],
-    refetchInterval: 10_000,
+    refetchInterval: options.poll === false ? false : 10_000,
   });
 }
 
