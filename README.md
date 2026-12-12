@@ -135,7 +135,7 @@ yarn dev:web         # Terminal 2 → http://localhost:3000
 #    The worker refuses to start until they exist.
 
 # 7. Start the worker
-yarn dev:worker      # Terminal 3
+DOCKER_BROKER_REQUIRED=false yarn dev:worker   # Terminal 3; no Docker broker runs locally
 ```
 
 The full walkthrough, through connecting a repository and starting a first run, is in

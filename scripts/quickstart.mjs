@@ -302,7 +302,35 @@ export function workerLogVerdict(log) {
   if (log.includes('LLM configuration incomplete')) {
     return 'config-incomplete';
   }
+  // Any other refusal at boot (a missing Docker broker, a bad key) is final: say so now rather
+  // than wait out the whole readiness timeout for a line that will never come.
+  if (log.includes('Worker failed to start')) {
+    return 'failed';
+  }
   return 'pending';
+}
+
+/** Whether `.env` text sets `name` on an uncommented line. */
+function envFileSets(envText, name) {
+  return new RegExp(`^\\s*${name}\\s*=`, 'm').test(envText);
+}
+
+/**
+ * The environment the quickstart worker starts with. Quickstart runs the worker on the host
+ * beside the infrastructure containers, with no Docker policy broker (that lives in the app
+ * compose overlay), so the worker's broker check would refuse to boot. Unless the operator has
+ * configured a broker or made the choice themselves, opt out explicitly for this local process;
+ * the worker logs a warning that policy protection is off.
+ */
+export function workerEnv(base, envText) {
+  const env = { ...base };
+  const decided = ['DOCKER_BROKER_REQUIRED', 'DOCKER_HOST'].some(
+    (name) => env[name] !== undefined || envFileSets(envText, name)
+  );
+  if (!decided) {
+    env.DOCKER_BROKER_REQUIRED = 'false';
+  }
+  return env;
 }
 
 /** The text printed once everything that can start has started. */
@@ -320,11 +348,15 @@ export function nextSteps({ started, missing, envFile = '.env' }) {
       `The worker is NOT running: no ${missing.join(' or ')} API key was in the environment.`,
       '  Add the key(s) at Build > Model configuration (/models), or re-run with the key exported:',
       '    ANTHROPIC_API_KEY=... OPENAI_API_KEY=... yarn quickstart',
-      '  then `yarn dev:worker`.',
+      '  then `DOCKER_BROKER_REQUIRED=false yarn dev:worker` (no Docker policy broker runs locally).',
       ''
     );
   } else if (!started.includes('worker')) {
-    lines.push('The worker was not started. Run `yarn dev:worker` when you are ready.', '');
+    lines.push(
+      'The worker was not started. See .quickstart/worker.log, then run',
+      '  `DOCKER_BROKER_REQUIRED=false yarn dev:worker` when you are ready (no Docker policy broker runs locally).',
+      ''
+    );
   }
   lines.push(
     'First run on a sample repository:',
@@ -435,10 +467,26 @@ function startService(service) {
   }
   const logPath = resolve(ROOT, STATE_DIR, `${service}.log`);
   const fd = openSync(logPath, 'w');
+  let env = childEnv();
+  if (service === 'worker') {
+    let envText = '';
+    try {
+      envText = readFileSync(resolve(ROOT, '.env'), 'utf8');
+    } catch {}
+    env = workerEnv(env, envText);
+    if (
+      env.DOCKER_BROKER_REQUIRED === 'false' &&
+      process.env.DOCKER_BROKER_REQUIRED === undefined
+    ) {
+      log(
+        '  worker: no Docker policy broker in local development, so it talks to the Docker socket directly (DOCKER_BROKER_REQUIRED=false)'
+      );
+    }
+  }
   const child = spawn('yarn', [`dev:${service}`], {
     cwd: ROOT,
     detached: true,
-    env: childEnv(),
+    env,
     stdio: ['ignore', fd, fd],
   });
   child.unref();
