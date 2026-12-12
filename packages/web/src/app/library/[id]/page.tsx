@@ -448,7 +448,7 @@ export default function TemplateDetailPage({ params }: PageProps) {
                   aria-describedby={jsonParsed?.ok === false ? 'spec-json-error' : undefined}
                   aria-invalid={jsonParsed?.ok === false ? true : undefined}
                   aria-label="Raw JSON"
-                  className="h-full min-h-64 p-4 font-mono text-xs leading-relaxed"
+                  className="min-h-[70vh] resize-y p-4 font-mono text-xs leading-relaxed"
                   compact
                   id="spec-json"
                   onChange={(e) => handleJsonChange(e.target.value)}
