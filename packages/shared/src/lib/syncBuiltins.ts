@@ -7,6 +7,7 @@ import { collectAuthoredCode } from '../workflow/containerCode.js';
 import type { WorkflowSpec } from '../workflow/spec.js';
 import { activeLineageHead, lockAgentLineage } from './agentLineageLock.js';
 import {
+  ADVERSARIAL_REVIEWER_PROMPT,
   APP_ASSISTANT_PROMPT,
   ASSISTANT_TITLER_PROMPT,
   BRAND_REVIEWER_PROMPT,
@@ -48,7 +49,12 @@ import {
   WORKFLOW_AUTHOR_PROMPT,
   WORKFLOW_EXPLAINER_PROMPT,
 } from './agentPrompts.js';
-import { AGENT_RUN_SPEC, AGENT_RUN_TEMPLATE_NAME, AGENT_RUN_TEMPLATE_ORIGIN } from './agentRun.js';
+import {
+  ADVERSARY_AGENT_KEY,
+  AGENT_RUN_SPEC,
+  AGENT_RUN_TEMPLATE_NAME,
+  AGENT_RUN_TEMPLATE_ORIGIN,
+} from './agentRun.js';
 import { BUILTIN_MODELS, builtinModelSpec } from './builtinModels.js';
 import {
   CHANNEL_ASSISTANT_SPEC,
@@ -847,6 +853,15 @@ export const SWE_AGENTS: ReadonlyArray<SweAgentDef> = [
     key: 'performanceReviewer',
     name: 'Performance Reviewer',
     systemPrompt: PERFORMANCE_REVIEWER_PROMPT,
+  },
+  {
+    description:
+      "Adversary for agent runs: reviews a worker's diff and final text against the task and returns a structured verdict. No tools.",
+    inheritsModelFrom: 'reviewer',
+    key: ADVERSARY_AGENT_KEY,
+    name: 'Adversarial Reviewer',
+    systemPrompt: ADVERSARIAL_REVIEWER_PROMPT,
+    toolKeys: [],
   },
   {
     description: 'Breaks an epic into subtasks.',

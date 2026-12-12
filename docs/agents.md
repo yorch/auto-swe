@@ -130,6 +130,7 @@ own row, with three exceptions that keep an edit to the parent row in force:
 | `securityReviewer` | `reviewer` | `runReviewNetwork` |
 | `domainLogicReviewer` | `reviewer` | `runReviewNetwork` |
 | `performanceReviewer` | `reviewer` | `runReviewNetwork` |
+| `adversarialReviewer` | `reviewer` | the adversary loop of an agent run ([agent-runs.md](./agent-runs.md)) |
 | `decomposer` | `planner` | `planDecomposition` |
 | `prdAnalyst` | `planner` | PRD analysis |
 | `prdDecomposer` | `planner` | PRD decomposition |
