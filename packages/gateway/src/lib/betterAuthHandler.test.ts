@@ -1,4 +1,5 @@
 import http from 'node:http';
+import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -153,5 +154,38 @@ describe('createBetterAuthHandler session cache', () => {
       url: '/api/auth/sign-out',
     });
     expect(_hasCachedSessionForTests('tok.sig')).toBe(false);
+  });
+});
+
+describe('session read rate limit', () => {
+  async function limitedApp(max: number, sessionMax: number) {
+    const app = Fastify();
+    apps.push(app);
+    await app.register(rateLimit, { max, timeWindow: 60_000 });
+    registerBetterAuthRoutes(app, createBetterAuthHandler(), { sessionMax });
+    await app.ready();
+    return app;
+  }
+
+  it('answers get-session from its own, higher bucket than the general limit', async () => {
+    const app = await limitedApp(2, 5);
+    for (let i = 0; i < 5; i++) {
+      expect((await app.inject({ method: 'GET', url: '/api/auth/get-session' })).statusCode).toBe(
+        200
+      );
+    }
+    expect((await app.inject({ method: 'GET', url: '/api/auth/get-session' })).statusCode).toBe(
+      429
+    );
+  });
+
+  it('keeps the credential endpoints on the strict 20 per minute whatever the general limit', async () => {
+    const app = await limitedApp(1000, 5000);
+    let last = 0;
+    for (let i = 0; i < 21; i++) {
+      last = (await app.inject({ method: 'POST', payload: {}, url: '/api/auth/sign-in/email' }))
+        .statusCode;
+    }
+    expect(last).toBe(429);
   });
 });

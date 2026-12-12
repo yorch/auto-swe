@@ -177,7 +177,7 @@ async function start() {
   // The OAuth gate's hooks apply to routes registered after it, so it goes first.
   await app.register(mcpOAuthGate, mcpOAuthGateOptions());
   await app.register(mcpConsentAudit, mcpConsentAuditOptions());
-  registerBetterAuthRoutes(app, createBetterAuthHandler());
+  registerBetterAuthRoutes(app, createBetterAuthHandler(), { sessionMax: limit.sessionMax });
 
   // The MCP endpoint and its protected-resource metadata. Registered unconditionally: `mcp.enabled`
   // is read per request and a disabled deployment answers 404, so the switch needs no restart.
@@ -195,43 +195,47 @@ async function start() {
   // Bridge: better-auth session cookie → existing JWT. The web app calls
   // this once after a successful social / magic-link login to get an
   // access token the rest of /api/v1/* recognises (PAT-or-JWT bearer).
-  app.post('/api/v1/auth/session-token', async (request, reply) => {
-    try {
-      const headers = fromNodeHeaders(request.headers);
-      const session = await getAuth().api.getSession({ headers });
-      if (!session) {
-        return reply.status(401).send({
-          error: { code: 'NO_SESSION', message: 'No active better-auth session' },
+  app.post(
+    '/api/v1/auth/session-token',
+    { config: { rateLimit: { max: limit.sessionMax } } },
+    async (request, reply) => {
+      try {
+        const headers = fromNodeHeaders(request.headers);
+        const session = await getAuth().api.getSession({ headers });
+        if (!session) {
+          return reply.status(401).send({
+            error: { code: 'NO_SESSION', message: 'No active better-auth session' },
+          });
+        }
+        // Find the auto-swe User row to read role + slackId. better-auth's
+        // user record carries our additionalFields (role, isActive, slackId)
+        // but we re-fetch the canonical row in case it was updated.
+        const user = await app.prisma.user.findUnique({ where: { id: session.user.id } });
+        if (!user?.isActive) {
+          return reply.status(403).send({
+            error: { code: 'USER_INACTIVE', message: 'User account is not active' },
+          });
+        }
+        const accessToken = app.auth.signAccessToken({
+          role: user.role,
+          ...(user.slackId ? { slackId: user.slackId } : {}),
+          sub: user.id,
+        });
+        return reply.send({
+          data: {
+            accessToken,
+            expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+            user: { email: user.email, id: user.id, role: user.role },
+          },
+        });
+      } catch (err) {
+        app.log.error({ err }, 'session-token bridge failed');
+        return reply.status(500).send({
+          error: { code: 'INTERNAL_ERROR', message: 'session-token bridge failed' },
         });
       }
-      // Find the auto-swe User row to read role + slackId. better-auth's
-      // user record carries our additionalFields (role, isActive, slackId)
-      // but we re-fetch the canonical row in case it was updated.
-      const user = await app.prisma.user.findUnique({ where: { id: session.user.id } });
-      if (!user?.isActive) {
-        return reply.status(403).send({
-          error: { code: 'USER_INACTIVE', message: 'User account is not active' },
-        });
-      }
-      const accessToken = app.auth.signAccessToken({
-        role: user.role,
-        ...(user.slackId ? { slackId: user.slackId } : {}),
-        sub: user.id,
-      });
-      return reply.send({
-        data: {
-          accessToken,
-          expiresIn: ACCESS_TOKEN_TTL_SECONDS,
-          user: { email: user.email, id: user.id, role: user.role },
-        },
-      });
-    } catch (err) {
-      app.log.error({ err }, 'session-token bridge failed');
-      return reply.status(500).send({
-        error: { code: 'INTERNAL_ERROR', message: 'session-token bridge failed' },
-      });
     }
-  });
+  );
 
   // Who am I? Used by the web server for server-side admin route guards.
   app.get('/api/v1/auth/me', { onRequest: requireAuth() }, async (request, reply) => {

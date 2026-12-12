@@ -16,10 +16,16 @@ describe('parseRateLimitConfig', () => {
     }
   );
 
-  it('keeps 200 requests per minute when nothing is set', () => {
-    expect(parseRateLimitConfig({})).toEqual({ max: 200, timeWindowMs: 60_000, webhookMax: 6000 });
+  it('defaults to 600 requests per minute when nothing is set', () => {
+    expect(parseRateLimitConfig({})).toEqual({
+      max: 600,
+      sessionMax: 3000,
+      timeWindowMs: 60_000,
+      webhookMax: 6000,
+    });
     expect(parseRateLimitConfig({ RATE_LIMIT_MAX: ' ', RATE_LIMIT_WINDOW_SECONDS: '' })).toEqual({
-      max: 200,
+      max: 600,
+      sessionMax: 3000,
       timeWindowMs: 60_000,
       webhookMax: 6000,
     });
@@ -30,6 +36,7 @@ describe('parseRateLimitConfig', () => {
       parseRateLimitConfig({ RATE_LIMIT_MAX: '5000', RATE_LIMIT_WINDOW_SECONDS: '10' })
     ).toEqual({
       max: 5000,
+      sessionMax: 25_000,
       timeWindowMs: 10_000,
       webhookMax: 6000,
     });
