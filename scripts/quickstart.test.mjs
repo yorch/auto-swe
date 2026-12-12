@@ -157,6 +157,7 @@ describe('buildPlan', () => {
     expect(ids(buildPlan({ ...defaults, noStart: true }, state))).toEqual([
       'env',
       'install',
+      'pull-images',
       'infra',
       'wait-infra',
       'db-deploy',
