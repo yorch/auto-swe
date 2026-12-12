@@ -13088,7 +13088,7 @@
       "title": "Review update gates a skill on its read and overwrite confirmations"
     },
     {
-      "anchor": "export function checkProbeUrl(apiBase: string, opts: { allowPrivate?: boolean } = {}) {",
+      "anchor": "export function checkProbeUrl(",
       "before": 8,
       "id": "connectorProbe",
       "lines": 27,

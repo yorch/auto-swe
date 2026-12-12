@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest';
 // the module loads crypto lazily but tests are noisy when it isn't set.
 process.env.CONFIG_ENCRYPTION_KEY = randomBytes(32).toString('base64');
 
+import { checkProbeUrl } from '@auto-swe/shared/lib/ssrfGuard';
 import { isSafeProbeUrl } from '../lib/credentialService.js';
+import { unsafeApiBaseMessage } from './modelConfig.js';
 
 /// SSRF guards on the `POST /credentials/:id/test` probe endpoint. The
 /// resolver narrows the URL to its hostname, strips IPv6 brackets, and
@@ -87,5 +89,28 @@ describe('isSafeProbeUrl', () => {
     assertAllowed('https://8.8.8.8/v1');
     // Public IPv6 (Cloudflare DNS).
     assertAllowed('https://[2606:4700:4700::1111]/v1');
+  });
+});
+
+describe('unsafeApiBaseMessage', () => {
+  it('points an admin at the private-host setting for a waivable refusal', () => {
+    const safety = checkProbeUrl('http://10.0.0.5:8000/v1');
+    expect(safety.ok).toBe(false);
+    if (safety.ok) {
+      return;
+    }
+    expect(unsafeApiBaseMessage(safety)).toMatch(/models\.privateNetworkHosts/);
+  });
+
+  it('does not suggest the setting for an address it can never allow', () => {
+    for (const url of ['http://127.0.0.1/v1', 'http://169.254.169.254/v1', 'http://[::1]/v1']) {
+      const safety = checkProbeUrl(url, { allowPrivate: true });
+      expect(safety.ok).toBe(false);
+      if (safety.ok) {
+        continue;
+      }
+      expect(unsafeApiBaseMessage(safety)).toMatch(/never allowed/);
+      expect(unsafeApiBaseMessage(safety)).not.toMatch(/privateNetworkHosts/);
+    }
   });
 });
