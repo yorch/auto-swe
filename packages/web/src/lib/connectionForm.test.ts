@@ -1,6 +1,7 @@
 import { CONNECTION_TYPES } from '@auto-swe/shared/lib/connectionTypes';
 import { describe, expect, it } from 'vitest';
 import {
+  apiTokenField,
   initialConnectionType,
   parseConnectionConfig,
   secretLikeConfigKeys,
@@ -56,5 +57,24 @@ describe('secretLikeConfigKeys', () => {
     expect(secretLikeConfigKeys({ baseUrl: 'https://x.test', token: '' })).toEqual([]);
     expect(secretLikeConfigKeys(null)).toEqual([]);
     expect(secretLikeConfigKeys([{ token: 'x' }])).toEqual([]);
+  });
+});
+
+describe('apiTokenField', () => {
+  it('offers a credential field for every connector that sends one', () => {
+    for (const { value } of selectableConnectionTypes()) {
+      const field = apiTokenField(value);
+      if (value === 'git_repo') {
+        expect(field).toBeNull();
+      } else {
+        expect(field?.label).toBeTruthy();
+        expect(field?.hint).toMatch(/Stored encrypted/);
+      }
+    }
+  });
+
+  it('keeps the PagerDuty wording', () => {
+    expect(apiTokenField('pagerduty')?.label).toBe('REST API key');
+    expect(apiTokenField('pagerduty_events')?.label).toBe('Routing key');
   });
 });
