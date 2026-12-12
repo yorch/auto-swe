@@ -46,6 +46,9 @@ specific scope to the least:
 template override  →  team default  →  global default  →  built-in fallback
 ```
 
+The team is the template's owning team; a platform-wide template, which every built-in is, has
+none, so the run's own team (the one its spend is attributed to) is used instead.
+
 Each level re-checks that the row it found really has the shape of that scope — a template policy
 must have a `templateId`, no `teamId`, and `isDefault: false` — so a row edited into an ambiguous
 state cannot be silently read as a broader default than it is.
