@@ -23,7 +23,7 @@ ANTHROPIC_API_KEY=… OPENAI_API_KEY=… yarn quickstart     # or: just quicksta
 ```
 
 `yarn quickstart` runs steps 1 to 6 and step 8 below in order and is safe to repeat: it creates `.env` if
-there is none (and validates it if there is), installs dependencies, starts the infrastructure,
+there is none (and validates it if there is), installs dependencies, pulls the images and starts the infrastructure,
 waits until Postgres is healthy and the Temporal namespace exists, applies the migrations, seeds
 the database, stores the model credentials and the embedding configuration, then starts the
 gateway, the worker and the dashboard in the background and prints what to do next. Service
@@ -36,6 +36,15 @@ infrastructure containers and keeps the data.
 | `--anthropic-key-env NAME`, `--openai-key-env NAME` | Read a key from a differently named environment variable. The flags take a variable name, never a key, so no key appears in `ps` |
 | `--no-start` | Stop after the database and model configuration |
 | `--skip-install` | Do not run `yarn install --immutable` |
+| `--use-shell-github-token` | Let the services inherit `GITHUB_TOKEN` / `GH_TOKEN` from your shell. Without it both are removed from every service's environment, so a developer token does not silently become the platform GitHub credential |
+
+When a shell token is present and ignored, the script prints one line saying so (never the token),
+and `--check` reports it too. Set the platform credential at `/admin/integrations` or in `.env`.
+
+The infrastructure images are pulled one at a time before the containers start. A registry
+rate-limit response (HTTP 429, `toomanyrequests`) is retried with backoff a few times; if it
+persists the script stops and says so. `docker login` raises Docker Hub's limit, and images
+already pulled are kept.
 
 The keys are stored encrypted in the database (under `CONFIG_ENCRYPTION_KEY`), as the dashboard
 would store them; they are not written to `.env` or anywhere in the repository. A credential or

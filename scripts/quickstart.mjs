@@ -57,6 +57,10 @@ Options:
                           embeddings (default ${DEFAULT_KEY_ENV.openai})
   --no-start              stop after the database and model configuration
   --skip-install          do not run \`yarn install --immutable\`
+  --use-shell-github-token
+                          let the services inherit GITHUB_TOKEN / GH_TOKEN from this shell
+                          (by default both are removed, so a developer token does not silently
+                          become the platform GitHub credential)
   -h, --help              this text
 `;
 
@@ -78,6 +82,7 @@ export function parseQuickstartArgs(argv) {
         'no-start': { type: 'boolean' },
         'openai-key-env': { type: 'string' },
         'skip-install': { type: 'boolean' },
+        'use-shell-github-token': { type: 'boolean' },
       },
     });
   } catch (e) {
@@ -105,9 +110,42 @@ export function parseQuickstartArgs(argv) {
       noStart: values['no-start'] === true,
       openaiKeyEnv: values['openai-key-env'] ?? DEFAULT_KEY_ENV.openai,
       skipInstall: values['skip-install'] === true,
+      useShellGithubToken: values['use-shell-github-token'] === true,
     },
   };
 }
+
+/** Shell variables that would silently become the platform GitHub credential. */
+export const SHELL_GITHUB_TOKEN_VARS = ['GITHUB_TOKEN', 'GH_TOKEN'];
+
+/** Names of the shell GitHub token variables that are set (never their values). */
+export function shellGithubTokensPresent(env) {
+  return SHELL_GITHUB_TOKEN_VARS.filter((name) => env[name]?.trim());
+}
+
+/** The one line saying a shell token is ignored and how to opt in; null when nothing to say. */
+export function githubTokenNotice(env, options) {
+  const present = shellGithubTokensPresent(env);
+  if (present.length === 0) {
+    return null;
+  }
+  const names = present.join(' / ');
+  return options.useShellGithubToken
+    ? `Using ${names} from this shell as the platform GitHub credential (--use-shell-github-token).`
+    : `Ignoring ${names} from this shell so it does not become the platform GitHub credential; pass --use-shell-github-token to use it (or set the token at /admin/integrations).`;
+}
+
+/** Whether output from a failed image pull is Docker Hub's (or a registry's) rate limit. */
+export function isPullRateLimited(text) {
+  return /toomanyrequests|too many requests|\b429\b|rate limit/i.test(text);
+}
+
+/** Seconds to wait before retry number `attempt` (1-based) of a rate-limited pull. */
+export function pullBackoffSeconds(attempt) {
+  return Math.min(15 * 2 ** (attempt - 1), 120);
+}
+
+export const PULL_ATTEMPTS = 4;
 
 /** The Node.js major version in a `process.version` string, or NaN. */
 export function nodeMajor(version) {
@@ -180,6 +218,11 @@ export function buildPlan(options, state) {
         : state.depsInstalled
           ? 'node_modules present'
           : undefined,
+    },
+    {
+      fn: 'pullImages',
+      id: 'pull-images',
+      label: 'pull infrastructure images one at a time (retries on a registry rate limit)',
     },
     {
       id: 'infra',
@@ -419,17 +462,22 @@ function composePs(options) {
  * live encrypted in the database, so a service that inherited one would silently gain an
  * environment fallback the platform does not intend.
  */
-function childEnv() {
+function childEnv(options = {}) {
   const env = { ...process.env };
   for (const name of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']) {
     delete env[name];
   }
+  if (!options.useShellGithubToken) {
+    for (const name of SHELL_GITHUB_TOKEN_VARS) {
+      delete env[name];
+    }
+  }
   return env;
 }
 
-function runStep(step, keys) {
+function runStep(step, keys, options) {
   const [cmd, args] = step.run;
-  const env = childEnv();
+  const env = childEnv(options);
   if (step.passKeys) {
     env.QUICKSTART_ANTHROPIC_API_KEY = keys.anthropic ?? '';
     env.QUICKSTART_OPENAI_API_KEY = keys.openai ?? '';
@@ -460,14 +508,14 @@ function recordedPid(service) {
   }
 }
 
-function startService(service) {
+function startService(service, options) {
   if (recordedPid(service) !== null) {
     log(`  ${service}: already running (pid ${recordedPid(service)})`);
     return;
   }
   const logPath = resolve(ROOT, STATE_DIR, `${service}.log`);
   const fd = openSync(logPath, 'w');
-  let env = childEnv();
+  let env = childEnv(options);
   if (service === 'worker') {
     let envText = '';
     try {
@@ -504,6 +552,42 @@ async function gatewayHealthy() {
   } catch {
     return false;
   }
+}
+
+/**
+ * Pull the infrastructure images one at a time. Compose pulls in parallel by default, which
+ * trips Docker Hub's anonymous rate limit on a first run; a rate-limited pull is retried with
+ * backoff, any other failure stops the bring-up.
+ */
+async function pullImages(options) {
+  const env = { ...childEnv(options), COMPOSE_PARALLEL_LIMIT: '1' };
+  for (let attempt = 1; attempt <= PULL_ATTEMPTS; attempt++) {
+    const r = spawnSync(process.execPath, [...composeArgs(options), 'pull', '--ignore-buildable'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      env,
+    });
+    process.stdout.write(r.stdout ?? '');
+    process.stderr.write(r.stderr ?? '');
+    if (r.status === 0) {
+      return true;
+    }
+    if (!isPullRateLimited(`${r.stdout ?? ''}${r.stderr ?? ''}`)) {
+      log('Pulling the infrastructure images failed; the output above says why.');
+      return false;
+    }
+    if (attempt < PULL_ATTEMPTS) {
+      const wait = pullBackoffSeconds(attempt);
+      log(
+        `  Registry rate limit (HTTP 429). Retrying in ${wait}s (attempt ${attempt + 1} of ${PULL_ATTEMPTS}).`
+      );
+      await new Promise((done) => setTimeout(done, wait * 1000));
+    }
+  }
+  log(
+    'The registry rate limit (HTTP 429, toomanyrequests) persisted after several attempts. Run `docker login` (a free Docker Hub account raises the limit) or wait a few minutes, then re-run `yarn quickstart`; images already pulled are kept.'
+  );
+  return false;
 }
 
 async function waitInfra(options) {
@@ -621,6 +705,10 @@ export async function main(argv, env = process.env) {
     log(
       `keys: anthropic ${keys.anthropic ? `found in ${options.anthropicKeyEnv}` : `missing (${options.anthropicKeyEnv})`}, openai ${keys.openai ? `found in ${options.openaiKeyEnv}` : `missing (${options.openaiKeyEnv})`}`
     );
+    const tokenNotice = githubTokenNotice(env, options);
+    if (tokenNotice) {
+      log(`github token: ${tokenNotice}`);
+    }
     for (const p of problems) {
       log(`problem: ${p}`);
     }
@@ -636,6 +724,10 @@ export async function main(argv, env = process.env) {
   }
 
   mkdirSync(resolve(ROOT, STATE_DIR), { recursive: true });
+  const tokenNotice = githubTokenNotice(env, options);
+  if (tokenNotice) {
+    log(tokenNotice);
+  }
 
   const started = [];
   for (const [i, step] of plan.entries()) {
@@ -647,11 +739,13 @@ export async function main(argv, env = process.env) {
     log(`${prefix} ${step.label}`);
     let ok = true;
     if (step.run) {
-      ok = runStep(step, keys);
+      ok = runStep(step, keys, options);
     } else if (step.fn === 'waitInfra') {
       ok = await waitInfra(options);
+    } else if (step.fn === 'pullImages') {
+      ok = await pullImages(options);
     } else if (step.fn === 'startService') {
-      startService(step.service);
+      startService(step.service, options);
       ok = await waitService(step.service);
       if (ok) {
         started.push(step.service);
