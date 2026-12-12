@@ -261,12 +261,10 @@ function AnalyticsWorkspace() {
           ) : o ? (
             <Table>
               <THead>
-                <tr>
-                  <Th>Person</Th>
-                  <Th align="right">Actions</Th>
-                  <Th align="right">Sign-ins</Th>
-                  <Th>Last active</Th>
-                </tr>
+                <Th>Person</Th>
+                <Th align="right">Actions</Th>
+                <Th align="right">Sign-ins</Th>
+                <Th>Last active</Th>
               </THead>
               <tbody>
                 {o.topUsers.map((u) => (
@@ -306,13 +304,11 @@ function AnalyticsWorkspace() {
           ) : o ? (
             <Table>
               <THead>
-                <tr>
-                  <Th>Person</Th>
-                  <Th>Method</Th>
-                  <Th>Reason</Th>
-                  <Th>IP</Th>
-                  <Th>When</Th>
-                </tr>
+                <Th>Person</Th>
+                <Th>Method</Th>
+                <Th>Reason</Th>
+                <Th>IP</Th>
+                <Th>When</Th>
               </THead>
               <tbody>
                 {o.recentFailures.map((f) => (
@@ -399,22 +395,20 @@ function AnalyticsWorkspace() {
           ) : (
             <Table stacked>
               <THead>
-                <tr>
-                  <Th {...sortProps('email')}>Person</Th>
-                  <Th>Role</Th>
-                  <Th {...sortProps('lastActive')}>Last active</Th>
-                  <Th align="right" {...sortProps('signIns')}>
-                    Sign-ins
-                  </Th>
-                  <Th align="right" {...sortProps('failed')}>
-                    Failed
-                  </Th>
-                  <Th align="right" {...sortProps('actions')}>
-                    Actions
-                  </Th>
-                  <Th align="right">Active days</Th>
-                  <Th align="right">Sessions</Th>
-                </tr>
+                <Th {...sortProps('email')}>Person</Th>
+                <Th>Role</Th>
+                <Th {...sortProps('lastActive')}>Last active</Th>
+                <Th align="right" {...sortProps('signIns')}>
+                  Sign-ins
+                </Th>
+                <Th align="right" {...sortProps('failed')}>
+                  Failed
+                </Th>
+                <Th align="right" {...sortProps('actions')}>
+                  Actions
+                </Th>
+                <Th align="right">Active days</Th>
+                <Th align="right">Sessions</Th>
               </THead>
               <tbody>
                 {rows.map((u) => (

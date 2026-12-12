@@ -33,6 +33,22 @@ describe('Th sorting', () => {
     expect(onSort).toHaveBeenCalledOnce();
     expect(screen.queryByRole('button', { name: 'Name' })).toBeNull();
   });
+
+  it('renders help beside a sortable label, never inside its button', () => {
+    render(
+      <Table>
+        <THead>
+          <Th help={<button type="button">About runs</button>} onSort={() => {}} sort="none">
+            Runs
+          </Th>
+        </THead>
+      </Table>
+    );
+    const sortButton = screen.getByRole('button', { name: 'Runs' });
+    const help = screen.getByRole('button', { name: 'About runs' });
+    expect(sortButton.contains(help)).toBe(false);
+    expect(help.closest('button')).toBe(help);
+  });
 });
 
 describe('stacked Table', () => {

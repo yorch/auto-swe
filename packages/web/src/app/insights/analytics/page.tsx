@@ -564,17 +564,17 @@ function AnalyticsWorkspace() {
                       <Th
                         align="right"
                         className="px-4"
-                        onSort={() => domainSort.toggle('vsHuman')}
-                        sort={domainSort.direction('vsHuman')}
-                        variant="compact"
-                      >
-                        <span className="inline-flex items-center gap-1">
-                          Agent vs human
+                        help={
                           <HelpTip label="Agent vs human">
                             Agent error rate minus the human baseline, in percentage points. Needs
                             at least {MIN_BASELINE_SAMPLE} baseline cases.
                           </HelpTip>
-                        </span>
+                        }
+                        onSort={() => domainSort.toggle('vsHuman')}
+                        sort={domainSort.direction('vsHuman')}
+                        variant="compact"
+                      >
+                        Agent vs human
                       </Th>
                     </THead>
                     <tbody>

@@ -181,14 +181,12 @@ function UserWorkspace({ id }: { id: string }) {
               ) : (
                 <Table stacked>
                   <THead>
-                    <tr>
-                      <Th>Result</Th>
-                      <Th>Method</Th>
-                      <Th>Browser</Th>
-                      <Th>OS</Th>
-                      <Th>IP</Th>
-                      <Th>When</Th>
-                    </tr>
+                    <Th>Result</Th>
+                    <Th>Method</Th>
+                    <Th>Browser</Th>
+                    <Th>OS</Th>
+                    <Th>IP</Th>
+                    <Th>When</Th>
                   </THead>
                   <tbody>
                     {d.signInHistory.map((h) => (
@@ -228,12 +226,10 @@ function UserWorkspace({ id }: { id: string }) {
               ) : (
                 <Table stacked>
                   <THead>
-                    <tr>
-                      <Th>What</Th>
-                      <Th>Action</Th>
-                      <Th>Via</Th>
-                      <Th>When</Th>
-                    </tr>
+                    <Th>What</Th>
+                    <Th>Action</Th>
+                    <Th>Via</Th>
+                    <Th>When</Th>
                   </THead>
                   <tbody>
                     {d.recentActions.map((a) => (
@@ -267,13 +263,11 @@ function UserWorkspace({ id }: { id: string }) {
               ) : (
                 <Table stacked>
                   <THead>
-                    <tr>
-                      <Th>Started</Th>
-                      <Th>Expires</Th>
-                      <Th>Browser</Th>
-                      <Th>OS</Th>
-                      <Th>IP</Th>
-                    </tr>
+                    <Th>Started</Th>
+                    <Th>Expires</Th>
+                    <Th>Browser</Th>
+                    <Th>OS</Th>
+                    <Th>IP</Th>
                   </THead>
                   <tbody>
                     {d.sessions.map((s) => (
