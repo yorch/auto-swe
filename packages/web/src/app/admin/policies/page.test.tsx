@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { FALLBACK_RULES } from '@auto-swe/shared/lib/autonomyPolicy';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setupFetchMock, stubDialogPrototype, withQuery } from '@/test/rtl-helpers';
@@ -58,6 +59,26 @@ describe('autonomy policies page help', () => {
     expect(screen.getByRole('link', { name: /Review the decision log/ }).getAttribute('href')).toBe(
       '/docs/autonomy-policies#5-the-decision-log'
     );
+  });
+
+  // A class a policy leaves out requires approval, so a starter list shorter than the
+  // platform's fallback rules would gate every internal read behind a person.
+  it('starts a new policy from the platform fallback rules', async () => {
+    setupFetchMock({
+      '/api/v1/platform/autonomy-policies': () => ({ data: [] }),
+      '/api/v1/platform/teams': () => ({ data: [] }),
+      '/api/v1/platform/workflow-templates': () => ({ data: [] }),
+    });
+    render(withQuery(<AutonomyPoliciesPage />));
+    fireEvent.click(
+      (await screen.findAllByRole('button', { name: /New policy/ }))[0] as HTMLElement
+    );
+    const dialog = await screen.findByRole('dialog');
+    const classes = within(dialog)
+      .getAllByRole('button', { name: /Risk class/ })
+      .map((b) => b.textContent);
+    expect(classes.join(' ')).toContain('Internal read');
+    expect(classes).toHaveLength(Object.keys(FALLBACK_RULES).length);
   });
 
   it('warns inside the editor when an external class is Auto, and asks before saving it', async () => {
