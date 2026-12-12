@@ -45,7 +45,12 @@ import { ApiError } from '@/lib/api';
 import { connectionLabel } from '@/lib/connectionDisplay';
 import { errMsg } from '@/lib/errors';
 import { preflightRefusal } from '@/lib/launchPreflight';
-import { pickSampleField, WORKFLOW_SAMPLE } from '@/lib/sampleTasks';
+import {
+  pickSampleField,
+  SAMPLE_TICKET_ID,
+  WORKFLOW_SAMPLE,
+  workflowSampleText,
+} from '@/lib/sampleTasks';
 import {
   applyTicketErrors,
   DESCRIPTION_HINT_WITH_TICKET,
@@ -167,6 +172,8 @@ export function WorkflowLaunchForm({
   const preflightBlocked = (preflight.data?.blocking.length ?? 0) > 0;
   const unchanged = failure?.runAnyway ? failure : null;
   const sampleField = pickSampleField(schema);
+  // A workflow that asks for a ticket id gets the sample's placeholder one, so it can be reviewed.
+  const sampleTicket = schema?.properties.ticketId?.type === 'string';
   const preview = useTicketPreview();
   const [previewKey, setPreviewKey] = useState('');
   const ticketIdValue = typeof payload.ticketId === 'string' ? payload.ticketId : '';
@@ -373,11 +380,19 @@ export function WorkflowLaunchForm({
         <>
           {sampleField && (
             <SampleTaskButton
-              blocked={label.trim() !== '' || hasText(payload[sampleField])}
-              caption={`Fills in the task name and the “${fieldLabel(sampleField)}” field with a small documentation request. Other fields stay as they are.`}
+              blocked={
+                label.trim() !== '' ||
+                hasText(payload[sampleField]) ||
+                (sampleTicket && hasText(payload.ticketId))
+              }
+              caption={`Fills in the task name${sampleTicket ? `, the ticket ID (${SAMPLE_TICKET_ID})` : ''} and the “${fieldLabel(sampleField)}” field with a small ${sampleField === 'brief' ? 'product brief' : 'documentation request'}. You still choose the connections and any other fields.`}
               onFill={() => {
                 setLabel(WORKFLOW_SAMPLE.label);
-                setPayload((prev) => ({ ...prev, [sampleField]: WORKFLOW_SAMPLE.text }));
+                setPayload((prev) => ({
+                  ...prev,
+                  ...(sampleTicket ? { ticketId: SAMPLE_TICKET_ID } : {}),
+                  [sampleField]: workflowSampleText(sampleField),
+                }));
               }}
             />
           )}

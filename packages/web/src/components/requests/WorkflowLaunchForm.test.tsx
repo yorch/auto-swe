@@ -203,7 +203,7 @@ describe('workflow launch', () => {
       fireEvent.change(screen.getByLabelText('Ticket ID'), { target: { value: 'bad..id' } });
       fireEvent.click(screen.getByRole('button', { name: 'Review workflow' }));
       expect(screen.getByText(/Enter a valid ticket ID/)).toBeTruthy();
-      fireEvent.change(screen.getByLabelText('Ticket ID'), { target: { value: '' } });
+      fireEvent.change(screen.getByLabelText('Ticket ID'), { target: { value: 'DEMO-1' } });
       fireEvent.click(screen.getByRole('button', { name: 'Review workflow' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Launch workflow' }));
       await waitFor(() => expect(bodies).toHaveLength(1));
@@ -211,9 +211,9 @@ describe('workflow launch', () => {
         payload: {
           connectionId: '11111111-1111-4111-8111-111111111111',
           description: expect.stringContaining('Troubleshooting'),
+          ticketId: 'DEMO-1',
         },
       });
-      expect((bodies[0] as { payload: object }).payload).not.toHaveProperty('ticketId');
     }
   );
 
@@ -392,6 +392,32 @@ describe('workflow launch sample', () => {
     expect(
       (screen.getByRole('button', { name: 'Try a sample task' }) as HTMLButtonElement).disabled
     ).toBe(true);
+  });
+
+  it('fills a product brief for a workflow whose free-text field is brief', () => {
+    gateway();
+    render(
+      withQuery(
+        <WorkflowLaunchForm
+          onLaunched={vi.fn()}
+          template={{
+            ...template,
+            inputSchema: {
+              properties: {
+                brief: { type: 'string' },
+                targetPageId: { type: 'string' },
+              },
+              required: ['brief'],
+              type: 'object',
+            },
+          }}
+        />
+      )
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Try a sample task' }));
+    expect((screen.getByLabelText(/brief/i) as HTMLTextAreaElement).value).toMatch(
+      /Draft a short PRD/
+    );
   });
 
   it('offers no sample when the workflow has no free-text field to fill', () => {
