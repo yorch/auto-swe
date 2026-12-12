@@ -81,6 +81,12 @@ import {
 import { launchBaseBranch } from '../lib/launchBaseBranch.js';
 import { resolveLaunchBrief } from '../lib/launchBrief.js';
 import {
+  loadLaunchPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+  templateRunPreflightTarget,
+} from '../lib/launchPreflight.js';
+import {
   assertMcpWriteAllowed,
   mcpWriteAuditHook,
   mcpWriteBegin,
@@ -138,7 +144,7 @@ import {
   type WebhookSigningState,
   webhookSigningState,
 } from '../lib/templateWebhookSigning.js';
-import { memberOrgs, memberOrSharedTeams, memberTeams } from '../lib/tenantScope.js';
+import { memberOrgs, memberOrSharedTeams, memberTeams, reachableConnections } from '../lib/tenantScope.js';
 import { isValidTicketId } from '../lib/ticketId.js';
 import { launchTrackedTemplateRun } from '../lib/trackedTemplateLaunch.js';
 import { loadLaunchTrackerContexts } from '../lib/trackerLaunchContexts.js';
@@ -2732,6 +2738,20 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
         return reply;
       }
 
+      // A run that is certain to fail is refused now rather than minutes later in the worker.
+      // Only a run that clones its target (a git workspace on a `git_repo` connection) is judged.
+      const preflight = await loadLaunchPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user?.sub ?? null,
+        ...(await templateRunPreflightTarget(fastify.prisma, {
+          connectionId,
+          workspaceProvider: tpl.workspaceProvider,
+        })),
+      });
+      if (refuseFailedPreflight(reply, preflight)) {
+        return reply;
+      }
+
       // An optional `baseBranch` in the payload: the branch the run's change is cut from
       // and its pull request targets (unset: the repository's default branch).
       const base = await launchBaseBranch(payload, reply);
@@ -2996,6 +3016,60 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
           workRequestId,
         },
       });
+    }
+  );
+
+  // ── Launch preflight ──
+  // GET /:id/preflight?connectionId= — what the run launch would refuse (`PREFLIGHT_FAILED`) or
+  // warn about for this template and target, so the launch form can say so before submit. The
+  // same decision the launch takes; it starts and stores nothing. A template the caller cannot
+  // launch, or a connection they cannot reach, answers 404 as one that does not exist.
+  app.get(
+    '/:id/preflight',
+    {
+      onRequest: requireAuth(),
+      schema: {
+        params: TemplateIdParam,
+        querystring: z.object({ connectionId: z.string().uuid().optional() }),
+      },
+    },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const tpl = await fastify.prisma.workflowTemplate.findFirst({
+        select: { id: true, workspaceProvider: true },
+        where: launchableTemplateWhere(user, request.params.id),
+      });
+      if (!tpl) {
+        return sendTemplateNotLaunchable(reply);
+      }
+      const { connectionId } = request.query;
+      if (connectionId) {
+        const reach = isPlatformAdmin(userActor(user))
+          ? null
+          : reachableConnections(user, request.repoAccessGate);
+        const reachable = await asPlatformAdmin(
+          user,
+          'an admin may launch on any repository',
+          ['Connection'],
+          () =>
+            fastify.prisma.connection.findFirst({
+              select: { id: true },
+              where: { AND: [...(reach ? [reach] : []), { id: connectionId, isActive: true }] },
+            })
+        );
+        if (!reachable) {
+          return sendError(reply, 404, 'CONNECTION_NOT_FOUND', 'Connection not found or inactive');
+        }
+      }
+      const result = await loadLaunchPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user.sub,
+        ...(await templateRunPreflightTarget(fastify.prisma, {
+          connectionId: connectionId ?? null,
+          workspaceProvider: tpl.workspaceProvider,
+        })),
+      });
+      return { data: result };
     }
   );
 
