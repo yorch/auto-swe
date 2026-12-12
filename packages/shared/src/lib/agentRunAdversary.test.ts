@@ -10,7 +10,7 @@ import {
 
 describe('adversary contract', () => {
   it('approves only when the model says so and nothing CRITICAL or HIGH remains', () => {
-    const base = { summary: 's', findings: [] };
+    const base = { findings: [], summary: 's' };
     expect(isAdversaryApproved({ ...base, approved: true })).toBe(true);
     expect(isAdversaryApproved({ ...base, approved: false })).toBe(false);
     for (const severity of ['CRITICAL', 'HIGH'] as const) {
@@ -48,7 +48,9 @@ describe('adversary contract', () => {
   });
 
   it('matches the allowlist exactly', () => {
-    expect(isSelectableModel('anthropic/claude-opus-5-5', ['anthropic/claude-opus-5-5'])).toBe(true);
+    expect(isSelectableModel('anthropic/claude-opus-5-5', ['anthropic/claude-opus-5-5'])).toBe(
+      true
+    );
     expect(isSelectableModel('anthropic/claude-opus-5', ['anthropic/claude-opus-5-5'])).toBe(false);
   });
 
