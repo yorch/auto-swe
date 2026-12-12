@@ -1300,6 +1300,26 @@ export interface WorkflowRunDetail extends WorkflowRunSummary {
   humanSteps?: HumanStepSummary[];
 }
 
+/**
+ * What one policy-gated write of a template does for a launching team: the rule the autonomy policy
+ * resolves to (`GET /workflow-templates/:id/approval-rules`). `policyName` is null when the platform
+ * fallback rules decide.
+ */
+export interface TemplateApprovalRule {
+  action: 'auto' | 'require_approval';
+  /** Present when `action` is `require_approval`. */
+  approverCount?: number;
+  policyName: string | null;
+  riskClass: string;
+}
+
+export interface TemplateApprovalRules {
+  rules: TemplateApprovalRule[];
+  /** The team the rules were resolved for: the template's own team, else the one asked for. */
+  teamId: string | null;
+  templateId: string;
+}
+
 /** One recorded answer on a human step, with the answerer's optional note. */
 export interface HumanStepResponse {
   action: string;

@@ -39,8 +39,8 @@ and an operator opens it deliberately.
 
 ## 2. Resolution
 
-`resolveAutonomyPolicy` (`packages/worker/src/lib/resolveAutonomyPolicy.ts`) walks from the most
-specific scope to the least:
+`resolveAutonomyPolicy` (`packages/shared/src/lib/resolveAutonomyPolicy.ts`, used by the worker and
+the gateway) walks from the most specific scope to the least:
 
 ```
 template override  →  team default  →  global default  →  built-in fallback
@@ -62,6 +62,12 @@ Two things make this different from the config cascades elsewhere in the platfor
   policy literally named `ambiguous policy scope` whose rule for the requested class is
   `require_approval`. The run stops and the reason names the problem, rather than a coin toss
   deciding whether a message goes out.
+
+The team it resolves for is the template's own team, or, for a platform-wide template, the team the
+run is attributed to. The launch form shows the result: a policy-gated write in its review summary
+reads, for example, "Approve write — automatic (platform default)" or "Approve write — needs 1
+approver (policy Payments)", resolved for the team that owns the selected repository
+(`GET /api/v1/workflow-templates/:id/approval-rules`).
 
 ---
 

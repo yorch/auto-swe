@@ -520,6 +520,10 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/autonomyPolicy.ts'),
       },
       {
+        find: '@auto-swe/shared/lib/resolveAutonomyPolicy',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/resolveAutonomyPolicy.ts'),
+      },
+      {
         find: '@auto-swe/shared/lib/workspaceProviders',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/workspaceProviders.ts'),
       },

@@ -328,6 +328,7 @@ export const ASSISTANT_ROUTE_POLICY: Readonly<Record<string, RoutePolicyEntry>> 
   'GET /api/v1/workflow-templates': 'read',
   'GET /api/v1/workflow-templates/:id': 'read',
   'GET /api/v1/workflow-templates/:id/analytics': 'read',
+  'GET /api/v1/workflow-templates/:id/approval-rules': 'read',
   'GET /api/v1/workflow-templates/:id/diff': 'read',
   'GET /api/v1/workflow-templates/:id/runs': 'read',
   'GET /api/v1/workflow-templates/:id/versions/:version': 'read',

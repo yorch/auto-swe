@@ -8,6 +8,7 @@ import type {
   PullRequestReviewTimeResponse,
   SpecDiffResponse,
   StepRegistryEntry,
+  TemplateApprovalRules,
   WebhookSigningSummary,
   WorkflowTemplateAnalytics,
   WorkflowTemplateDetail,
@@ -43,6 +44,24 @@ export function useWorkflowTemplate(id: string) {
         .get<{ data: WorkflowTemplateDetail }>(`/api/v1/workflow-templates/${id}`)
         .then((r) => r.data),
     queryKey: ['workflow-template', id],
+  });
+}
+
+/** The approval rule each policy-gated write of a template resolves to for the launching team. */
+export function useTemplateApprovalRules(
+  id: string,
+  teamId: string | null | undefined,
+  options: { enabled?: boolean } = {}
+) {
+  return useQuery({
+    enabled: !!id && (options.enabled ?? true),
+    queryFn: () =>
+      api
+        .get<{
+          data: TemplateApprovalRules;
+        }>(`/api/v1/workflow-templates/${id}/approval-rules${teamId ? `?teamId=${teamId}` : ''}`)
+        .then((r) => r.data),
+    queryKey: ['workflow-template-approval-rules', id, teamId ?? null],
   });
 }
 

@@ -329,7 +329,12 @@ export function WorkflowLaunchForm({
               version.
             </Alert>
           )}
-          {showProcessSummary && <WorkflowLaunchSummary templateId={template.id} />}
+          {showProcessSummary && (
+            <WorkflowLaunchSummary
+              teamId={connections.find((connection) => connection.id === referenceRepoId)?.team?.id}
+              templateId={template.id}
+            />
+          )}
           <Alert variant="info">
             This workflow follows its configured steps, checks, and approvals. Review its process in
             the workflow library if you need to confirm what it may publish.

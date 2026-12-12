@@ -1,4 +1,4 @@
-import { parseWorkflowSpec } from '@auto-swe/shared/workflow';
+import { parseWorkflowSpec, policyGatedApprovals } from '@auto-swe/shared/workflow';
 import { nodeDisplayName } from '@/components/workflow/nodeDisplay';
 import { phasesOf } from '@/components/workflow/workflowPhases';
 import { humanizeWorkflowKey } from '@/lib/workflowLabels';
@@ -6,10 +6,17 @@ import { humanizeWorkflowKey } from '@/lib/workflowLabels';
 export function summarizeWorkflow(raw: unknown) {
   try {
     const spec = parseWorkflowSpec(raw);
+    const gated = new Map(policyGatedApprovals(spec).map((g) => [g.nodeId, g.riskClass]));
+    const humanNodes = Object.entries(spec.nodes).filter(([, node]) =>
+      node.type.startsWith('human')
+    );
     return {
-      humanSteps: Object.entries(spec.nodes)
-        .filter(([, node]) => node.type.startsWith('human'))
-        .map(([id, node]) => nodeDisplayName(node, id)),
+      humanStepDetails: humanNodes.map(([id, node]) => ({
+        label: nodeDisplayName(node, id),
+        // Set when the autonomy policy, not the template, decides whether this step asks anyone.
+        riskClass: gated.get(id) ?? null,
+      })),
+      humanSteps: humanNodes.map(([id, node]) => nodeDisplayName(node, id)),
       outputs: [
         ...new Set(
           Object.values(spec.nodes).flatMap((node) =>

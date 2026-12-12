@@ -10,6 +10,11 @@ import {
   isInputSchema,
   validateInputPayload,
 } from '@auto-swe/shared/lib/inputSchema';
+import {
+  effectiveAutonomyRule,
+  PLATFORM_FALLBACK_POLICY_NAME,
+  resolveAutonomyPolicy,
+} from '@auto-swe/shared/lib/resolveAutonomyPolicy';
 import { CallbackRequestSchema } from '@auto-swe/shared/lib/runCallbacks';
 import { findUnauditedNodes, recordShellAudit } from '@auto-swe/shared/lib/shellAudit';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
@@ -43,6 +48,7 @@ import {
   type GlobalAnalyticsGroup,
   migrateSpec,
   parseWorkflowSpec,
+  policyGatedApprovals,
   SPEC_SCHEMA_VERSION,
   WORKFLOW_RUN_ROLLUP_BUCKET_VERSION,
   type WorkflowSpec,
@@ -132,7 +138,7 @@ import {
   type WebhookSigningState,
   webhookSigningState,
 } from '../lib/templateWebhookSigning.js';
-import { memberOrgs } from '../lib/tenantScope.js';
+import { memberOrgs, memberOrSharedTeams, memberTeams } from '../lib/tenantScope.js';
 import { isValidTicketId } from '../lib/ticketId.js';
 import { launchTrackedTemplateRun } from '../lib/trackedTemplateLaunch.js';
 import { loadLaunchTrackerContexts } from '../lib/trackerLaunchContexts.js';
@@ -303,6 +309,7 @@ function declaresStringDescription(inputSchema: unknown): boolean {
 }
 
 const TemplateIdParam = z.object({ id: z.string().uuid() });
+const ApprovalRulesQuery = z.object({ teamId: z.string().uuid().optional() });
 const VersionParam = z.object({ id: z.string().uuid(), version: z.coerce.number().int().min(1) });
 
 const CreateTemplateBody = z.object({
@@ -1535,6 +1542,78 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
       return {
         data: { issues, ok: issues.every((i) => i.severity !== 'error') },
       };
+    }
+  );
+
+  // ── The approval rule each policy-gated write of a template resolves to, for a launching team ──
+  // The launch form's review summary reads this so it says what the run will do, not only that the
+  // template contains an approval node. Same gate as the launch (`launchableTemplateWhere`); the
+  // resolution is the worker's own (`resolveAutonomyPolicy`), template team first, then the launching
+  // team, so a platform-wide template follows the team the caller launches for.
+  app.get(
+    '/:id/approval-rules',
+    {
+      onRequest: requireAuth(),
+      schema: { params: TemplateIdParam, querystring: ApprovalRulesQuery },
+    },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const tpl = await fastify.prisma.workflowTemplate.findFirst({
+        select: { activeVersion: true, id: true, teamId: true },
+        where: launchableTemplateWhere(user, request.params.id),
+      });
+      if (!tpl) {
+        return sendTemplateNotLaunchable(reply);
+      }
+      const requestedTeamId = request.query.teamId ?? null;
+      // A team's policy is shown to its members, and to whoever launches on a repository it owns.
+      if (requestedTeamId && !isPlatformAdmin(userActor(user))) {
+        const reachable = await fastify.prisma.team.findFirst({
+          select: { id: true },
+          where: {
+            id: requestedTeamId,
+            OR: [memberTeams(user), { repositories: { some: memberOrSharedTeams(user) } }],
+          },
+        });
+        if (!reachable) {
+          return sendError(reply, 404, 'TEAM_NOT_FOUND', 'Team not found');
+        }
+      }
+      const version = tpl.activeVersion
+        ? await fastify.prisma.workflowTemplateVersion.findUnique({
+            select: { spec: true },
+            where: { templateId_version: { templateId: tpl.id, version: tpl.activeVersion } },
+          })
+        : null;
+      let riskClasses: string[] = [];
+      if (version) {
+        try {
+          riskClasses = [
+            ...new Set(
+              policyGatedApprovals(parseWorkflowSpec(version.spec)).map((g) => g.riskClass)
+            ),
+          ];
+        } catch {
+          // A spec that no longer parses has no gates to show; the launch itself refuses it.
+        }
+      }
+      // The worker's order: the template's own team, else the team the run is attributed to.
+      const teamId = tpl.teamId ?? requestedTeamId;
+      const rules = await Promise.all(
+        riskClasses.map(async (riskClass) => {
+          const policy = await resolveAutonomyPolicy(tpl.id, teamId, riskClass);
+          const effective = effectiveAutonomyRule(policy.rules, riskClass);
+          return {
+            action: effective.decision,
+            ...(effective.decision === 'require_approval'
+              ? { approverCount: effective.approverCount }
+              : {}),
+            policyName: policy.name === PLATFORM_FALLBACK_POLICY_NAME ? null : policy.name,
+            riskClass,
+          };
+        })
+      );
+      return { data: { rules, teamId, templateId: tpl.id } };
     }
   );
 
