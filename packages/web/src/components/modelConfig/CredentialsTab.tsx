@@ -564,7 +564,9 @@ function CredentialModal({
           id="apiBase"
           label={needsApiBase ? 'API base URL' : 'API base URL (optional)'}
           onChange={(e) => setApiBase(e.target.value)}
-          placeholder="https://opencode.ai/zen/go/v1"
+          placeholder={
+            needsApiBase ? 'https://api.example.com/v1' : 'Leave empty for the provider default'
+          }
           required={needsApiBase}
           value={apiBase}
         />
