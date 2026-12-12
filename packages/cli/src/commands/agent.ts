@@ -1,5 +1,10 @@
 import { readFile } from 'node:fs/promises';
-import { AGENT_RUN_DELIVERIES } from '@auto-swe/shared/lib/agentRun';
+import {
+  ADVERSARY_MAX_ROUNDS,
+  ADVERSARY_MIN_ROUNDS,
+  AGENT_RUN_DELIVERIES,
+  ModelSpecSchema,
+} from '@auto-swe/shared/lib/agentRun';
 import { EGRESS_POLICIES } from '@auto-swe/shared/lib/egressPolicy';
 import {
   isTerminalWorkflowRunStatus,
@@ -19,7 +24,8 @@ const SUB_HELP = `auto-swe agent — run a library agent on a repository
   agent run <key[@version]> "<prompt>" --repo=<org/name>|--repo-id=<uuid>
             [--deliver=none|branch|draft_pr] [--base=<branch>] [--max-steps=N]
             [--timeout=SECONDS] [--budget=STANDARD|LARGE|EPIC] [--egress-policy=open|restricted|blocked]
-            [--idempotency-key=KEY] [--wait]
+            [--model=<provider/model-id>] [--adversary-model=<provider/model-id>]
+            [--adversary-rounds=N] [--idempotency-key=KEY] [--wait]
   agent rerun <workRequestId> [--idempotency-key=KEY] [--wait]
 
   The agent works in a throwaway checkout of the repository. By default nothing leaves
@@ -37,6 +43,11 @@ const SUB_HELP = `auto-swe agent — run a library agent on a repository
     --timeout=SECONDS      Cap wall-clock time (can only lower the platform ceiling)
     --egress-policy=P      Network egress for the run: open, restricted or blocked
                            (omit it for the platform default)
+    --model=<provider/id>  Worker model for this run, e.g. anthropic/claude-sonnet-5-5 (must be
+                           on the admin allowlist, models.selectableAllowlist)
+    --adversary-model=M    Adversary model that reviews the work, same format (also on the
+                           allowlist; without it the agent's own adversary model applies)
+    --adversary-rounds=N   Adversary reviews, 1 to 5 (can only lower the agent's default)
     --wait                Poll until the run finishes; exit 2 if it did not succeed
     --idempotency-key=K    Make a retried launch return a conflict instead of a second run
 `;
@@ -49,7 +60,13 @@ interface LaunchResponse {
   workRequestId: string;
   workflowId: string | null;
   temporalWorkflowId: string;
-  effective: { deliver: string; maxSteps: number; maxWallClockSeconds: number };
+  effective: {
+    deliver: string;
+    maxSteps: number;
+    maxWallClockSeconds: number;
+    model?: string;
+    adversary?: { key: string; model?: string; rounds: number } | null;
+  };
 }
 
 interface AgentRunResult {
@@ -148,6 +165,23 @@ export async function resolveRepoId(
   return found ? found.id : { error: `Repository "${repo}" not found.` };
 }
 
+/** An integer from ADVERSARY_MIN_ROUNDS to ADVERSARY_MAX_ROUNDS, or 'invalid'; undefined when not given. */
+function parseRounds(raw: string | undefined): number | 'invalid' | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const n = Number(raw);
+  if (
+    !Number.isInteger(n) ||
+    String(n) !== raw.trim() ||
+    n < ADVERSARY_MIN_ROUNDS ||
+    n > ADVERSARY_MAX_ROUNDS
+  ) {
+    return 'invalid';
+  }
+  return n;
+}
+
 function idempotencyHeader(key: string | undefined): Record<string, string> | undefined {
   return key ? { 'Idempotency-Key': key } : undefined;
 }
@@ -169,6 +203,9 @@ async function cmdRun(rawArgs: string[], env: CliEnv): Promise<number> {
     'timeout',
     'budget',
     'egress-policy',
+    'model',
+    'adversary-model',
+    'adversary-rounds',
     'idempotency-key',
     'prompt'
   );
@@ -202,6 +239,35 @@ async function cmdRun(rawArgs: string[], env: CliEnv): Promise<number> {
     process.stderr.write(`--egress-policy must be one of: ${EGRESS_POLICIES.join(', ')}\n`);
     return 1;
   }
+  const model = flags.model;
+  if (model !== undefined && !ModelSpecSchema.safeParse(model).success) {
+    process.stderr.write(
+      '--model must be a <provider>/<model-id> spec, e.g. anthropic/claude-sonnet-5-5\n'
+    );
+    return 1;
+  }
+  const adversaryModel = flags['adversary-model'];
+  if (adversaryModel !== undefined && !ModelSpecSchema.safeParse(adversaryModel).success) {
+    process.stderr.write(
+      '--adversary-model must be a <provider>/<model-id> spec, e.g. anthropic/claude-sonnet-5-5\n'
+    );
+    return 1;
+  }
+  const adversaryRounds = parseRounds(flags['adversary-rounds']);
+  if (adversaryRounds === 'invalid') {
+    process.stderr.write(
+      `--adversary-rounds must be an integer from ${ADVERSARY_MIN_ROUNDS} to ${ADVERSARY_MAX_ROUNDS}\n`
+    );
+    return 1;
+  }
+  const adversary =
+    adversaryModel !== undefined || adversaryRounds !== undefined
+      ? {
+          ...(adversaryModel !== undefined ? { model: adversaryModel } : {}),
+          ...(adversaryRounds !== undefined ? { rounds: adversaryRounds } : {}),
+        }
+      : undefined;
+
   const maxSteps = parsePositiveInt(flags['max-steps'], 0);
   if (maxSteps === 'invalid') {
     process.stderr.write('--max-steps must be a positive integer\n');
@@ -229,6 +295,8 @@ async function cmdRun(rawArgs: string[], env: CliEnv): Promise<number> {
       budgetTier: budget,
       deliver,
       ...(egressPolicy !== undefined ? { egressPolicy } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(adversary !== undefined ? { adversary } : {}),
       ...(maxSteps > 0 ? { maxSteps } : {}),
       ...(timeout > 0 ? { maxWallClockSeconds: timeout } : {}),
       prompt,
@@ -263,6 +331,15 @@ async function afterLaunch(launched: LaunchResponse, wait: boolean, env: CliEnv)
   process.stdout.write(
     `  Limits:       ${launched.effective.maxSteps} steps, ${launched.effective.maxWallClockSeconds}s, deliver=${launched.effective.deliver}\n`
   );
+  if (launched.effective.model !== undefined) {
+    process.stdout.write(`  Model:        ${launched.effective.model}\n`);
+  }
+  const adversary = launched.effective.adversary;
+  if (adversary) {
+    process.stdout.write(
+      `  Adversary:    ${adversary.key} (${adversary.model ?? 'agent default model'}, ${adversary.rounds} rounds)\n`
+    );
+  }
   if (!wait) {
     process.stdout.write(
       `\nMonitor progress, the run appears once the worker starts it:\n` +
