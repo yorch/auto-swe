@@ -70,3 +70,11 @@ describe('adversary contract', () => {
     expect(parsed.adversary).toEqual({ model: 'anthropic/claude-opus-5-5', rounds: 1 });
   });
 });
+
+describe('seeded adversary persona', () => {
+  it('is seeded under ADVERSARY_AGENT_KEY', async () => {
+    const { SWE_AGENTS } = await import('./syncBuiltins.js');
+    const { ADVERSARY_AGENT_KEY } = await import('./agentRun.js');
+    expect(SWE_AGENTS.some((def) => def.key === ADVERSARY_AGENT_KEY)).toBe(true);
+  });
+});

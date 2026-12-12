@@ -49,12 +49,7 @@ import {
   WORKFLOW_AUTHOR_PROMPT,
   WORKFLOW_EXPLAINER_PROMPT,
 } from './agentPrompts.js';
-import {
-  ADVERSARY_AGENT_KEY,
-  AGENT_RUN_SPEC,
-  AGENT_RUN_TEMPLATE_NAME,
-  AGENT_RUN_TEMPLATE_ORIGIN,
-} from './agentRun.js';
+import { AGENT_RUN_SPEC, AGENT_RUN_TEMPLATE_NAME, AGENT_RUN_TEMPLATE_ORIGIN } from './agentRun.js';
 import { BUILTIN_MODELS, builtinModelSpec } from './builtinModels.js';
 import {
   CHANNEL_ASSISTANT_SPEC,
@@ -856,9 +851,9 @@ export const SWE_AGENTS: ReadonlyArray<SweAgentDef> = [
   },
   {
     description:
-      "Adversary for agent runs: reviews a worker's diff and final text against the task and returns a structured verdict. No tools.",
+      'Adversary for agent runs: reviews the worker diff and final text against the task and returns a structured verdict. No tools.',
     inheritsModelFrom: 'reviewer',
-    key: ADVERSARY_AGENT_KEY,
+    key: 'adversarialReviewer',
     name: 'Adversarial Reviewer',
     systemPrompt: ADVERSARIAL_REVIEWER_PROMPT,
     toolKeys: [],
