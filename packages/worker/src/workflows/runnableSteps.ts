@@ -571,16 +571,22 @@ const STEP_EXECUTORS: ReadonlyMap<string, StepExecutor> = new Map<string, StepEx
   ],
   [
     'runReviewNetwork',
-    ({ ctx, config, inputs }) => {
+    ({ ctx, request, config, inputs }) => {
       const codeResult = pickCodeResult(inputs.codeResult, ctx);
       const successCriteria =
         (inputs.successCriteria as string[] | undefined) ??
         (lookupPath(ctx, 'context.successCriteria') as string[] | undefined);
+      // A review preset's reviewer model rides on the run's payload; the activity re-checks it
+      // against the allowlist. Added to the options only when set, so every other review calls
+      // the activity exactly as before.
+      const reviewerModelSpec = payloadReviewerModelSpec(request);
       return agentActivities.runReviewNetwork(
         codeResult,
         successCriteria,
         ((inputs.systemPrompt ?? config.systemPrompt) as string | undefined) || undefined,
-        crossRepoOptions(config),
+        reviewerModelSpec
+          ? { ...crossRepoOptions(config), reviewerModelSpec }
+          : crossRepoOptions(config),
         (inputs.previousFingerprint as string | undefined) || undefined
       );
     },
@@ -1360,6 +1366,16 @@ function pickCodeResult(provided: unknown, ctx: Context): CodeResult {
     throw new Error('step requires a CodeResult but none is bound (context.currentCodeResult)');
   }
   return v as CodeResult;
+}
+
+/** The reviewer model a review preset put on the run's payload (`ReviewRunPayload`), if any. */
+function payloadReviewerModelSpec(request: RepoWorkRequest): string | undefined {
+  const payload = request.payload;
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return undefined;
+  }
+  const spec = (payload as Record<string, unknown>).reviewerModelSpec;
+  return typeof spec === 'string' && spec ? spec : undefined;
 }
 
 /**

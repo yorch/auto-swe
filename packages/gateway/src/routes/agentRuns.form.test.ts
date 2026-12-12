@@ -10,7 +10,7 @@ const cfg = vi.hoisted(() => ({
     'workspace.agentRunMaxConcurrentPerTeam': 2,
     'workspace.agentRunMaxSteps': 50,
     'workspace.agentRunMaxWallClockSeconds': 1800,
-  } as Record<string, number | string>,
+  } as Record<string, number | string | string[]>,
   settingsCtx: [] as unknown[],
 }));
 vi.mock('@auto-swe/shared/config', () => ({
@@ -74,6 +74,7 @@ describe('agent run form support (agents, limits)', () => {
     cfg.settings['workspace.agentRunMaxConcurrentPerTeam'] = 2;
     cfg.settings['workspace.agentRunMaxSteps'] = 50;
     cfg.settings['workspace.agentRunMaxWallClockSeconds'] = 1800;
+    cfg.settings['models.selectableAllowlist'] = [];
     user = { role: 'ENGINEER', sub: OWNER };
     agentWheres = [];
     teamLookups = [];
@@ -151,6 +152,7 @@ describe('agent run form support (agents, limits)', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json().data).toEqual([
         {
+          adversary: null,
           description: 'd',
           key: 'contentWriter',
           name: 'Content writer',
@@ -159,6 +161,7 @@ describe('agent run form support (agents, limits)', () => {
           version: 3,
         },
         {
+          adversary: null,
           description: 'd',
           key: 'supportResponder',
           name: 'Support',
@@ -235,6 +238,7 @@ describe('agent run form support (agents, limits)', () => {
       const res = await get(`/api/v1/agent-runs/agents?repoId=${REPO}`);
       expect(res.json().data).toEqual([
         {
+          adversary: null,
           description: 'org',
           key: 'contentWriter',
           name: 'Org writer',
@@ -243,6 +247,46 @@ describe('agent run form support (agents, limits)', () => {
           version: 9,
         },
       ]);
+    });
+
+    it("reports the effective version's adversary pairing: its key and default rounds", async () => {
+      agentRows = [
+        {
+          adversaryKey: 'adversarialReviewer',
+          adversaryRounds: 3,
+          description: 'org',
+          key: 'contentWriter',
+          name: 'Org writer',
+          scope: 'ORGANIZATION',
+          version: 9,
+        },
+        {
+          adversaryKey: 'reviewer',
+          adversaryRounds: 1,
+          description: 'g',
+          key: 'contentWriter',
+          name: 'Content writer',
+          scope: 'GLOBAL',
+          version: 3,
+        },
+        {
+          adversaryKey: 'adversarialReviewer',
+          adversaryRounds: null,
+          description: 'd',
+          key: 'supportResponder',
+          name: 'Support',
+          scope: 'GLOBAL',
+          version: 1,
+        },
+      ];
+      const data = (await get(`/api/v1/agent-runs/agents?repoId=${REPO}`)).json().data;
+      expect(data.map((a: { adversary: unknown; key: string }) => [a.key, a.adversary])).toEqual([
+        ['contentWriter', { key: 'adversarialReviewer', rounds: 3 }],
+        // No rounds of its own: the platform default.
+        ['supportResponder', { key: 'adversarialReviewer', rounds: 2 }],
+      ]);
+      // Never a prompt or a model of the adversary.
+      expect(JSON.stringify(data)).not.toMatch(/prompt|modelSpec/i);
     });
 
     it('a member of a team the repository is SHARED with gets the same org-scoped list', async () => {
@@ -325,7 +369,20 @@ describe('agent run form support (agents, limits)', () => {
         enabled: true,
         maxSteps: { ceiling: 50, max: 500, min: 1 },
         maxWallClockSeconds: { ceiling: 1800, max: 14400, min: 60 },
+        selectableModels: [],
       });
+    });
+
+    it('reports the selectable models resolved at the repository scope', async () => {
+      cfg.settings['models.selectableAllowlist'] = ['openai/gpt-6-luna', 'deepseek/flash'];
+      const res = await get(`/api/v1/agent-runs/limits?repoId=${REPO}`);
+      expect(res.json().data.selectableModels).toEqual(['openai/gpt-6-luna', 'deepseek/flash']);
+      expect(cfg.settingsCtx).toEqual([{ orgId: 'org-1', teamId: 'team-1' }]);
+      const { resolveSettings } = await import('@auto-swe/shared/config');
+      expect(resolveSettings).toHaveBeenLastCalledWith(
+        expect.arrayContaining(['models.selectableAllowlist']),
+        { orgId: 'org-1', teamId: 'team-1' }
+      );
     });
 
     it('resolves at the repository scope (org and owning team) when given one', async () => {

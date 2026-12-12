@@ -1,5 +1,6 @@
 import { resolveSettings } from '@auto-swe/shared/config';
 import {
+  ADVERSARY_DEFAULT_ROUNDS,
   AGENT_REF_RE,
   AGENT_RUN_MAX_PROMPT_CHARS,
   AGENT_RUN_MAX_WALL_CLOCK_SECONDS,
@@ -137,7 +138,15 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
         () =>
           fastify.prisma.agent.findMany({
             orderBy: [{ key: 'asc' }, { version: 'desc' }],
-            select: { description: true, key: true, name: true, scope: true, version: true },
+            select: {
+              adversaryKey: true,
+              adversaryRounds: true,
+              description: true,
+              key: true,
+              name: true,
+              scope: true,
+              version: true,
+            },
             where: {
               isActive: true,
               key: { notIn: [...NON_LAUNCHABLE_AGENT_KEYS] },
@@ -158,6 +167,13 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
         const org = versions.find((v) => v.scope === 'ORGANIZATION');
         const effective = org ?? (versions[0] as (typeof versions)[number]);
         return {
+          // The version's pairing: the adversary's key and its default rounds, never a prompt.
+          adversary: effective.adversaryKey
+            ? {
+                key: effective.adversaryKey,
+                rounds: effective.adversaryRounds ?? ADVERSARY_DEFAULT_ROUNDS,
+              }
+            : null,
           description: effective.description,
           key,
           name: effective.name,
@@ -198,6 +214,7 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
           'workspace.agentRunMaxWallClockSeconds',
           'workspace.agentRunMaxConcurrentGlobal',
           'workspace.agentRunMaxConcurrentPerTeam',
+          'models.selectableAllowlist',
         ],
         ctx
       );
@@ -218,6 +235,8 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
             max: AGENT_RUN_MAX_WALL_CLOCK_SECONDS,
             min: MIN_WALL_CLOCK_SECONDS,
           },
+          // The worker and adversary models a launch on this repository may choose.
+          selectableModels: settings['models.selectableAllowlist'] ?? [],
         },
       };
     }
@@ -238,6 +257,7 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
       const caller = requireCaller(request);
       const b: CreateAgentRunBody = request.body;
       return launch(request, reply, {
+        ...(b.adversary ? { adversary: b.adversary } : {}),
         agent: b.agent,
         ...(b.baseBranch ? { baseBranch: b.baseBranch } : {}),
         budgetTier: b.budgetTier,
@@ -249,6 +269,7 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
         idempotencyKey: request.headers['idempotency-key'],
         maxSteps: b.maxSteps,
         maxWallClockSeconds: b.maxWallClockSeconds,
+        ...(b.model ? { model: b.model } : {}),
         prompt: b.prompt,
         repoId: b.repoId,
       });
@@ -319,6 +340,8 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
         );
       }
       return launch(request, reply, {
+        // The stored models, re-validated against the allowlist and the agent as they are now.
+        ...(p.adversary ? { adversary: p.adversary } : {}),
         agent: p.agentRef,
         // The original's base: a re-run of a fix for release/1.4 is still a fix for it.
         ...(p.baseBranch ? { baseBranch: p.baseBranch } : {}),
@@ -332,6 +355,7 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
         idempotencyKey: request.headers['idempotency-key'],
         maxSteps: p.maxSteps,
         maxWallClockSeconds: p.maxWallClockSeconds,
+        ...(p.model ? { model: p.model } : {}),
         prompt,
         repoId: prev.connectionId,
         ...(storedKnowledgeBases(prev.requestPayload)

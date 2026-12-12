@@ -7,6 +7,7 @@ import { collectAuthoredCode } from '../workflow/containerCode.js';
 import type { WorkflowSpec } from '../workflow/spec.js';
 import { activeLineageHead, lockAgentLineage } from './agentLineageLock.js';
 import {
+  ADVERSARIAL_REVIEWER_PROMPT,
   APP_ASSISTANT_PROMPT,
   ASSISTANT_TITLER_PROMPT,
   BRAND_REVIEWER_PROMPT,
@@ -849,6 +850,15 @@ export const SWE_AGENTS: ReadonlyArray<SweAgentDef> = [
     systemPrompt: PERFORMANCE_REVIEWER_PROMPT,
   },
   {
+    description:
+      'Adversary for agent runs: reviews the worker diff and final text against the task and returns a structured verdict. No tools.',
+    inheritsModelFrom: 'reviewer',
+    key: 'adversarialReviewer',
+    name: 'Adversarial Reviewer',
+    systemPrompt: ADVERSARIAL_REVIEWER_PROMPT,
+    toolKeys: [],
+  },
+  {
     description: 'Breaks an epic into subtasks.',
     inheritsModelFrom: 'planner',
     key: 'decomposer',
@@ -1213,6 +1223,8 @@ async function migrateSeededDefaults(
     }
     const next = await tx.agent.create({
       data: {
+        adversaryKey: current.adversaryKey,
+        adversaryRounds: current.adversaryRounds,
         channelId: current.channelId,
         credentialId: current.credentialId,
         description: current.description,

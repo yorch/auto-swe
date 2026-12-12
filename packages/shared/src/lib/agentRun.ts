@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { egressPolicySchema } from './egressPolicy.js';
 import { BaseBranchSchema } from './gitRef.js';
+import { parseProviderModelSpec } from './modelSpec.js';
 import { PATH_SCOPE_MAX_LENGTH, PATH_SCOPES_MAX, parsePathScope } from './pathScope.js';
 import { PLANNED_RUN_TEMPLATE_NAME } from './plannedRun.js';
 
@@ -85,6 +86,109 @@ export function isLaunchableAgentKey(key: string): boolean {
   return !NON_LAUNCHABLE_AGENT_KEYS.has(key);
 }
 
+/**
+ * Multi-model agent runs: a worker model does the task and an adversary model reviews it.
+ *
+ * The pairing (`Agent.adversaryKey`, `Agent.adversaryRounds`) is admin data on the Agent version.
+ * A launch may override the worker model and the adversary model, only with a spec on the
+ * `models.selectableAllowlist` setting, and may only lower the number of reviews. One definition
+ * here for the gateway, the worker, the CLI and the dashboard.
+ */
+export const ADVERSARY_AGENT_KEY = 'adversarialReviewer';
+export const ADVERSARY_MIN_ROUNDS = 1;
+export const ADVERSARY_MAX_ROUNDS = 5;
+/** Reviews when a launch supplies an adversary for an Agent version that has no pairing. */
+export const ADVERSARY_DEFAULT_ROUNDS = 2;
+/** Most findings kept from one verdict (the rest are dropped, and the count says so). */
+export const ADVERSARY_MAX_FINDINGS = 30;
+export const ADVERSARY_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
+export type AdversarySeverity = (typeof ADVERSARY_SEVERITIES)[number];
+
+/** Refusal codes shared by the gateway (HTTP error `code`) and the worker (failure type). */
+export const MULTI_MODEL_ERROR_CODES = {
+  ADVERSARY_NOT_LAUNCHABLE: 'ADVERSARY_NOT_LAUNCHABLE',
+  MODEL_NOT_ALLOWED: 'MODEL_NOT_ALLOWED',
+  MODEL_RUNTIME_UNSUPPORTED: 'MODEL_RUNTIME_UNSUPPORTED',
+  REVIEW_MODEL_NOT_ALLOWED: 'REVIEW_MODEL_NOT_ALLOWED',
+  ROUNDS_EXCEED_DEFAULT: 'ROUNDS_EXCEED_DEFAULT',
+} as const;
+
+/** A `<provider>/<model-id>` spec, as `parseProviderModelSpec` accepts it. */
+export const ModelSpecSchema = z
+  .string()
+  .min(3)
+  .max(200)
+  .superRefine((spec, ctx) => {
+    try {
+      parseProviderModelSpec(spec);
+    } catch (err) {
+      ctx.addIssue({ code: 'custom', message: (err as Error).message });
+    }
+  });
+
+/** Whether `spec` is on the resolved `models.selectableAllowlist` (exact match). */
+export function isSelectableModel(spec: string, allowlist: readonly string[]): boolean {
+  return allowlist.includes(spec);
+}
+
+/** The launch-time adversary request: both fields optional, rounds can only lower a default. */
+export const AgentRunAdversaryRequestSchema = z
+  .object({
+    model: ModelSpecSchema.optional(),
+    rounds: z.number().int().min(ADVERSARY_MIN_ROUNDS).max(ADVERSARY_MAX_ROUNDS).optional(),
+  })
+  .strict();
+export type AgentRunAdversaryRequest = z.infer<typeof AgentRunAdversaryRequestSchema>;
+
+/** One adversary finding, bounded. */
+export const AdversaryFindingSchema = z.object({
+  detail: z.string().max(2000),
+  path: z.string().max(500).optional(),
+  severity: z.enum(ADVERSARY_SEVERITIES),
+  title: z.string().max(300),
+});
+export type AdversaryFinding = z.infer<typeof AdversaryFindingSchema>;
+
+/** What the adversary model must return each round (its structured output). */
+export const AdversaryVerdictSchema = z.object({
+  approved: z.boolean(),
+  findings: z.array(AdversaryFindingSchema).max(ADVERSARY_MAX_FINDINGS),
+  summary: z.string().max(2000),
+});
+export type AdversaryVerdict = z.infer<typeof AdversaryVerdictSchema>;
+
+/**
+ * Approval is decided here, not taken on the model's word: approved only when the verdict says so
+ * AND it carries no CRITICAL or HIGH finding.
+ */
+export function isAdversaryApproved(verdict: AdversaryVerdict): boolean {
+  return (
+    verdict.approved &&
+    !verdict.findings.some((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH')
+  );
+}
+
+export const ADVERSARY_STATUSES = ['approved', 'not_approved', 'incomplete', 'skipped'] as const;
+export type AdversaryStatus = (typeof ADVERSARY_STATUSES)[number];
+
+/** The `adversary` field of an agent run's output (activity result, step output, terminate result). */
+export interface AgentRunAdversaryOutcome {
+  agentKey: string;
+  /** The adversary's bound `<provider>/<model-id>`. */
+  modelSpec: string;
+  /** The worker's bound `<provider>/<model-id>` (the override when one was given). */
+  workerModelSpec: string;
+  roundsRun: number;
+  roundsAllowed: number;
+  status: AdversaryStatus;
+  /** Why the review stopped short (`diff_too_large`, `max_steps`, `wall_clock`, `no_output`). */
+  reason?: string;
+  /** The last verdict's summary, redacted. */
+  summary?: string;
+  /** The last verdict's findings, bounded by ADVERSARY_MAX_FINDINGS. */
+  findings: AdversaryFinding[];
+}
+
 /** `<key>` or `<key>@<version>`, the grammar `parseAgentRef` accepts. */
 export const AGENT_REF_RE = /^[A-Za-z0-9_.-]+(@[1-9][0-9]*)?$/;
 
@@ -97,6 +201,12 @@ export const AGENT_REF_RE = /^[A-Za-z0-9_.-]+(@[1-9][0-9]*)?$/;
  */
 export const AgentRunPayloadSchema = z
   .object({
+    /**
+     * Launch-time adversary request. Unset: the Agent version's own pairing (or none). The model
+     * must be on `models.selectableAllowlist`; `rounds` can only lower the default. Checked by
+     * the gateway and again by the worker, as the ceilings are.
+     */
+    adversary: AgentRunAdversaryRequestSchema.optional(),
     agentRef: z.string().min(1).max(130).regex(AGENT_REF_RE),
     /** The branch the checkout is cut from and a draft PR targets. Unset: the default branch. */
     baseBranch: BaseBranchSchema.optional(),
@@ -106,6 +216,8 @@ export const AgentRunPayloadSchema = z
     /** Per-launch caps. Can only lower the platform ceilings. */
     maxSteps: z.number().int().min(1).max(500).optional(),
     maxWallClockSeconds: z.number().int().min(60).max(14_400).optional(),
+    /** Worker model override; must be on `models.selectableAllowlist`. Unset: the Agent's own model. */
+    model: ModelSpecSchema.optional(),
     /** The orchestration that started this run as a child. Set by the gateway's child launch route only. */
     orchestrationId: z.string().uuid().optional(),
     /**
@@ -196,6 +308,7 @@ export const AGENT_RUN_SPEC = {
   nodes: {
     done: {
       result: {
+        adversary: { from: 'nodes.run.output.adversary' },
         baseSha: { from: 'nodes.run.output.baseSha' },
         branch: { from: 'nodes.run.output.branch' },
         deliver: { from: 'nodes.run.output.deliver' },

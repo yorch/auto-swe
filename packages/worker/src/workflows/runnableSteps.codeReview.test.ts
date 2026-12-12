@@ -54,4 +54,26 @@ describe('review step dispatch', () => {
     );
     expect(runReviewNetwork.mock.calls.at(-1)?.[2]).toBe(expected);
   });
+
+  it("forwards a preset's reviewer model from the payload in the options, and nothing without one", async () => {
+    const inputs = { codeResult: { headSha: 'sha' } };
+    await dispatchStepImpl('runReviewNetwork', {}, request, {}, inputs, 'review');
+    expect(runReviewNetwork.mock.calls.at(-1)?.[3]).toEqual({});
+    const withModel = {
+      payload: { reviewerModelSpec: 'openai/gpt-6.1-sol', systemPrompt: 'Preset prompt' },
+      repoId: 'repo',
+    } as never;
+    await dispatchStepImpl(
+      'runReviewNetwork',
+      {},
+      withModel,
+      { crossRepoContext: false },
+      inputs,
+      'review'
+    );
+    expect(runReviewNetwork.mock.calls.at(-1)?.[3]).toEqual({
+      crossRepoContext: false,
+      reviewerModelSpec: 'openai/gpt-6.1-sol',
+    });
+  });
 });

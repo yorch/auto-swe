@@ -8,7 +8,7 @@ import { parseProviderModelSpec } from '@auto-swe/shared/lib/modelSpec';
 import type { ReasoningLevel } from '@auto-swe/shared/types/api';
 import { ApplicationFailure } from '@temporalio/activity';
 import { type LanguageModel as AiLanguageModel, wrapLanguageModel } from 'ai';
-import { resolveAgent } from './config/agentResolver.js';
+import { resolveAgent, withModelOverride } from './config/agentResolver.js';
 import { currentRequestContext } from './config/contextLookup.js';
 import type {
   AnySkillRole,
@@ -82,8 +82,28 @@ export async function getBoundModel(
   spec: string;
   systemPrompt: string | null;
 }> {
+  return getBoundModelWithOverride(role, undefined, ctx);
+}
+
+/**
+ * {@link getBoundModel} with the launcher's model choice applied: the role resolves as usual,
+ * then `modelOverride` replaces its model and credential through `withModelOverride` (reasoning
+ * and the system prompt stay the role's). The returned `spec` is the overridden one, so a caller
+ * that prices its own spend charges the model that ran. An undefined override is exactly
+ * `getBoundModel`. The override is not checked against `models.selectableAllowlist` here; the
+ * call site that accepted it does that.
+ */
+export async function getBoundModelWithOverride(
+  role: AnySkillRole,
+  modelOverride: string | undefined,
+  ctx?: Partial<ResolveCtx>
+): ReturnType<typeof getBoundModel> {
   const resolveCtx = { ...(await currentRequestContext()), ...ctx };
-  const { id, version, model } = await resolveAgent(role, resolveCtx);
+  const resolved = await resolveAgent(role, resolveCtx);
+  const { id, version, model } =
+    modelOverride === undefined
+      ? resolved
+      : await withModelOverride(resolved, modelOverride, resolveCtx);
   return {
     agent: { id, version },
     model: buildModel(model.spec, model.apiKey, model.apiBase, model.reasoning),

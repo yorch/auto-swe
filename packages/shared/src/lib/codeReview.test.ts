@@ -161,6 +161,30 @@ describe('review input schemas', () => {
     expect(ReviewPresetUpdateSchema.parse({ systemPrompt: null })).toEqual({ systemPrompt: null });
   });
 
+  it('accepts a reviewer model spec or null on presets, and a spec on the run payload', () => {
+    expect(
+      ReviewPresetCreateSchema.parse({
+        name: 'X',
+        reviewerModelSpec: 'openai/gpt-6.1-sol',
+        templateId: ID,
+      }).reviewerModelSpec
+    ).toBe('openai/gpt-6.1-sol');
+    expect(ReviewPresetUpdateSchema.parse({ reviewerModelSpec: null })).toEqual({
+      reviewerModelSpec: null,
+    });
+    expect(ReviewPresetUpdateSchema.safeParse({ reviewerModelSpec: 'no-slash' }).success).toBe(
+      false
+    );
+    const base = { connectionId: ID, reviewOf: { mode: 'stored' }, sourceRunId: ID };
+    expect(
+      ReviewRunPayloadSchema.parse({ ...base, reviewerModelSpec: 'anthropic/claude-opus-5-5' })
+        .reviewerModelSpec
+    ).toBe('anthropic/claude-opus-5-5');
+    expect(ReviewRunPayloadSchema.safeParse({ ...base, reviewerModelSpec: null }).success).toBe(
+      false
+    );
+  });
+
   it('rejects empty, invalid and unknown preset fields', () => {
     expect(ReviewPresetCreateSchema.safeParse({}).success).toBe(false);
     expect(ReviewPresetCreateSchema.safeParse({ name: ' ', templateId: ID }).success).toBe(false);

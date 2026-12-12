@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ModelSpecSchema } from './agentRun.js';
 import { BaseBranchSchema } from './gitRef.js';
 
 export const REVIEW_TEMPLATE_KIND = 'review';
@@ -36,6 +37,11 @@ export const ReviewRunPayloadSchema = z.strictObject({
   connectionId: z.string().uuid(),
   onBlocking: z.enum(REVIEW_ON_BLOCKING).default('report'),
   presetId: z.string().uuid().optional(),
+  /**
+   * The preset's reviewer model: every persona runs on it. The worker re-checks it against
+   * `models.selectableAllowlist` before the review. Unset: each persona's own model.
+   */
+  reviewerModelSpec: ModelSpecSchema.optional(),
   reviewOf: ReviewOfSchema,
   runTests: z.boolean().optional(),
   sourceRunId: z.string().uuid(),
@@ -48,6 +54,8 @@ export const ReviewPresetCreateSchema = z.strictObject({
   enabled: z.boolean().default(true),
   name: z.string().trim().min(1).max(200),
   onBlocking: z.enum(REVIEW_ON_BLOCKING).default('report'),
+  /** A model on `models.selectableAllowlist` at the preset's scope; null clears it. */
+  reviewerModelSpec: ModelSpecSchema.nullable().optional(),
   runTests: z.boolean().default(false),
   systemPrompt: z.string().max(100_000).nullable().optional(),
   templateId: z.string().uuid(),

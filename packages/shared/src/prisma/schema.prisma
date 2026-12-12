@@ -3867,6 +3867,8 @@ model ReviewPreset {
   onBlocking    String                   @default("report") @map("on_blocking")
   enabled       Boolean                  @default(true)
   runTests      Boolean                  @default(false) @map("run_tests")
+  // `<provider>/<model-id>` the review runs on instead of the reviewer agent's own model; null = none.
+  reviewerModelSpec String?              @map("reviewer_model_spec")
   createdById   String?                  @map("created_by_id") @db.Uuid
   createdBy     User?                    @relation("ReviewPresetCreator", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt     DateTime                 @default(now()) @map("created_at") @db.Timestamptz
@@ -4989,6 +4991,11 @@ model Agent {
   // budget); other providers ignore it. A persona that inherits its model inherits
   // this too, unless it sets its own.
   reasoning          String?
+  // The adversary paired with this version: the key of a launchable agent that critiques its
+  // output, and how many critique rounds it gets (CHECK 1..5, null = the default). Admin-set,
+  // a version field like the others, and not inherited along `inheritsModelFrom`.
+  adversaryKey       String?     @map("adversary_key")
+  adversaryRounds    Int?        @map("adversary_rounds")
   // Provenance: null = core platform; 'swe-starter' = SWE seed content.
   origin             String?
   isBuiltIn          Boolean     @default(false) @map("is_built_in")

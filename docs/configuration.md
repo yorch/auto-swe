@@ -37,7 +37,7 @@ organization because a team on an isolated network may need its own mirror. The 
 (`workspace.agentRunMaxSteps`, `workspace.agentRunMaxWallClockSeconds`,
 `workspace.agentRunMaxConcurrentGlobal`, `workspace.agentRunMaxConcurrentPerTeam` and
 `workspace.agentRunAllowWorkflowChanges`) are registry settings too, all ADMIN-only; see
-[agent-runs.md](./agent-runs.md#6-bounds). `workspace.agentRunRuntime` picks the loop (`mastra`, `claude-code`, `pi`) for agent runs and workspace `agent` nodes, and may be overridden per team, organization or workflow template. Like `workspace.gitHelperImage`, `workspace.memory` and
+[agent-runs.md](./agent-runs.md#7-bounds). `workspace.agentRunRuntime` picks the loop (`mastra`, `claude-code`, `pi`) for agent runs and workspace `agent` nodes, and may be overridden per team, organization or workflow template. Like `workspace.gitHelperImage`, `workspace.memory` and
 `workspace.cpus` put workspace infrastructure in the registry, because one team's runs may need more than the
 deployment's default: memory as a Docker value from `512m` to `64g`, CPUs from `0.5` to `16`. Both are ADMIN-only,
 run-pinned and overridable at workflow template, team and organization scope. They default to unset (an empty string
@@ -134,6 +134,12 @@ catalog's **Add** form and bulk add, and gives the scheduled catalog refresh fig
 It defaults to LiteLLM's file on GitHub; an empty value turns the lookup
 off, and a mirror on a private network needs its host in `models.privateNetworkHosts`. See
 [model-configuration.md](./model-configuration.md#model-catalog).
+
+It also holds `models.selectableAllowlist` (ADMIN-only, overridable at TEAM and ORGANIZATION, default
+empty): the `<provider>/<model-id>` specs a launch may choose for an agent run's worker model and
+adversary model, and for a review preset's reviewer model. Empty means no launch-time choice. The list
+refuses duplicates and holds at most 50 specs. Every listed model receives repository code, and a listed
+model still needs a usable credential and, under a USD cap, a catalog price.
 
 The `skills` group holds two settings, both ADMIN-only and GLOBAL only. `skills.import.privateNetworkHosts`
 (default empty) names hosts a skill source may live on even though they are, or are spelled as, a private

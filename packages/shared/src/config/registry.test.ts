@@ -994,3 +994,33 @@ describe('team directory and join-request settings', () => {
     expect([0, 51].map((v) => accepts('teams.maxOpenJoinRequests', v))).toEqual([false, false]);
   });
 });
+
+describe('models.selectableAllowlist', () => {
+  const def = SETTING_DEFINITIONS['models.selectableAllowlist'];
+  const ok = (v: unknown) => def.schema.safeParse(v).success;
+
+  it('is an admin-only, live team/organization list that defaults to empty', () => {
+    expect(def).toMatchObject({
+      defaultValue: [],
+      group: 'models',
+      overridableAt: ['TEAM', 'ORGANIZATION'],
+      restartRequired: false,
+      runPinned: false,
+      writeAccess: 'admin',
+    });
+  });
+
+  it('accepts valid specs and refuses a malformed one', () => {
+    expect(ok(['anthropic/claude-opus-5-5', 'openai/gpt-6.1-sol'])).toBe(true);
+    expect(ok([])).toBe(true);
+    expect(ok(['no-slash'])).toBe(false);
+    expect(ok([''])).toBe(false);
+  });
+
+  it('refuses duplicates and more than 50 specs', () => {
+    expect(ok(['openai/gpt-6.1-sol', 'openai/gpt-6.1-sol'])).toBe(false);
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `openai/model-${i}`);
+    expect(ok(many(50))).toBe(true);
+    expect(ok(many(51))).toBe(false);
+  });
+});

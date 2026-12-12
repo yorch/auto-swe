@@ -982,6 +982,7 @@ function AgentLibraryContent() {
               templates={templates ?? []}
             />
           }
+          showAdversary={isAdmin}
           showRuntime
           skillEditorLabel="Skills"
           skillEmptyHint="No skills available."
@@ -1063,6 +1064,7 @@ function AgentLibraryContent() {
               mode="edit"
               onChange={patchEditing}
               parentAgents={parentAgents}
+              showAdversary={isAdmin}
               showRuntime
               skillEditorLabel="Skills"
               skillEmptyHint="No skills available."

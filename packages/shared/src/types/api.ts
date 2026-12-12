@@ -755,6 +755,8 @@ export interface AgentRunAgent {
   version: number;
   /** GLOBAL versions a `key@version` pin can select; empty while an org override shadows the key. */
   pinnableVersions: number[];
+  /** The resolved version's adversary pairing (key and default reviews); null when it has none. */
+  adversary?: { key: string; rounds: number } | null;
 }
 
 /** `GET /api/v1/agent-runs/limits`: ceilings, hard bounds and the kill switch. */
@@ -763,6 +765,8 @@ export interface AgentRunLimits {
   concurrency: { global: number; perTeam: number };
   maxSteps: { ceiling: number; min: number; max: number };
   maxWallClockSeconds: { ceiling: number; min: number; max: number };
+  /** `models.selectableAllowlist` resolved for the repository (GLOBAL without one). */
+  selectableModels?: string[];
 }
 
 /** `POST /api/v1/agent-runs` and its `/rerun` answer. */
@@ -774,6 +778,10 @@ export interface AgentRunLaunchResponse {
     deliver: 'none' | 'branch' | 'draft_pr';
     maxSteps: number;
     maxWallClockSeconds: number;
+    /** The worker model override, when the launch named one. */
+    model?: string;
+    /** The adversary the run will use (model absent = the adversary agent's own model). */
+    adversary?: { key: string; model?: string; rounds: number } | null;
   };
 }
 

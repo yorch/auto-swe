@@ -40,7 +40,11 @@ const LIMITS = {
   maxWallClockSeconds: { ceiling: 1800, max: 14400, min: 60 },
 };
 
+const ADVERSARY_AGENTS = [{ ...AGENTS[0], adversary: { key: 'adversarialReviewer', rounds: 3 } }];
+const MODELS = ['openai/gpt-6-astra', 'google/gemini-3.1-pro-preview'];
+
 interface Stub {
+  agents?: unknown;
   secondRepo?: boolean;
   /** The caller's team may see `repo-2` but not launch on it. */
   viewOnly?: boolean;
@@ -98,7 +102,7 @@ function stubGateway(stub: Stub = {}) {
       });
     }
     if (method === 'GET' && path === '/api/v1/agent-runs/agents') {
-      return json({ data: AGENTS });
+      return json({ data: stub.agents ?? AGENTS });
     }
     if (method === 'GET' && path === '/api/v1/knowledge-bases') {
       return json({ data: [{ id: 'kb1', name: 'Docs', status: 'OK' }] });
@@ -310,6 +314,86 @@ describe('AgentRunForm', { timeout: 30_000 }, () => {
       repoId: 'repo-1',
     });
     expect(launches[0]?.headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('offers no Models section without an allowlist or an adversary', async () => {
+    stubGateway();
+    render(withQuery(<AgentRunForm />));
+    await fill();
+    expect(screen.queryByText('Models')).toBeNull();
+    expect(screen.queryByRole('button', { name: /worker model/i })).toBeNull();
+  });
+
+  it('offers the pickers from the allowlist and sends overrides only when changed', async () => {
+    const { launches } = stubGateway({ limits: { ...LIMITS, selectableModels: MODELS } });
+    render(withQuery(<AgentRunForm />));
+    await fill();
+    expect(await screen.findByRole('button', { name: /worker model/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /adversary model/i })).toBeTruthy();
+    // This agent has no adversary, so there is no review count to choose.
+    expect(screen.queryByRole('button', { name: /adversary reviews/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /worker model/i }));
+    expect(await screen.findByRole('option', { name: 'Agent default' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('option', { name: 'openai/gpt-6-astra' }));
+    fireEvent.click(screen.getByRole('button', { name: /run agent/i }));
+    expect(await screen.findByText(/Agent run started/)).toBeTruthy();
+    expect(launches[0]?.body.model).toBe('openai/gpt-6-astra');
+    expect(launches[0]?.body).not.toHaveProperty('adversary');
+  });
+
+  it('disables review counts above the agent default and sends a lower one', async () => {
+    const { launches } = stubGateway({
+      agents: ADVERSARY_AGENTS,
+      limits: { ...LIMITS, selectableModels: MODELS },
+    });
+    render(withQuery(<AgentRunForm />));
+    await fill();
+    fireEvent.click(await screen.findByRole('button', { name: /adversary reviews/i }));
+    expect(screen.getByRole('option', { name: '4' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('option', { name: '5' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('option', { name: '2' }).getAttribute('aria-disabled')).toBeNull();
+    expect(
+      screen.getByText(/The agent's default is 3\. A launch can lower it, not raise it/)
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('option', { name: '2' }));
+    fireEvent.click(screen.getByRole('button', { name: /adversary model/i }));
+    fireEvent.click(await screen.findByRole('option', { name: 'google/gemini-3.1-pro-preview' }));
+    fireEvent.click(screen.getByRole('button', { name: /run agent/i }));
+    expect(await screen.findByText(/Agent run started/)).toBeTruthy();
+    expect(launches[0]?.body.adversary).toEqual({
+      model: 'google/gemini-3.1-pro-preview',
+      rounds: 2,
+    });
+    expect(launches[0]?.body).not.toHaveProperty('model');
+  });
+
+  it('shows the adversary on the review screen and leaves it out of the body at the default', async () => {
+    const { launches } = stubGateway({ agents: ADVERSARY_AGENTS });
+    render(withQuery(<AgentRunForm reviewBeforeLaunch />));
+    await fill();
+    fireEvent.click(screen.getByRole('button', { name: /review agent run/i }));
+    expect(await screen.findByText('Reviews')).toBeTruthy();
+    expect(screen.getByText('Up to 3')).toBeTruthy();
+    expect(screen.getByText(/Not approved after 3 reviews\? The run still delivers/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /launch agent/i }));
+    expect(await screen.findByText(/Agent run started/)).toBeTruthy();
+    expect(launches[0]?.body).not.toHaveProperty('adversary');
+    expect(launches[0]?.body).not.toHaveProperty('model');
+  });
+
+  it('explains a refused model by its code', async () => {
+    stubGateway({
+      launch: () =>
+        new Response(JSON.stringify({ error: { code: 'MODEL_NOT_ALLOWED', message: 'no' } }), {
+          headers: { 'content-type': 'application/json' },
+          status: 400,
+        }),
+      limits: { ...LIMITS, selectableModels: MODELS },
+    });
+    render(withQuery(<AgentRunForm />));
+    await fill();
+    fireEvent.click(screen.getByRole('button', { name: /run agent/i }));
+    expect(await screen.findByText('That model is not allowed for launches')).toBeTruthy();
   });
 
   it('sends a stricter network access only when one is chosen', async () => {

@@ -173,6 +173,43 @@ describe('POST /agent-library/:id/restore', () => {
     expect(prisma.agent.create.mock.calls[0][0].data.runtime).toBe('claude-code');
   });
 
+  it('restores the adversary pairing the chosen version carried', async () => {
+    const { app, prisma } = await buildApp();
+    prisma.agent.findFirst
+      .mockResolvedValueOnce(row(1, { adversaryKey: 'planner', adversaryRounds: 4 }))
+      .mockResolvedValueOnce(row(2))
+      .mockResolvedValueOnce({ id: 'adv' }) // the adversary still exists
+      .mockResolvedValueOnce({ isActive: true, version: 2 });
+    const res = await app.inject({
+      headers: AUTH,
+      method: 'POST',
+      payload: { versionId: V1 },
+      url: `/api/v1/platform/agent-library/${ID}/restore`,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(prisma.agent.create.mock.calls[0][0].data).toMatchObject({
+      adversaryKey: 'planner',
+      adversaryRounds: 4,
+    });
+  });
+
+  it('refuses to restore an adversary that no longer exists', async () => {
+    const { app, prisma } = await buildApp();
+    prisma.agent.findFirst
+      .mockResolvedValueOnce(row(1, { adversaryKey: 'gone', adversaryRounds: 2 }))
+      .mockResolvedValueOnce(row(2))
+      .mockResolvedValueOnce(null);
+    const res = await app.inject({
+      headers: AUTH,
+      method: 'POST',
+      payload: { versionId: V1 },
+      url: `/api/v1/platform/agent-library/${ID}/restore`,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('ADVERSARY_NOT_FOUND');
+    expect(prisma.agent.create).not.toHaveBeenCalled();
+  });
+
   it('restores the harness profile the chosen version was bound to', async () => {
     const { app, prisma } = await buildApp();
     prisma.agent.findFirst

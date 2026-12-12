@@ -2950,3 +2950,18 @@ restart them.
 
 **Verify.** After the restart no `[config] SMTP_PASS is deprecated` line appears in the gateway or worker log, and
 a magic-link email still sends.
+
+### Agent adversary pairing and reviewer model: migration (`0d5c12a`)
+
+**Affected.** Every deployment whose gateway or worker is built before commit `0d5c12a` and upgrades past it.
+
+**What changes.** Migration `20261212000000_agent_adversary_pairing` adds `adversary_key` and `adversary_rounds`
+(with a check that the rounds are 1 to 5 or null) to `agents`, and `reviewer_model_spec` to `review_presets`. The new
+gateway and worker read those columns, so they fail against a database without them.
+
+**Actions.** Run `yarn db:deploy` (or the migration job of your deployment) before starting the new gateway and
+worker. No configuration is required: the setting `models.selectableAllowlist` is empty by default, so launch-time
+choice of worker, adversary and reviewer models stays off until an administrator lists models.
+
+**Verify.** `_prisma_migrations` lists `20261212000000_agent_adversary_pairing` as finished, and
+`GET /api/v1/agent-runs/limits` answers `selectableModels: []`.

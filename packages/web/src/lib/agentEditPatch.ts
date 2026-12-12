@@ -63,6 +63,14 @@ export function buildAgentUpdate(original: AgentRow, draft: AgentRow): UpdateAge
   if ((draft.reasoning ?? null) !== (original.reasoning ?? null)) {
     body.reasoning = draft.reasoning ?? null;
   }
+  // Sent only when changed, like the runtime: the pairing is an admin's to change.
+  const draftAdversaryKey = draft.adversaryKey?.trim() || null;
+  if (draftAdversaryKey !== (original.adversaryKey ?? null)) {
+    body.adversaryKey = draftAdversaryKey;
+  }
+  if ((draft.adversaryRounds ?? null) !== (original.adversaryRounds ?? null)) {
+    body.adversaryRounds = draft.adversaryRounds ?? null;
+  }
   const beforeSkills = original.skillRefs.map((r) => r.skillId);
   const afterSkills = draft.skillRefs.map((r) => r.skillId);
   if (!sameList(beforeSkills, afterSkills)) {

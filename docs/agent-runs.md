@@ -21,8 +21,8 @@ head, or unverified stored diff for `deliver: none`. The shared run viewer launc
 |---|---|
 | API | `POST /api/v1/agent-runs` |
 | Re-run | `POST /api/v1/agent-runs/:workRequestId/rerun` |
-| Dashboard | **Start work** (`/start`), then **Run an agent** (section 9) |
-| CLI | `auto-swe agent run <key[@version]> "<prompt>" --repo <org/name> [--deliver none\|branch\|draft_pr] [--max-steps N] [--timeout S] [--wait]` |
+| Dashboard | **Start work** (`/start`), then **Run an agent** (section 11) |
+| CLI | `auto-swe agent run <key[@version]> "<prompt>" --repo <org/name> [--deliver none\|branch\|draft_pr] [--max-steps N] [--timeout S] [--model M] [--adversary-model M] [--adversary-rounds N] [--wait]` |
 
 Request body:
 
@@ -33,7 +33,9 @@ Request body:
 | `repoId` | The repository (a `git_repo` connection) |
 | `deliver` | `none` (default), `branch`, or `draft_pr` |
 | `baseBranch` | Optional. The branch the checkout is cut from and a draft PR targets, instead of the repository's default branch. Refused (`400`) when it is not a valid branch name or is one of the platform's `<branchPrefix>/…` work branches. A re-run keeps it |
-| `maxSteps`, `maxWallClockSeconds` | Optional caps. They can only **lower** the platform ceilings (section 6) |
+| `maxSteps`, `maxWallClockSeconds` | Optional caps. They can only **lower** the platform ceilings (section 7) |
+| `model` | Optional. The worker model, a `<provider>/<model-id>` spec on `models.selectableAllowlist` (section 5) |
+| `adversary` | Optional. `{ model?, rounds? }`: the adversary's model (on the allowlist) and how many reviews it makes, which can only lower the agent's default (section 5) |
 | `budgetTier` | `STANDARD` (default), `LARGE`, `EPIC`, as for any run |
 | `callback` | Optional. `{ endpointId }` or `{ url }` under a callback endpoint of a team the caller belongs to, plus an optional `context` echoed back; the platform POSTs a signed body there when the run waits for a human and when it ends ([run-callbacks.md](./run-callbacks.md)). A re-run does not inherit it |
 
@@ -62,7 +64,7 @@ credential, subject to the host allowlist, exactly as for any run they start
 ([user-github-credentials.md](./user-github-credentials.md)).
 
 A member of a shared team launches against the owning team's repository, so budget and concurrency are
-charged to the **owning** team, and the agent resolves at GLOBAL and ORGANIZATION scope only (section 5).
+charged to the **owning** team, and the agent resolves at GLOBAL and ORGANIZATION scope only (section 6).
 
 A team's [service principal](./service-principals.md) may launch too, with a token carrying the
 `runs:agent` scope (`runs:launch` is not enough: it starts only allowlisted templates), on a
@@ -151,7 +153,7 @@ See Limitations: next to a workspace this is an exfiltration channel.
 selects one (`mastra` by default); the implementer's `workspace.implementerRuntime` setting does not
 apply to agent runs. The setting is read with the repository's owning team, so a team can choose the
 loop for its repositories' runs; it carries only the loop, and the agent itself is still resolved at
-GLOBAL and ORGANIZATION scope only (section 5). A loop that cannot drive the agent's model (`claude-code`
+GLOBAL and ORGANIZATION scope only (section 6). A loop that cannot drive the agent's model (`claude-code`
 needs an Anthropic one) fails the run before any container exists. On the Claude Code harness the agent runs as one harness turn inside its
 container, granted the harness tools that stand in for exactly the workspace tools above (`null` →
 `Read`, `Glob`, `Grep`; `[]` → none), behind the same worker-side tool policy as the implementer, and
@@ -225,7 +227,143 @@ a timeout never skips the gate.
 
 ---
 
-## 5. Which agent, at which scope
+## 5. Worker and adversary models
+
+An agent run uses one **worker** model, the agent's own, to do the task. A run may also have an
+**adversary**: a second model that reviews the worker's output and sends findings back for another
+pass. A cheap worker model with a strong adversary is the typical pairing. The adversary never blocks
+delivery (see "What delivery does with the verdict" below).
+
+### The pairing
+
+An Agent version carries the default pairing:
+
+| Field | Meaning |
+|---|---|
+| `adversaryKey` | The agent that reviews the worker's output. Any launchable agent key (section 6), the agent's own key included; null means no adversary |
+| `adversaryRounds` | The number of adversary reviews, 1 to 5. Null with a key means 2. Rounds without a key are refused |
+
+Both are set in the agent library by a platform administrator. On a team's agent library routes too, a
+change to either field takes `platform.agents.runtime.set`, the same floor as the runtime; a team write
+that leaves them out or restates them keeps them. They are versioned like the rest of the agent, so an
+edit cuts a new version and a restore carries them. They are **not inherited** along
+`inheritsModelFrom`: a persona has no adversary unless its own row names one. A write is refused with
+`400` when the key is malformed (`ADVERSARY_KEY_INVALID`), is not launchable
+(`ADVERSARY_NOT_LAUNCHABLE`) or names no active agent reachable from the version's scope
+(`ADVERSARY_NOT_FOUND`), when the rounds are outside 1 to 5 (`ADVERSARY_ROUNDS_INVALID`), or when rounds
+are given without a key (`ADVERSARY_ROUNDS_WITHOUT_KEY`).
+
+The seeded persona `adversarialReviewer` (inherits its model from `reviewer`, no tools) is the default
+adversary. Its prompt critiques a task, the worker's final text and its diff, and returns a structured
+verdict. A pairing may name any other launchable agent instead. `GET /api/v1/agent-runs/agents`
+returns each agent's `adversary` (`{ key, rounds }` or null; never a prompt).
+
+### Launch fields
+
+| Field | Meaning |
+|---|---|
+| `model` | Optional. A `<provider>/<model-id>` spec that replaces the agent's own model for the worker. Must be on the allowlist |
+| `adversary` | Optional. `{ model?, rounds? }`. `model` is the adversary's model and must be on the allowlist; `rounds` is 1 to 5 |
+
+The allowlist is the setting `models.selectableAllowlist` (ADMIN-only, overridable at team and
+organization scope, default empty), read with the repository's owning team like
+`workspace.agentRunRuntime`. It is empty by default, so no launch may choose a model until an
+administrator lists some. `GET /api/v1/agent-runs/limits?repoId=…` returns the list resolved for that
+repository as `selectableModels`. The CLI flags are `--model`, `--adversary-model` and
+`--adversary-rounds` ([CLI README](../packages/cli/README.md)).
+
+The rules:
+
+- With no `adversary` field the run uses the agent version's pairing, or has no adversary when the
+  version has none.
+- `adversary.rounds` can only **lower** the pairing's rounds (or the default of 2 when the launch adds
+  an adversary to an agent with no pairing).
+- A launch cannot switch an adversary off: the pairing is administrator governance.
+- `adversary.model` on an agent with no pairing adds `adversarialReviewer` on that model. An
+  `adversary` with only `rounds` on such an agent is refused.
+- The loop that drives the run must be able to drive the worker's model: `claude-code` needs an
+  Anthropic model.
+- A listed model still needs a usable credential and, under a USD cap, a catalog price
+  (`MODEL_UNPRICED`, see Limitations). Both models are checked before any container exists.
+
+Refusals, answered `400` by the gateway and raised again, non-retryable, by the worker (the allowlist
+can change between launch and start):
+
+| Code | Cause |
+|---|---|
+| `MODEL_NOT_ALLOWED` | `model` or `adversary.model` is not on the allowlist for the repository's team |
+| `MODEL_RUNTIME_UNSUPPORTED` | The loop is `claude-code` and the worker model is not Anthropic |
+| `ADVERSARY_NOT_LAUNCHABLE` | The pairing's key is not an active launchable agent at GLOBAL or ORGANIZATION scope, or the launch names an adversary for an agent with no pairing and gives no model |
+| `ROUNDS_EXCEED_DEFAULT` | `adversary.rounds` is above the pairing's rounds |
+
+A re-run keeps the stored `model` and `adversary` and re-validates them against the allowlist and the
+agent as they are now. An orchestration's child runs take the agent's own pairing and model: the
+child launch seam does not accept the fields. A launch through MCP (`start_agent_run`) cannot choose
+models either. A pull-request feedback follow-up (section 12) and a stored review fix run no
+adversary; a stored fix keeps the source run's worker model.
+
+### The loop
+
+The rounds run inside the one `runAgentTask` activity, in the agent's container, so the work is kept
+between rounds and the step and wall-clock caps (section 7) cover all of them together, as they cover a
+paused and resumed run.
+
+1. The worker works on the prompt.
+2. The adversary reads the task, the worker's final text and its diff, each fenced as untrusted data,
+   and returns one structured verdict through a single model call with no tools: `approved`, a
+   `summary`, and up to 30 findings (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, each with a title, detail and
+   optional path).
+3. **Approval is decided in code**: a review approves only when the verdict says `approved` and carries
+   no `CRITICAL` or `HIGH` finding.
+4. If not approved and reviews remain, the worker takes a **revision turn** in the same container: the
+   original task plus the findings, fenced as data and screened for prompt injection as a stored review
+   fix is. Findings the screen refuses are left out.
+5. After approval, or after the last allowed review, delivery follows.
+
+`adversaryRounds` is the number of reviews. With 2 the sequence is work, review, revise, review,
+deliver. A run that pauses for a person's answer keeps its round and the findings it answers, and
+resumes in that round.
+
+### Status
+
+The outcome's `adversary` field (`agentKey`, `modelSpec`, `workerModelSpec`, `roundsRun`,
+`roundsAllowed`, `status`, `reason`, `summary`, bounded `findings`) carries one status:
+
+| Status | Meaning |
+|---|---|
+| `approved` | A review approved the change |
+| `not_approved` | The allowed reviews ran and the last did not approve; its findings are unresolved |
+| `incomplete` | The loop stopped after at least one review, or while the worker was at a cap, with `reason` set |
+| `skipped` | No review was made, with `reason` set |
+
+Reasons: `diff_too_large` (the diff is over the gate's 300,000-character cap, so it is not shown to the
+adversary), `no_output` (the worker produced neither text nor a change), `max_steps` and `wall_clock`
+(the shared caps ran out), and `adversary_error` (the review call failed). A failed review call
+degrades the run to `skipped` or `incomplete` with `adversary_error` and delivers the worker's change
+anyway; a refusal such as `BUDGET_EXCEEDED` still stops the run as anywhere else.
+
+### What delivery does with the verdict
+
+Delivery is unchanged. A run that is not approved still delivers through the same push policy and
+security gate (section 4), which run after the adversary and are not influenced by it. The verdict only
+shapes the draft pull request body, which gains an **Adversarial review** section (approved, or not
+approved with the bounded findings, mentions defused), and the run's outcome card.
+
+The adversary reads the agent's own unverified diff from its container. That is acceptable because it
+judges quality, not trust: delivery still re-reads the change in a fresh trusted container and gates
+that commit.
+
+### Tracing and cost
+
+Each review is one `agent_run.adversary` activity event on the run (round, counts by severity, whether
+the model and the code approved, tokens, cost); a failed review records the same event with the error.
+A review is priced at the adversary's own model and debited to the run's ledger, and the worker is
+priced at its own, so both models are charged to the run's tier budget and the organization's usage.
+The budget is re-checked before every review.
+
+---
+
+## 6. Which agent, at which scope
 
 An agent run resolves its agent at GLOBAL and the repository's ORGANIZATION scope only. TEAM-, CHANNEL-
 and WORKFLOW_TEMPLATE-scope overrides do not apply, so a shared-team member never reaches the owning
@@ -246,7 +384,7 @@ contract and cannot be launched. It is checked at the gateway and again in the w
 
 ---
 
-## 6. Bounds
+## 7. Bounds
 
 | Setting (`/admin/platform-settings`) | Default | Meaning |
 |---|---|---|
@@ -285,7 +423,7 @@ Limitations).
 
 ---
 
-## 7. Concurrency
+## 8. Concurrency
 
 An agent run holds a worker activity slot and a workspace container for its whole duration, and the
 worker has one small slot pool shared with every engineering run, eval and channel task, so the number
@@ -312,7 +450,7 @@ warning is logged.
 
 ---
 
-## 8. Observability
+## 9. Observability
 
 The agent loop persists its LLM trace as any agent activity does; the tool calls, the policy verdict
 (`agent_run.push_policy`), the code scan and the push (`git.commit_push`) are activity events on the
@@ -336,7 +474,7 @@ in the agent library.
 
 ---
 
-## 9. Relation to the channel assistant
+## 10. Relation to the channel assistant
 
 An agent run and the channel assistant are different mechanisms that share only the model-call loop
 (`runAgent`) and the Agent library.
@@ -364,7 +502,7 @@ gateway, so the entry point would be too.
 
 ---
 
-## 9. The dashboard
+## 11. The dashboard
 
 **Start work** (`/start`, any signed-in user) offers workflow, agent, multi-repo epic and PRD
 launch paths. The `/agent-runs` URL redirects to `/start?mode=agent`. The agent path is a form over
@@ -373,12 +511,13 @@ limits before launch. Returning to the inputs preserves the draft. Launching ope
 side panel in **Requests** (`/requests`), which groups its execution attempts.
 Choosing a repository first scopes everything else to it, because the repository decides which agents
 exist (its organization's overrides) and which ceilings apply (they cascade to team and organization).
+When `selectableModels` is not empty the form offers **Worker model** and **Adversary model** pickers and an adversary rounds field (which can only lower the agent's default), and the review screen names both models; with an empty list they are not shown. The agent library editor has an **Adversary** section (agent and rounds) for administrators.
 Two read endpoints, both any signed-in user, serve the form:
 
 | Call | Answers |
 |---|---|
-| `GET /api/v1/agent-runs/agents[?repoId=…]` | The launchable agents, resolved exactly as a launch resolves them: GLOBAL, plus the repository's ORGANIZATION when `repoId` is given, never TEAM. Per key it returns the effective name, description, scope and latest version, and `pinnableVersions` (the GLOBAL versions a `key@version` pin can select; empty while an organization override shadows the key). The non-launchable list (section 5) is excluded in the query |
-| `GET /api/v1/agent-runs/limits[?repoId=…]` | The step and wall-clock ceilings with their hard bounds, the concurrency settings, and `enabled` (false when the global switch, or with a `repoId` the owning team's, is `0`). Numbers only |
+| `GET /api/v1/agent-runs/agents[?repoId=…]` | The launchable agents, resolved exactly as a launch resolves them: GLOBAL, plus the repository's ORGANIZATION when `repoId` is given, never TEAM. Per key it returns the effective name, description, scope and latest version, and `pinnableVersions` (the GLOBAL versions a `key@version` pin can select; empty while an organization override shadows the key). The non-launchable list (section 6) is excluded in the query. `adversary` is the version's pairing, `{ key, rounds }` or null |
+| `GET /api/v1/agent-runs/limits[?repoId=…]` | The step and wall-clock ceilings with their hard bounds, the concurrency settings, and `enabled` (false when the global switch, or with a `repoId` the owning team's, is `0`), plus `selectableModels`, the `models.selectableAllowlist` resolved for that repository (section 5). Numbers and model specs only |
 
 A `repoId` the caller cannot reach (not a member of the owning team or a team it is shared with, or
 refused by the repository access gate; a platform ADMIN reaches every active git repository) answers
@@ -397,7 +536,7 @@ worker stay authoritative; a ceiling that moved since the form loaded still surf
 identical, so a retry after a dropped connection answers `RUN_CONFLICT` ("already started") instead of
 starting a second run. Launch errors are explained by code: `AGENT_RUN_CONCURRENCY_EXCEEDED` (429),
 `AGENT_RUNS_DISABLED` (403), `CAP_EXCEEDS_CEILING`, `AGENT_PIN_SHADOWED`, `AGENT_NOT_LAUNCHABLE`,
-`AGENT_NOT_FOUND`, `REPO_HOST_NOT_ALLOWED`, and `RUN_CONFLICT`.
+`AGENT_NOT_FOUND`, `REPO_HOST_NOT_ALLOWED`, `RUN_CONFLICT`, and the model refusals of section 5 (`MODEL_NOT_ALLOWED`, `MODEL_RUNTIME_UNSUPPORTED`, `ADVERSARY_NOT_LAUNCHABLE`, `ROUNDS_EXCEED_DEFAULT`).
 
 ### The run viewer
 
@@ -405,7 +544,7 @@ A run of the "Agent Run" template shows an **outcome card** in the run's side ra
 (rendered as text), the files changed with line counts, the branch and, for `draft_pr`, the pull request
 link (only an `https` URL is linked), the gate verdict (`passed`, `no_changes`, or not published), a
 `diff verified` or `diff unverified` badge (section 4), and whether the run stopped at its step or time
-cap. The diff is behind a disclosure and says when it was cut at 100,000 characters. When the agent's
+cap. A run with an adversary also shows both models, the reviews made of those allowed, an approved, not approved, incomplete or skipped badge, and the last review's findings. The diff is behind a disclosure and says when it was cut at 100,000 characters. When the agent's
 text was spilled out of the run's stored context (a `[stored as artifact …]` placeholder), the card
 shows a **View full text** button that reads it on demand.
 
@@ -425,7 +564,7 @@ hidden template's own link is not shown.
 
 ---
 
-## 10. Feedback follow-ups
+## 12. Feedback follow-ups
 
 A pull request an agent run opened is a pull-request feedback target like any platform pull
 request: a changes-requested review or an `/auto-swe fix` command on it can start a round of
@@ -516,7 +655,7 @@ takes no new slot.
   generated, so no tracker sync is attempted for it; the Slack merge note and the merge evaluation row
   still run.
 - **One repository per run,** and the repository must be a `git_repo` connection.
-- **A dead run can still hold a slot briefly.** Reconciliation (section 7) frees a slot only for a
+- **A dead run can still hold a slot briefly.** Reconciliation (section 8) frees a slot only for a
   workflow Temporal reports finished or missing, at most 8 rows per admission call (a stale row behind
   more than 8 live ones is reached over successive calls), and not for a row
   launched in the last five minutes; while Temporal is unreachable the slot is kept. The reconciled row's
@@ -534,6 +673,25 @@ takes no new slot.
   viewer explains it. The same refusal applies to any `agent` node in a workflow template and to the engineering steps under an organization cap. With no organization cap the run proceeds and records $0
   (`llm.cost_pricing_known=false`): the token tier budgets still bind, since they count tokens.
 - **There is no Slack entry point.** An agent run is launched from the dashboard, CLI or REST API only;
-  the channel assistant cannot start one and a delegated channel task is a different workflow (§9).
+  the channel assistant cannot start one and a delegated channel task is a different workflow (§10).
 - **Cost estimates are absent.** The workflow cost estimator has no hint for `runAgentTask`, so an
   estimate for the system template is empty.
+- **The adversary is a model reading attacker-influenced text.** A prompt-injected diff can try to
+  argue its way to approval. Approval only shapes the pull request body and the badge, never what may
+  be published: the push policy and the security gate are unchanged and run after it.
+- **The adversary sees the task, the worker's text and the diff, not the repository.** It cannot check
+  a claim about code outside the diff, and it runs no tests.
+- **A diff over 300,000 characters gets no adversarial review** (`skipped`, `diff_too_large`). It is
+  not chunked, as the [code review](./code-review.md) network chunks one.
+- **Each revision is a new turn.** The worker keeps its files in the container, not its earlier
+  conversation; the findings in the prompt are all it knows of the review.
+- **The adversary reads an approximate diff.** Fencing rewrites `<` and `>` to `‹` and `›` so the text
+  cannot close its own fence.
+- **A failed review call does not fail the run.** It degrades to `skipped` or `incomplete` with the
+  reason `adversary_error` and the change is delivered unreviewed.
+- **Bundles do not carry the pairing.** `adversaryKey` and `adversaryRounds` are not in the bundle
+  agent schema, so an exported agent installs without its adversary.
+- **The allowlist is not a data-residency control on its own.** Every listed model receives the
+  repository's code; list only providers you are willing to send code to.
+- **MCP launches cannot choose models.** `start_agent_run` takes neither `model` nor `adversary`; a
+  run it starts uses the agent's own model and pairing.

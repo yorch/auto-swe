@@ -25,6 +25,8 @@ export interface ReviewPreset extends ReviewChoice {
   description: string;
   templateId: string;
   systemPrompt: string | null;
+  /** The model all three reviewer personas run on; null = the reviewer agent's own. */
+  reviewerModelSpec?: string | null;
   onBlocking: 'report' | 'fix';
   runTests?: boolean;
   enabled: boolean;

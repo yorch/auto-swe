@@ -1,5 +1,10 @@
 import type { PrismaClient } from '@auto-swe/shared';
 import { lockAgentLineage } from '@auto-swe/shared/lib/agentLineageLock';
+import {
+  ADVERSARY_MAX_ROUNDS,
+  ADVERSARY_MIN_ROUNDS,
+  isLaunchableAgentKey,
+} from '@auto-swe/shared/lib/agentRun';
 import { unpackFiles } from '@auto-swe/shared/lib/harnessProfile';
 import {
   isAnthropicSpec,
@@ -81,6 +86,13 @@ export interface AgentBaseInput {
    */
   reasoning?: ReasoningLevel | null;
   /**
+   * The key of the agent that critiques this version's output. null = none. Set on the version
+   * itself: never inherited along `inheritsModelFrom`. Platform-ADMIN only: the routes enforce it.
+   */
+  adversaryKey?: string | null;
+  /** How many critique rounds the adversary gets; null = the default. Needs `adversaryKey`. */
+  adversaryRounds?: number | null;
+  /**
    * Activation belongs to the lineage, not to a version: it is preserved, not set, unless the
    * caller asks for it back. `true` reactivates a deactivated lineage deliberately — what a restore
    * refuses to do as a side effect. There is no `false`: deactivating is `deactivateAgentLineage`,
@@ -90,6 +102,79 @@ export interface AgentBaseInput {
 }
 
 export { runtimeModelError };
+
+const ADVERSARY_KEY_GRAMMAR = /^[A-Za-z0-9_.-]{1,100}$/;
+
+export interface AdversarySaveError {
+  code:
+    | 'ADVERSARY_KEY_INVALID'
+    | 'ADVERSARY_NOT_FOUND'
+    | 'ADVERSARY_NOT_LAUNCHABLE'
+    | 'ADVERSARY_ROUNDS_INVALID'
+    | 'ADVERSARY_ROUNDS_WITHOUT_KEY';
+  message: string;
+}
+
+/**
+ * Why a version may not be saved with this adversary pairing, or `null`. Rounds need a key; the key
+ * must be well formed, launchable, and name an active agent a run of this version could resolve
+ * (a GLOBAL one, or one at the version's own scope). `keyChanged` limits the existence check to a
+ * write that sets the key: a pairing a version already carries is not re-litigated when someone
+ * edits another field.
+ */
+export async function adversarySaveError(
+  prisma: AgentReader,
+  merged: { adversaryKey?: string | null; adversaryRounds?: number | null },
+  scopeKey: AgentScopeKey,
+  keyChanged: boolean
+): Promise<AdversarySaveError | null> {
+  const key = merged.adversaryKey ?? null;
+  const rounds = merged.adversaryRounds ?? null;
+  if (
+    rounds !== null &&
+    (!Number.isInteger(rounds) || rounds < ADVERSARY_MIN_ROUNDS || rounds > ADVERSARY_MAX_ROUNDS)
+  ) {
+    return {
+      code: 'ADVERSARY_ROUNDS_INVALID',
+      message: `adversaryRounds must be a whole number from ${ADVERSARY_MIN_ROUNDS} to ${ADVERSARY_MAX_ROUNDS}.`,
+    };
+  }
+  if (key === null) {
+    return rounds === null
+      ? null
+      : {
+          code: 'ADVERSARY_ROUNDS_WITHOUT_KEY',
+          message: 'adversaryRounds needs an adversaryKey: set both, or clear both.',
+        };
+  }
+  if (!ADVERSARY_KEY_GRAMMAR.test(key)) {
+    return { code: 'ADVERSARY_KEY_INVALID', message: `'${key}' is not a valid agent key.` };
+  }
+  if (!keyChanged) {
+    return null;
+  }
+  if (!isLaunchableAgentKey(key)) {
+    return {
+      code: 'ADVERSARY_NOT_LAUNCHABLE',
+      message: `Agent '${key}' is not launchable, so it cannot be an adversary.`,
+    };
+  }
+  const scoped = scopeWhere(scopeKey);
+  const found = await prisma.agent.findFirst({
+    select: { id: true },
+    where: {
+      isActive: true,
+      key,
+      OR: [{ scope: 'GLOBAL' }, { ...scoped, key }],
+    },
+  });
+  return found
+    ? null
+    : {
+        code: 'ADVERSARY_NOT_FOUND',
+        message: `No active agent '${key}' is reachable from this agent's scope.`,
+      };
+}
 
 /** The runtime and model a version would end up with after merging `base` over `current`. */
 export function mergedRuntimeAndModel(
@@ -818,6 +903,8 @@ export async function createAgent(
     prisma.$transaction(async (tx) => {
       const agentBase = await tx.agent.create({
         data: {
+          adversaryKey: base.adversaryKey ?? null,
+          adversaryRounds: base.adversaryRounds ?? null,
           channelId: scopeWhere(key).channelId,
           createdById: actorId,
           credentialId: base.credentialId ?? null,
@@ -945,6 +1032,8 @@ export async function updateAgent(
       }
       const agentBase = await tx.agent.create({
         data: {
+          adversaryKey: pick(base.adversaryKey, current.adversaryKey),
+          adversaryRounds: pick(base.adversaryRounds, current.adversaryRounds),
           channelId: current.channelId,
           createdById: actorId,
           credentialId: pick(base.credentialId, current.credentialId),

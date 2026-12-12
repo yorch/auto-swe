@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { resolveSetting } from '@auto-swe/shared/config';
+import { isSelectableModel, MULTI_MODEL_ERROR_CODES } from '@auto-swe/shared/lib/agentRun';
 import {
   ReviewPresetAttachmentSchema,
   ReviewPresetCreateSchema,
@@ -66,6 +68,38 @@ function writeRefusal(reply: FastifyReply, err: unknown) {
 
 export const codeReviewRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
+  /**
+   * Whether a preset at this scope may name `spec` as its reviewer model: it must be on
+   * `models.selectableAllowlist` as resolved at the preset's scope — a team preset at its team and
+   * that team's organization, a global preset at GLOBAL alone. Null and undefined (clear, or leave
+   * unchanged) always pass. Refuses with 400 REVIEW_MODEL_NOT_ALLOWED and answers false.
+   */
+  async function reviewerModelAllowed(
+    reply: FastifyReply,
+    teamId: string | null,
+    spec: string | null | undefined
+  ): Promise<boolean> {
+    if (typeof spec !== 'string') {
+      return true;
+    }
+    const team = teamId
+      ? await fastify.prisma.team.findUnique({ select: { orgId: true }, where: { id: teamId } })
+      : null;
+    const allowlist = await resolveSetting(
+      'models.selectableAllowlist',
+      teamId ? { ...(team?.orgId ? { orgId: team.orgId } : {}), teamId } : {}
+    );
+    if (isSelectableModel(spec, allowlist)) {
+      return true;
+    }
+    sendError(
+      reply,
+      400,
+      MULTI_MODEL_ERROR_CODES.REVIEW_MODEL_NOT_ALLOWED,
+      'The reviewer model is not on the selectable model list for this scope'
+    );
+    return false;
+  }
   const engineer = requireAuth();
   // The routes that answer through `scopeFor` with its default (write) check.
   const manager = requireAuth({ handlerChecked: ['team.codereview.manage'] });
@@ -356,6 +390,7 @@ export const codeReviewRoutes: FastifyPluginAsync = async (fastify) => {
           description: true,
           id: true,
           name: true,
+          reviewerModelSpec: true,
           template: { select: { id: true, name: true } },
         },
         where: {
@@ -425,6 +460,9 @@ export const codeReviewRoutes: FastifyPluginAsync = async (fastify) => {
           'Presets require a review-kind template'
         );
       }
+      if (!(await reviewerModelAllowed(reply, scope.teamId, request.body.reviewerModelSpec))) {
+        return;
+      }
       try {
         const row = await fastify.prisma.reviewPreset.create({
           data: { ...request.body, ...scope, createdById: user.sub },
@@ -475,6 +513,9 @@ export const codeReviewRoutes: FastifyPluginAsync = async (fastify) => {
           'REVIEW_TEMPLATE_INVALID',
           'Presets require a review-kind template'
         );
+      }
+      if (!(await reviewerModelAllowed(reply, scope.teamId, request.body.reviewerModelSpec))) {
+        return;
       }
       try {
         const row = await fastify.prisma.reviewPreset.update({

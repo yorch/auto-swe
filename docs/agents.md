@@ -130,6 +130,7 @@ own row, with three exceptions that keep an edit to the parent row in force:
 | `securityReviewer` | `reviewer` | `runReviewNetwork` |
 | `domainLogicReviewer` | `reviewer` | `runReviewNetwork` |
 | `performanceReviewer` | `reviewer` | `runReviewNetwork` |
+| `adversarialReviewer` | `reviewer` | the adversary loop of an agent run ([agent-runs.md](./agent-runs.md)) |
 | `decomposer` | `planner` | `planDecomposition` |
 | `prdAnalyst` | `planner` | PRD analysis |
 | `prdDecomposer` | `planner` | PRD decomposition |
@@ -181,6 +182,10 @@ CHANNEL / WORKFLOW_TEMPLATE override still wins and resolves its latest active v
   and inherited along `inheritsModelFrom`; setting or changing it takes a platform ADMIN, in the
   agent library or by installing a bundle that carries it ([bundles.md](./bundles.md)). See
   [§3.7](#37-runtimes-mastra-and-the-harnesses).
+- **Adversary pairing:** an optional `adversaryKey` (the agent that reviews this agent's agent-run output)
+  and `adversaryRounds` (1 to 5 reviews; null with a key means 2). The pair is not inherited along
+  `inheritsModelFrom`, and a restore carries it. Changing it takes a platform ADMIN, on a team's routes
+  too (`platform.agents.runtime.set`). See [agent-runs.md §5](./agent-runs.md#5-worker-and-adversary-models).
 - **Reasoning:** an optional `reasoning` (`off`, `low`, `medium` or `high`; null = no opinion) sets
   how hard the agent's model reasons before it answers. It is resolved with the rest of the version
   and inherited along `inheritsModelFrom` with the model, so a persona with no level of its own takes
@@ -660,7 +665,7 @@ steering messages at its next tool call ([orchestrations.md §4](./orchestration
    workspace `agent` node's default is the run-pinned `workspace.agentRunRuntime` setting (`mastra` by
    default, same values), which the implementer setting does not affect. An agent run reads it with the
    repository's owning team, so a team can choose the loop for its repositories' runs, while the agent
-   itself never resolves at that team's scope ([agent-runs.md §5](./agent-runs.md#5-which-agent-at-which-scope)).
+   itself never resolves at that team's scope ([agent-runs.md §6](./agent-runs.md#6-which-agent-at-which-scope)).
    A loop that cannot drive the resolved agent's model (`claude-code` needs an Anthropic one) fails the
    run non-retryably before any container is created.
 
@@ -2199,9 +2204,9 @@ Importing skills from an external repository is a separate surface, documented w
 
 The single governed surface for per-key config. An Agent payload carries
 `modelSpec` / `inheritsModelFrom`, `reasoning`, `systemPrompt`, `credentialId`, ordered
-`skillRefs`, and `toolKeys` (`null` = all workspace tools; values from
+`skillRefs`, `adversaryKey` / `adversaryRounds` (both `null` = no adversary; ADMIN-only to change), and `toolKeys` (`null` = all workspace tools; values from
 `IMPLEMENTER_TOOL_IDS = ['readFile', 'writeFile', 'listDirectory', 'bash']`).
-Writes cut a new immutable `version`. A create, or an edit that changes `modelSpec` or
+Writes cut a new immutable `version`. The adversary pair is refused with `400` when `adversaryKey` is not a valid agent key (`ADVERSARY_KEY_INVALID`), names an agent that cannot be launched (`ADVERSARY_NOT_LAUNCHABLE`) or no active agent reachable from the version's scope (`ADVERSARY_NOT_FOUND`), when `adversaryRounds` is not 1 to 5 (`ADVERSARY_ROUNDS_INVALID`), or when rounds are given without a key (`ADVERSARY_ROUNDS_WITHOUT_KEY`); a change to either field by anyone without `platform.agents.runtime.set` is `403`. A create, or an edit that changes `modelSpec` or
 `inheritsModelFrom`, is refused with `400 MODEL_REQUIRED` when the version would name neither:
 `resolveAgent` binds the model of the most specific row it finds, so such a row fails every run that
 resolves it, at any scope. An older row that already lacks both can still have its other fields

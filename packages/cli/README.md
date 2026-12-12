@@ -108,9 +108,15 @@ run --ticket=<id> [--description=<text>] (--repo=<org/name>|--repo-id=<uuid>) [-
 agent run <key[@version]> "<prompt>" --repo=<org/name> [--deliver=none|branch|draft_pr]
           [--base=<branch>] [--max-steps=N] [--timeout=SECONDS] [--wait]
           [--egress-policy=open|restricted|blocked]
+          [--model=<provider/model-id>] [--adversary-model=<provider/model-id>] [--adversary-rounds=1-5]
                                      Run a library agent on a repository in a throwaway workspace;
                                      --deliver=branch|draft_pr publishes it after the platform's
                                      checks pass (see docs/agent-runs.md)
+                                     --model sets the worker model; --adversary-model sets the model
+                                     that reviews the work. Both must be on the admin allowlist
+                                     (models.selectableAllowlist).
+                                     --adversary-rounds sets how many reviews run; it can only lower
+                                     the agent's default.
 agent rerun <workRequestId> [--wait] Run an earlier agent run again as a new run
 
 orchestrate start "<task>" [--agent=<key> ...] [--repo=<org/name> | --team=<slug>]

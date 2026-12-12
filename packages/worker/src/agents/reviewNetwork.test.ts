@@ -43,6 +43,12 @@ vi.mock('../lib/models.js', () => ({
     spec: `anthropic/${key}-model`,
     systemPrompt: null,
   })),
+  getBoundModelWithOverride: vi.fn(async (key: string, override: string) => ({
+    agent: { id: `${key}-row`, version: 3 },
+    model: { sentinel: 'override-model' },
+    spec: override,
+    systemPrompt: null,
+  })),
 }));
 
 import { Agent } from '@mastra/core/agent';
@@ -50,7 +56,7 @@ import { ApplicationFailure } from '@temporalio/activity';
 import { AgentTracer } from '../lib/agentTracer.js';
 import { ConfigMissingError } from '../lib/config/resolver.js';
 import { recordLlmUsage } from '../lib/costTracking.js';
-import { getBoundModel } from '../lib/models.js';
+import { getBoundModel, getBoundModelWithOverride } from '../lib/models.js';
 import { fingerprintRejections, runReviewNetwork } from './reviewNetwork.js';
 
 const MockedAgent = vi.mocked(Agent);
@@ -303,6 +309,61 @@ describe('runReviewNetwork per-persona configuration', () => {
       'performanceReviewer',
       'securityReviewer',
     ]);
+  });
+});
+
+describe("runReviewNetwork with a preset's reviewer model", () => {
+  const PERSONAS = ['domainLogicReviewer', 'performanceReviewer', 'securityReviewer'];
+
+  it('binds, prices and bills all three personas at the override, keeping their own prompts', async () => {
+    await runReviewNetwork(CODE_RESULT, {
+      domainLogicPrompt: 'DOMAIN ROW',
+      performancePrompt: 'PERFORMANCE ROW',
+      reviewerModelSpec: 'openai/gpt-6.1-sol',
+      securityPrompt: 'SECURITY ROW',
+    });
+    expect(getBoundModel).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(getBoundModelWithOverride)
+        .mock.calls.map((c) => c[0])
+        .sort()
+    ).toEqual(PERSONAS);
+    for (const call of vi.mocked(getBoundModelWithOverride).mock.calls) {
+      expect(call[1]).toBe('openai/gpt-6.1-sol');
+    }
+    for (const key of PERSONAS) {
+      expect(assertRolePricedMock).toHaveBeenCalledWith(key, 'openai/gpt-6.1-sol');
+      expect(recordLlmUsage).toHaveBeenCalledWith(
+        expect.anything(),
+        key,
+        expect.anything(),
+        expect.anything(),
+        'openai/gpt-6.1-sol'
+      );
+    }
+    for (const call of MockedAgent.mock.calls) {
+      expect((call[0] as unknown as { model: unknown }).model).toEqual({
+        sentinel: 'override-model',
+      });
+    }
+    const prompts = instructionsById();
+    expect(prompts['security-reviewer']?.startsWith('SECURITY ROW')).toBe(true);
+    expect(prompts['domain_logic-reviewer']?.startsWith('DOMAIN ROW')).toBe(true);
+    expect(prompts['performance-reviewer']?.startsWith('PERFORMANCE ROW')).toBe(true);
+  });
+
+  it('refuses an unpriced override under a USD cap before any reviewer runs', async () => {
+    assertRolePricedMock.mockRejectedValueOnce(unpriced());
+    await expect(
+      runReviewNetwork(CODE_RESULT, { reviewerModelSpec: 'openai/gpt-6.1-sol' })
+    ).rejects.toMatchObject({ type: 'MODEL_UNPRICED' });
+    expect(generateMock).not.toHaveBeenCalled();
+  });
+
+  it('never uses the override path without a reviewer model', async () => {
+    await runReviewNetwork(CODE_RESULT);
+    expect(getBoundModelWithOverride).not.toHaveBeenCalled();
   });
 });
 

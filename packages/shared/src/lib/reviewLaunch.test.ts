@@ -309,6 +309,26 @@ describe('review launch preparation', () => {
     expect(prepared.runId).not.toBe(prepared.request.workRequestId);
   });
 
+  it("copies the preset's reviewer model into the payload, and omits it when the preset has none", async () => {
+    const { db, prisma } = fake();
+    expect(
+      (await prepareReviewLaunch(prisma, { presetId: PRESET, sourceRunId: SOURCE })).payload
+    ).not.toHaveProperty('reviewerModelSpec');
+    const preset = await db.reviewPreset.findUnique();
+    db.reviewPreset.findUnique.mockResolvedValue({
+      ...preset,
+      reviewerModelSpec: 'openai/gpt-6.1-sol',
+    } as never);
+    expect(
+      (await prepareReviewLaunch(prisma, { presetId: PRESET, sourceRunId: SOURCE })).payload
+        .reviewerModelSpec
+    ).toBe('openai/gpt-6.1-sol');
+    db.reviewPreset.findUnique.mockResolvedValue({ ...preset, reviewerModelSpec: null } as never);
+    expect(
+      (await prepareReviewLaunch(prisma, { presetId: PRESET, sourceRunId: SOURCE })).payload
+    ).not.toHaveProperty('reviewerModelSpec');
+  });
+
   it('prioritizes open PRs and supports legacy ledger linkage', async () => {
     const { db, prisma } = fake();
     db.pullRequest.findFirst.mockResolvedValue({ prNumber: 8, status: 'OPEN' });

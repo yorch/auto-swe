@@ -4,14 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@auto-swe/shared/db', () => ({ prisma: {} }));
 
 // models.ts now resolves through the Agent entity. Mock resolveAgent.
-vi.mock('./config/agentResolver.js', () => ({ resolveAgent: vi.fn() }));
+vi.mock('./config/agentResolver.js', () => ({ resolveAgent: vi.fn(), withModelOverride: vi.fn() }));
 
 import { _resetConfigCacheForTests } from '@auto-swe/shared/config/cache';
-import { resolveAgent } from './config/agentResolver.js';
+import { resolveAgent, withModelOverride } from './config/agentResolver.js';
 import { ConfigMissingError } from './config/resolver.js';
 import {
   _resetModelCacheForTests,
   getBoundModel,
+  getBoundModelWithOverride,
   getModel,
   getModelSpec,
   resolveModel,
@@ -19,6 +20,7 @@ import {
 } from './models.js';
 
 const mockedResolveAgent = vi.mocked(resolveAgent);
+const mockedWithOverride = vi.mocked(withModelOverride);
 
 type ResolvedAgent = Awaited<ReturnType<typeof resolveAgent>>;
 
@@ -51,6 +53,7 @@ beforeEach(() => {
   _resetConfigCacheForTests();
   _resetModelCacheForTests();
   mockedResolveAgent.mockReset();
+  mockedWithOverride.mockReset();
 });
 
 afterEach(() => {
@@ -371,6 +374,38 @@ describe('getBoundModel', () => {
       'commitToMemory',
       expect.objectContaining({ channelId: 'chan-1', orgId: 'o', teamId: 't' })
     );
+  });
+});
+
+describe('getBoundModelWithOverride', () => {
+  it('binds and returns the overridden spec, so pricing charges the model that ran', async () => {
+    const base = resolvedAgent({ reasoning: 'high', systemPrompt: 'row prompt' });
+    mockedResolveAgent.mockResolvedValue(base);
+    mockedWithOverride.mockResolvedValue({
+      ...base,
+      model: { ...base.model, apiKey: 'sk-openai-x', spec: 'openai/gpt-6-luna' },
+    });
+
+    const bound = await getBoundModelWithOverride('implementer', 'openai/gpt-6-luna', {
+      teamId: 't',
+    });
+
+    expect(bound.spec).toBe('openai/gpt-6-luna');
+    expect(bound.model.modelId).toBe('gpt-6-luna');
+    expect(bound.systemPrompt).toBe('row prompt');
+    expect(bound.agent).toEqual({ id: 'agent-row-1', version: 1 });
+    expect(mockedWithOverride).toHaveBeenCalledWith(
+      base,
+      'openai/gpt-6-luna',
+      expect.objectContaining({ teamId: 't' })
+    );
+  });
+
+  it('is getBoundModel when no override is given', async () => {
+    mockedResolveAgent.mockResolvedValue(resolvedAgent());
+    const bound = await getBoundModelWithOverride('implementer', undefined);
+    expect(bound.spec).toBe('anthropic/claude-opus-4-6');
+    expect(mockedWithOverride).not.toHaveBeenCalled();
   });
 });
 

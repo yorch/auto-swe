@@ -169,6 +169,7 @@ export async function prepareReviewLaunch(db: PrismaClient, input: PrepareReview
       ? {
           onBlocking: preset.onBlocking,
           presetId: preset.id,
+          ...(preset.reviewerModelSpec ? { reviewerModelSpec: preset.reviewerModelSpec } : {}),
           runTests: preset.runTests,
           ...(preset.systemPrompt ? { systemPrompt: preset.systemPrompt } : {}),
         }

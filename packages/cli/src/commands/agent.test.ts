@@ -270,6 +270,96 @@ describe('auto-swe agent', () => {
     });
   });
 
+  describe('model and adversary flags', () => {
+    it('sends --model as the worker model', async () => {
+      await runAgentCommand(
+        ['run', 'a', 'p', `--repo-id=${REPO_ID}`, '--model=anthropic/claude-sonnet-5-5'],
+        ENV
+      );
+      expect(calls[0]?.body).toMatchObject({ model: 'anthropic/claude-sonnet-5-5' });
+      expect(calls[0]?.body).not.toHaveProperty('adversary');
+    });
+
+    it('sends the adversary model and rounds together as adversary', async () => {
+      await runAgentCommand(
+        [
+          'run',
+          'a',
+          'p',
+          `--repo-id=${REPO_ID}`,
+          '--adversary-model=openai/gpt-6-luna',
+          '--adversary-rounds=3',
+        ],
+        ENV
+      );
+      expect(calls[0]?.body).toMatchObject({
+        adversary: { model: 'openai/gpt-6-luna', rounds: 3 },
+      });
+      expect(calls[0]?.body).not.toHaveProperty('model');
+    });
+
+    it('sends rounds alone without an adversary model key', async () => {
+      await runAgentCommand(['run', 'a', 'p', `--repo-id=${REPO_ID}`, '--adversary-rounds=1'], ENV);
+      expect(calls[0]?.body?.adversary).toEqual({ rounds: 1 });
+    });
+
+    it('omits model and adversary from the body when no model flag is given', async () => {
+      await runAgentCommand(['run', 'a', 'p', `--repo-id=${REPO_ID}`], ENV);
+      expect(calls[0]?.body).not.toHaveProperty('model');
+      expect(calls[0]?.body).not.toHaveProperty('adversary');
+    });
+
+    it.each([['0'], ['6'], ['2.5'], ['two'], ['']])(
+      'refuses --adversary-rounds=%s locally with no request',
+      async (rounds) => {
+        expect(
+          await runAgentCommand(
+            ['run', 'a', 'p', `--repo-id=${REPO_ID}`, `--adversary-rounds=${rounds}`],
+            ENV
+          )
+        ).toBe(1);
+        expect(err.join('')).toContain('--adversary-rounds must be an integer from 1 to 5');
+        expect(calls).toHaveLength(0);
+      }
+    );
+
+    it.each([
+      ['--model=gpt-6-luna'],
+      ['--model=/gpt-6-luna'],
+      ['--model=openai/'],
+      ['--adversary-model=ab'],
+      ['--adversary-model=nope'],
+    ])('refuses the malformed %s locally with no request', async (flag) => {
+      expect(await runAgentCommand(['run', 'a', 'p', `--repo-id=${REPO_ID}`, flag], ENV)).toBe(1);
+      expect(err.join('')).toMatch(/<provider>\/<model-id>/);
+      expect(calls).toHaveLength(0);
+    });
+
+    it('prints the effective model and adversary when the launch response carries them', async () => {
+      responder = () => ({
+        body: {
+          data: {
+            effective: {
+              adversary: { key: 'adversarialReviewer', model: 'openai/gpt-6-luna', rounds: 2 },
+              deliver: 'none',
+              maxSteps: 50,
+              maxWallClockSeconds: 1800,
+              model: 'anthropic/claude-sonnet-5-5',
+            },
+            temporalWorkflowId: 't',
+            workflowId: 'aw',
+            workRequestId: WR,
+          },
+        },
+        status: 201,
+      });
+      await runAgentCommand(['run', 'a', 'p', `--repo-id=${REPO_ID}`], ENV);
+      const text = out.join('');
+      expect(text).toContain('Model:        anthropic/claude-sonnet-5-5');
+      expect(text).toContain('Adversary:    adversarialReviewer (openai/gpt-6-luna, 2 rounds)');
+    });
+  });
+
   it('re-runs by work request id', async () => {
     const code = await runAgentCommand(['rerun', WR, '--idempotency-key=k'], ENV);
     expect(code).toBe(0);

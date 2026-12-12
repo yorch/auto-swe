@@ -21,6 +21,62 @@ const DELIVERED = {
   text: 'Added a.md',
 };
 
+const ADVERSARY = {
+  agentKey: 'adversarialReviewer',
+  findings: [
+    {
+      detail: 'The loop never checks the bound.',
+      path: 'src/a.ts',
+      severity: 'HIGH',
+      title: 'Off by one',
+    },
+    { detail: '', severity: 'LOW', title: 'Naming' },
+  ],
+  modelSpec: 'openai/gpt-6-astra',
+  roundsAllowed: 3,
+  roundsRun: 2,
+  status: 'not_approved',
+  summary: 'Two problems remain.',
+  workerModelSpec: 'anthropic/claude-opus-5-5',
+};
+
+describe('AgentRunOutcomeCard adversary', () => {
+  it('shows both models, rounds and the findings of a not approved run', () => {
+    render(<AgentRunOutcomeCard result={{ ...DELIVERED, adversary: ADVERSARY }} runId="run-1" />);
+    expect(screen.getByText('Not approved after 2 reviews')).toBeTruthy();
+    expect(screen.getByText('anthropic/claude-opus-5-5')).toBeTruthy();
+    expect(screen.getByText('openai/gpt-6-astra')).toBeTruthy();
+    expect(screen.getByText('2 of 3 allowed')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Severity' })).toBeTruthy();
+    expect(screen.getByText('HIGH')).toBeTruthy();
+    expect(screen.getByText('src/a.ts')).toBeTruthy();
+    expect(screen.getByText('Off by one')).toBeTruthy();
+    expect(screen.getByText('The loop never checks the bound.')).toBeTruthy();
+  });
+
+  it.each([
+    [{ roundsRun: 1, status: 'approved' }, 'Approved in review 1'],
+    [{ roundsRun: 1, status: 'not_approved' }, 'Not approved after 1 review'],
+    [{ reason: 'diff_too_large', status: 'incomplete' }, 'Adversary incomplete (diff too large)'],
+    [{ reason: 'max_steps', status: 'skipped' }, 'Adversary skipped (max steps)'],
+  ])('badges %j as %s', (patch, label) => {
+    render(
+      <AgentRunOutcomeCard
+        result={{ ...DELIVERED, adversary: { ...ADVERSARY, findings: [], ...patch } }}
+        runId="run-1"
+      />
+    );
+    expect(screen.getByText(label)).toBeTruthy();
+  });
+
+  it('renders nothing about an adversary when the run had none or the field is unreadable', () => {
+    render(
+      <AgentRunOutcomeCard result={{ ...DELIVERED, adversary: { status: 'bogus' } }} runId="r" />
+    );
+    expect(screen.queryByText('Adversary review')).toBeNull();
+  });
+});
+
 describe('AgentRunOutcomeCard', () => {
   it('shows the summary, files, branch, draft PR link and the verified/gate badges', () => {
     render(<AgentRunOutcomeCard result={DELIVERED} runId="run-1" />);

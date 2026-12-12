@@ -1,6 +1,19 @@
-import { AGENT_RUN_MAX_PROMPT_CHARS, type AgentRunDelivery } from '@auto-swe/shared/lib/agentRun';
+import {
+  ADVERSARY_MAX_ROUNDS,
+  ADVERSARY_MIN_ROUNDS,
+  ADVERSARY_STATUSES,
+  type AdversaryFinding,
+  type AdversaryStatus,
+  AGENT_RUN_MAX_PROMPT_CHARS,
+  type AgentRunAdversaryOutcome,
+  type AgentRunDelivery,
+} from '@auto-swe/shared/lib/agentRun';
 import type { EgressPolicy } from '@auto-swe/shared/lib/egressPolicy';
-import type { AgentRunLimits } from '@auto-swe/shared/types/api';
+import type {
+  AgentRunAgent,
+  AgentRunLaunchResponse,
+  AgentRunLimits,
+} from '@auto-swe/shared/types/api';
 import { ApiError } from '@/lib/api';
 import { preflightRefusal } from '@/lib/launchPreflight';
 import { randomId } from '@/lib/randomId';
@@ -9,6 +22,19 @@ import { isRecord } from '@/lib/utils';
 export { AGENT_RUN_MAX_PROMPT_CHARS } from '@auto-swe/shared/lib/agentRun';
 
 export type AgentRunDeliver = AgentRunDelivery;
+
+/** Aliases kept for the call sites; the shared API types carry the adversary fields. */
+export type AgentRunAgentView = AgentRunAgent;
+export type AgentRunLimitsView = AgentRunLimits;
+export type AgentRunLaunchView = AgentRunLaunchResponse;
+
+/** The model picker's value for "Agent default" (a real spec always contains a slash). */
+export const MODEL_DEFAULT = 'default';
+
+export const ADVERSARY_ROUND_CHOICES = Array.from(
+  { length: ADVERSARY_MAX_ROUNDS - ADVERSARY_MIN_ROUNDS + 1 },
+  (_, i) => ADVERSARY_MIN_ROUNDS + i
+);
 
 export const DELIVER_OPTIONS: { value: AgentRunDeliver; label: string; description: string }[] = [
   {
@@ -70,6 +96,12 @@ export interface AgentRunFormValues {
   maxWallClockSeconds: string;
   /** Optional; absent reads as "Use team default". */
   networkAccess?: NetworkAccess;
+  /** The chosen worker model spec; absent or blank is the agent's default. */
+  workerModel?: string;
+  /** The chosen adversary model spec; absent or blank is the agent's default. */
+  adversaryModel?: string;
+  /** The chosen number of reviews as text; absent or blank is the agent's default. */
+  adversaryRounds?: string;
 }
 
 export type AgentRunFormErrors = Partial<
@@ -153,9 +185,35 @@ export function validateAgentRunForm(
   return errors;
 }
 
+/**
+ * The model and adversary fields of a launch body: only what differs from the agent's defaults.
+ * `adversary` is left out entirely when neither of its fields was changed.
+ */
+export function modelOverridesFor(v: AgentRunFormValues): {
+  model?: string;
+  adversary?: { model?: string; rounds?: number };
+} {
+  const model = v.workerModel && v.workerModel !== MODEL_DEFAULT ? v.workerModel : undefined;
+  const adversaryModel =
+    v.adversaryModel && v.adversaryModel !== MODEL_DEFAULT ? v.adversaryModel : undefined;
+  const rounds = v.adversaryRounds ? Number(v.adversaryRounds) : undefined;
+  return {
+    ...(model ? { model } : {}),
+    ...(adversaryModel || rounds !== undefined
+      ? {
+          adversary: {
+            ...(adversaryModel ? { model: adversaryModel } : {}),
+            ...(rounds !== undefined ? { rounds } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 /** The request body for `POST /api/v1/agent-runs`; caps omitted when blank. */
 export function buildLaunchBody(v: AgentRunFormValues) {
   return {
+    ...modelOverridesFor(v),
     agent: buildAgentRef(v.agentKey, v.pinnedVersion),
     deliver: v.deliver,
     maxSteps: parseCap(v.maxSteps),
@@ -332,6 +390,34 @@ export function describeLaunchError(err: unknown): LaunchErrorView {
       return { message, retryable: false, title: 'Agent run not found' };
     case 'REPOSITORY_VIEW_ONLY':
       return VIEW_ONLY_LAUNCH_ERROR;
+    case 'MODEL_NOT_ALLOWED':
+      return {
+        hint: 'Choose a model from the list, or leave it on the agent’s default. An administrator manages the list in Platform settings (models.selectableAllowlist).',
+        message,
+        retryable: false,
+        title: 'That model is not allowed for launches',
+      };
+    case 'MODEL_RUNTIME_UNSUPPORTED':
+      return {
+        hint: 'This agent runs on a harness that can only drive some models. Choose another model, or leave it on the agent’s default.',
+        message,
+        retryable: false,
+        title: 'The agent’s runtime cannot use that model',
+      };
+    case 'ADVERSARY_NOT_LAUNCHABLE':
+      return {
+        hint: 'Leave the adversary on the agent’s default, or ask an administrator to fix the pairing in the agent library.',
+        message,
+        retryable: false,
+        title: 'The adversary agent cannot be launched',
+      };
+    case 'ROUNDS_EXCEED_DEFAULT':
+      return {
+        hint: 'A launch can lower the number of adversary reviews, not raise it or switch the adversary off. Choose the default or fewer.',
+        message,
+        retryable: false,
+        title: 'More reviews than the agent allows',
+      };
     default:
       break;
   }
@@ -377,10 +463,47 @@ export interface AgentRunOutcome {
   prNumber: number | null;
   headSha: string | null;
   stoppedReason: 'max_steps' | 'wall_clock' | null;
+  /** The adversary's verdict and findings; `null` for a run with no adversary. */
+  adversary: AgentRunAdversaryOutcome | null;
 }
 
 function str(v: unknown): string | null {
   return typeof v === 'string' && v.length > 0 ? v : null;
+}
+
+const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
+
+function parseFinding(f: Record<string, unknown>): AdversaryFinding {
+  const severity = SEVERITIES.find((s) => s === f.severity) ?? 'LOW';
+  return {
+    detail: typeof f.detail === 'string' ? f.detail : '',
+    ...(str(f.path) ? { path: str(f.path) as string } : {}),
+    severity,
+    title: typeof f.title === 'string' ? f.title : '(untitled)',
+  };
+}
+
+/** Reads the `adversary` field of a terminate result; `null` unless it carries a known status. */
+function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const status: AdversaryStatus | undefined = ADVERSARY_STATUSES.find((s) => s === raw.status);
+  if (!status) {
+    return null;
+  }
+  const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  return {
+    agentKey: typeof raw.agentKey === 'string' ? raw.agentKey : '',
+    findings: (Array.isArray(raw.findings) ? raw.findings : []).filter(isRecord).map(parseFinding),
+    modelSpec: typeof raw.modelSpec === 'string' ? raw.modelSpec : '',
+    ...(str(raw.reason) ? { reason: str(raw.reason) as string } : {}),
+    roundsAllowed: count(raw.roundsAllowed),
+    roundsRun: count(raw.roundsRun),
+    status,
+    ...(str(raw.summary) ? { summary: str(raw.summary) as string } : {}),
+    workerModelSpec: typeof raw.workerModelSpec === 'string' ? raw.workerModelSpec : '',
+  };
 }
 
 /** Reads the terminate result of an agent run, tolerantly: a missing field is absent, never a crash. */
@@ -392,6 +515,7 @@ export function parseAgentRunOutcome(result: unknown): AgentRunOutcome | null {
     result.deliver === 'branch' || result.deliver === 'draft_pr' ? result.deliver : 'none';
   const files = Array.isArray(result.filesChanged) ? result.filesChanged : [];
   return {
+    adversary: parseAdversary(result.adversary),
     branch: str(result.branch),
     deliver,
     diff: typeof result.diff === 'string' ? result.diff : '',

@@ -1,8 +1,9 @@
 'use client';
 
+import type { AdversaryFinding, AgentRunAdversaryOutcome } from '@auto-swe/shared/lib/agentRun';
 import { AGENT_RUN_MAX_OUTPUT_DIFF_CHARS } from '@auto-swe/shared/lib/agentRun';
 import type { ReactNode } from 'react';
-import { Badge } from '@/components/ui/Badge';
+import { Badge, type BadgeTone } from '@/components/ui/Badge';
 import { Card } from '@/components/ui/Card';
 import { ExpandablePre } from '@/components/ui/ExpandablePre';
 import { Icon } from '@/components/ui/Icon';
@@ -46,6 +47,121 @@ const OPERATION_WORD: Record<string, string> = {
   DELETE: 'removed',
   MODIFY: 'modified',
 };
+
+/** The badge a verdict gets: its tone and wording, which names the reviews it took. */
+export function adversaryBadge(a: AgentRunAdversaryOutcome): { label: string; tone: BadgeTone } {
+  const reason = a.reason ? ` (${a.reason.replaceAll('_', ' ')})` : '';
+  switch (a.status) {
+    case 'approved':
+      return { label: `Approved in review ${a.roundsRun}`, tone: 'success' };
+    case 'not_approved':
+      return {
+        label: `Not approved after ${a.roundsRun} ${a.roundsRun === 1 ? 'review' : 'reviews'}`,
+        tone: 'warning',
+      };
+    case 'incomplete':
+      return { label: `Adversary incomplete${reason}`, tone: 'neutral' };
+    default:
+      return { label: `Adversary skipped${reason}`, tone: 'neutral' };
+  }
+}
+
+const SEVERITY_TONE: Record<AdversaryFinding['severity'], BadgeTone> = {
+  CRITICAL: 'danger',
+  HIGH: 'danger',
+  LOW: 'neutral',
+  MEDIUM: 'warning',
+};
+
+/** The adversary's models, verdict, rounds and the last verdict's findings. Text, never HTML. */
+function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }) {
+  const badge = adversaryBadge(adversary);
+  return (
+    <section aria-label="Adversary review" className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <h4 className="text-xs font-medium text-paper-400">Adversary review</h4>
+        <Badge tone={badge.tone}>{badge.label}</Badge>
+      </div>
+      <dl className="text-sm">
+        {adversary.workerModelSpec && (
+          <OutcomeRow label="Worker model">
+            <span className="break-all font-mono text-xs text-paper-200">
+              {adversary.workerModelSpec}
+            </span>
+          </OutcomeRow>
+        )}
+        {adversary.modelSpec && (
+          <OutcomeRow label="Adversary model">
+            <span className="break-all font-mono text-xs text-paper-200">
+              {adversary.modelSpec}
+            </span>
+          </OutcomeRow>
+        )}
+        <OutcomeRow label="Reviews run">
+          <span className="tabular text-paper-200">
+            {adversary.roundsRun} of {adversary.roundsAllowed} allowed
+          </span>
+        </OutcomeRow>
+      </dl>
+      {adversary.summary && (
+        <p className="whitespace-pre-wrap break-words text-sm text-paper-300">
+          {adversary.summary}
+        </p>
+      )}
+      {adversary.findings.length > 0 && (
+        <div className="overflow-x-auto rounded-md border border-ink-500/50">
+          <table className="w-full text-left text-xs">
+            <caption className="sr-only">Findings from the last review</caption>
+            <thead className="bg-ink-950/40 text-paper-400">
+              <tr>
+                <th className="px-2.5 py-1.5 font-medium" scope="col">
+                  Severity
+                </th>
+                <th className="px-2.5 py-1.5 font-medium" scope="col">
+                  Path
+                </th>
+                <th className="px-2.5 py-1.5 font-medium" scope="col">
+                  Finding
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-ink-600/50">
+              {adversary.findings.map((f, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: findings have no id and are never reordered
+                <tr className="align-top" key={`${i}:${f.title}`}>
+                  <td className="px-2.5 py-1.5">
+                    <Badge tone={SEVERITY_TONE[f.severity]}>{f.severity}</Badge>
+                  </td>
+                  <td className="break-all px-2.5 py-1.5 font-mono text-paper-300">
+                    {f.path ?? '—'}
+                  </td>
+                  <td className="px-2.5 py-1.5 text-paper-200">
+                    <div className="font-medium">{f.title}</div>
+                    {f.detail && (
+                      <details className="mt-1">
+                        <summary
+                          className={cn(
+                            'cursor-pointer rounded-sm text-paper-400 hover:text-paper-200',
+                            FOCUS_RING
+                          )}
+                        >
+                          Detail
+                        </summary>
+                        <p className="mt-1 whitespace-pre-wrap break-words text-paper-300">
+                          {f.detail}
+                        </p>
+                      </details>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
 
 /** A key/value line of the published block. */
 function OutcomeRow({ label, children }: { label: string; children: ReactNode }) {
@@ -133,6 +249,8 @@ export function AgentRunOutcomeCard({
           )}
         </dl>
       )}
+
+      {o.adversary && <AdversarySection adversary={o.adversary} />}
 
       {o.filesChanged.length > 0 && (
         <div>

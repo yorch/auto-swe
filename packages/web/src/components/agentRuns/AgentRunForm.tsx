@@ -25,7 +25,9 @@ import { useRepositories } from '@/hooks/useRepositories';
 import { useRetriedRun } from '@/hooks/useRuns';
 import { useIsViewOnly } from '@/hooks/useViewOnlyRepos';
 import {
+  ADVERSARY_ROUND_CHOICES,
   AGENT_RUN_MAX_PROMPT_CHARS,
+  type AgentRunAgentView,
   type AgentRunDeliver,
   type AgentRunFormErrors,
   type AgentRunFormValues,
@@ -35,6 +37,7 @@ import {
   type IdempotencyState,
   idempotencyFor,
   type LaunchErrorView,
+  MODEL_DEFAULT,
   NETWORK_ACCESS_HINT,
   NETWORK_ACCESS_OPTIONS,
   parseNetworkAccess,
@@ -47,6 +50,78 @@ import { requestHref } from '@/lib/requestDisplay';
 import { AGENT_SAMPLE_PROMPT } from '@/lib/sampleTasks';
 
 const LATEST = 'latest';
+
+/** Whether `spec` is still offered; a model chosen for another repository may not be. */
+function offered(spec: string | undefined, models: string[]): string | undefined {
+  return spec && spec !== MODEL_DEFAULT && models.includes(spec) ? spec : undefined;
+}
+
+/**
+ * The Models section: a worker card and an adversary card, each a picker whose first choice is
+ * the agent's own default, and the number of adversary reviews. Shown only when there is
+ * something to choose (an allowlist, or an agent that has an adversary).
+ */
+function ModelsSection({
+  adversary,
+  models,
+  onChange,
+  values,
+}: {
+  adversary: AgentRunAgentView['adversary'];
+  models: string[];
+  onChange: (patch: Partial<AgentRunFormValues>) => void;
+  values: AgentRunFormValues;
+}) {
+  const modelOptions = [
+    { label: 'Agent default', value: MODEL_DEFAULT },
+    ...models.map((spec) => ({ label: spec, value: spec })),
+  ];
+  const defaultRounds = adversary?.rounds;
+  return (
+    <fieldset className="m-0 min-w-0 space-y-3 border-0 p-0">
+      <legend className="mb-2 text-sm font-medium text-paper-200">Models</legend>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-2 rounded-lg border border-accent-400/30 bg-accent-400/[0.06] p-3">
+          <div className="text-xs font-semibold uppercase tracking-wide text-accent-400">
+            Worker
+          </div>
+          <Select
+            hint="Does the task."
+            label="Worker model"
+            onChange={(v) => onChange({ workerModel: v })}
+            options={modelOptions}
+            value={values.workerModel || MODEL_DEFAULT}
+          />
+        </div>
+        <div className="space-y-2 rounded-lg border border-warning-400/30 bg-warning-400/[0.06] p-3">
+          <div className="text-xs font-semibold uppercase tracking-wide text-warning-400">
+            Adversary
+          </div>
+          <Select
+            hint="Reviews the worker’s change on its own model."
+            label="Adversary model"
+            onChange={(v) => onChange({ adversaryModel: v })}
+            options={modelOptions}
+            value={values.adversaryModel || MODEL_DEFAULT}
+          />
+        </div>
+      </div>
+      {defaultRounds !== undefined && (
+        <Select
+          hint={`The agent's default is ${defaultRounds}. A launch can lower it, not raise it or switch the adversary off.`}
+          label="Adversary reviews"
+          onChange={(v) => onChange({ adversaryRounds: Number(v) === defaultRounds ? '' : v })}
+          options={ADVERSARY_ROUND_CHOICES.map((n) => ({
+            disabled: n > defaultRounds,
+            label: n === defaultRounds ? `${n} (default)` : String(n),
+            value: String(n),
+          }))}
+          value={values.adversaryRounds || String(defaultRounds)}
+        />
+      )}
+    </fieldset>
+  );
+}
 
 const EMPTY: AgentRunFormValues = {
   agentKey: '',
@@ -136,6 +211,17 @@ export function AgentRunForm({
         ? values.pinnedVersion
         : null,
   };
+  // Model choices only count while they are offered, and rounds only below the agent's default.
+  const selectableModels = limits.data?.selectableModels ?? [];
+  const adversaryDefault = agent?.adversary?.rounds;
+  const adversaryRounds = Number(values.adversaryRounds);
+  effective.workerModel = offered(values.workerModel, selectableModels);
+  effective.adversaryModel = offered(values.adversaryModel, selectableModels);
+  effective.adversaryRounds =
+    adversaryDefault !== undefined && adversaryRounds >= 1 && adversaryRounds < adversaryDefault
+      ? values.adversaryRounds
+      : '';
+  const showModels = selectableModels.length > 0 || Boolean(agent?.adversary);
   const errors: AgentRunFormErrors = validateAgentRunForm(effective, limits.data);
   const disabledByPlatform = limits.data !== undefined && !limits.data.enabled;
   // Limits are the ceilings the server checks the caps against: no launch until they have loaded.
@@ -150,6 +236,13 @@ export function AgentRunForm({
       setClearedRepo(null);
     }
     // A launch error is about the values it was sent with.
+    if (launch.isError) {
+      launch.reset();
+    }
+  };
+
+  const patch = (next: Partial<AgentRunFormValues>) => {
+    setValues((v) => ({ ...v, ...next }));
     if (launch.isError) {
       launch.reset();
     }
@@ -195,6 +288,17 @@ export function AgentRunForm({
               label: 'Delivery',
               value: DELIVER_OPTIONS.find((o) => o.value === launched.effective.deliver)?.label,
             },
+            ...(launched.effective.model
+              ? [{ label: 'Worker model', value: launched.effective.model }]
+              : []),
+            ...(launched.effective.adversary
+              ? [
+                  {
+                    label: 'Adversary',
+                    value: `${launched.effective.adversary.model ?? 'Agent default'} · up to ${launched.effective.adversary.rounds} ${launched.effective.adversary.rounds === 1 ? 'review' : 'reviews'}`,
+                  },
+                ]
+              : []),
             { label: 'Step limit', value: launched.effective.maxSteps },
             { label: 'Time limit', value: `${launched.effective.maxWallClockSeconds} seconds` },
           ]}
@@ -275,6 +379,27 @@ export function AgentRunForm({
                 (option) => option.value === (values.networkAccess ?? 'team')
               )?.label,
             },
+            ...(showModels
+              ? [
+                  { label: 'Worker', value: effective.workerModel ?? 'Agent default' },
+                  ...(agent?.adversary || effective.adversaryModel
+                    ? [
+                        {
+                          label: 'Adversary',
+                          value: effective.adversaryModel ?? 'Agent default',
+                        },
+                      ]
+                    : []),
+                  ...(agent?.adversary
+                    ? [
+                        {
+                          label: 'Reviews',
+                          value: `Up to ${effective.adversaryRounds || agent.adversary.rounds}`,
+                        },
+                      ]
+                    : []),
+                ]
+              : []),
             {
               label: 'Limits',
               value: `${values.maxSteps || limits.data?.maxSteps.ceiling || 'Platform default'} steps · ${
@@ -293,6 +418,12 @@ export function AgentRunForm({
               : 'A new branch and draft pull request may be published after checks pass.'}{' '}
           No built-in step or template merges a pull request.
         </Alert>
+        {agent?.adversary && (
+          <Alert variant="info">
+            Not approved after {effective.adversaryRounds || agent.adversary.rounds} reviews? The
+            run still delivers, with the open findings in the PR body and on the run page.
+          </Alert>
+        )}
         {failure && <LaunchErrorAlert view={failure} />}
         <div className="flex flex-wrap justify-end gap-3 border-t border-ink-600 pt-4">
           <Button disabled={launch.isPending} onClick={() => setReviewing(false)} variant="ghost">
@@ -384,7 +515,7 @@ export function AgentRunForm({
         }
         label="Agent"
         onChange={(v) => {
-          setValues((s) => ({ ...s, agentKey: v, pinnedVersion: null }));
+          setValues((s) => ({ ...s, adversaryRounds: '', agentKey: v, pinnedVersion: null }));
           if (launch.isError) {
             launch.reset();
           }
@@ -439,6 +570,15 @@ export function AgentRunForm({
           The pushed branch then runs the repository’s existing push-triggered CI, with its secrets,
           on code the agent wrote.
         </Alert>
+      )}
+
+      {showModels && (
+        <ModelsSection
+          adversary={agent?.adversary}
+          models={selectableModels}
+          onChange={patch}
+          values={effective}
+        />
       )}
 
       <Select

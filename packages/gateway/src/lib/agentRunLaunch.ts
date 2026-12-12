@@ -2,15 +2,22 @@ import crypto from 'node:crypto';
 import type { Prisma } from '@auto-swe/shared';
 import { resolveSettings } from '@auto-swe/shared/config';
 import {
+  ADVERSARY_AGENT_KEY,
+  ADVERSARY_DEFAULT_ROUNDS,
   AGENT_REF_RE,
   AGENT_RUN_DELIVERIES,
   AGENT_RUN_MAX_PROMPT_CHARS,
   AGENT_RUN_TEMPLATE_NAME,
   AGENT_RUN_TEMPLATE_ORIGIN,
+  type AgentRunAdversaryRequest,
+  AgentRunAdversaryRequestSchema,
   type AgentRunPayload,
   AgentRunPayloadSchema,
   agentRunTicketId,
   isLaunchableAgentKey,
+  isSelectableModel,
+  ModelSpecSchema,
+  MULTI_MODEL_ERROR_CODES,
 } from '@auto-swe/shared/lib/agentRun';
 import {
   closeAgentRunLedgerRows,
@@ -22,6 +29,7 @@ import { repositoryHostsAllowed } from '@auto-swe/shared/lib/connectionCredentia
 import { isGitRepoConnection } from '@auto-swe/shared/lib/connectionGuards';
 import { type EgressPolicy, egressPolicySchema } from '@auto-swe/shared/lib/egressPolicy';
 import { BaseBranchSchema, isPlatformWorkBranch } from '@auto-swe/shared/lib/gitRef';
+import { isAnthropicSpec } from '@auto-swe/shared/lib/modelSpec';
 import { isOrchestrationRefusalCode } from '@auto-swe/shared/lib/orchestration';
 import { type CallbackRequest, CallbackRequestSchema } from '@auto-swe/shared/lib/runCallbacks';
 import { resolveWorkflowDefaults } from '@auto-swe/shared/lib/systemConfig';
@@ -71,6 +79,11 @@ import { type LaunchGuard, launchTrackedWorkflow } from './workflowLaunch.js';
  */
 
 export const CreateAgentRunBody = z.object({
+  /**
+   * The adversary that reviews the worker's output: its model (on `models.selectableAllowlist`)
+   * and how many reviews, which can only lower the default. Unset: the Agent version's pairing.
+   */
+  adversary: AgentRunAdversaryRequestSchema.optional(),
   /** Library agent: `<key>` (float) or `<key>@<version>` (pin the GLOBAL version). */
   agent: z.string().min(1).max(130).regex(AGENT_REF_RE),
   /** Branch to cut the checkout from and open a draft PR into. Unset: the default branch. */
@@ -86,6 +99,8 @@ export const CreateAgentRunBody = z.object({
   /** Can only lower the platform ceiling. */
   maxSteps: z.number().int().min(1).max(500).optional(),
   maxWallClockSeconds: z.number().int().min(60).max(14_400).optional(),
+  /** Worker model override, on `models.selectableAllowlist`. Unset: the Agent's own model. */
+  model: ModelSpecSchema.optional(),
   prompt: z.string().min(1).max(AGENT_RUN_MAX_PROMPT_CHARS),
   repoId: z.string().uuid(),
 });
@@ -210,6 +225,8 @@ export interface OrchestrationChildSeam {
 
 export interface LaunchInput {
   knowledgeBases?: z.infer<typeof KnowledgeBaseOverridesSchema>;
+  /** Launch-time adversary request. Ignored for an orchestration child, which takes the pairing. */
+  adversary?: AgentRunAdversaryRequest;
   agent: string;
   baseBranch?: string;
   budgetTier: BudgetTier;
@@ -222,6 +239,8 @@ export interface LaunchInput {
   idempotencyKey: string | undefined;
   maxSteps?: number;
   maxWallClockSeconds?: number;
+  /** Worker model override. Ignored for an orchestration child, which runs the Agent's model. */
+  model?: string;
   /** Set only by the orchestration child-launch route. */
   orchestration?: OrchestrationChildSeam;
   prompt: string;
@@ -328,6 +347,164 @@ export async function authorizeAgentRunRepo(
   return repo as LaunchRepoRow;
 }
 
+/** The Agent columns the launch reads to resolve a version, its loop, its model and its pairing. */
+const AGENT_VERSION_SELECT = {
+  adversaryKey: true,
+  adversaryRounds: true,
+  inheritsModelFrom: true,
+  modelSpec: true,
+  runtime: true,
+  scope: true,
+  version: true,
+} as const;
+
+export interface LaunchAgentRow {
+  adversaryKey?: string | null;
+  adversaryRounds?: number | null;
+  inheritsModelFrom?: string | null;
+  modelSpec?: string | null;
+  runtime?: string | null;
+  scope: string;
+  version: number;
+}
+
+/**
+ * The version an agent run of `key` executes, as the worker resolves it: the newest active
+ * ORGANIZATION row, else the pinned GLOBAL version (`version`), else the newest GLOBAL one.
+ */
+export function pickLaunchVersion<T extends { scope: string; version: number }>(
+  rows: T[],
+  version: number | undefined
+): T | null {
+  const newest = (scope: string) =>
+    rows.filter((r) => r.scope === scope).sort((a, b) => b.version - a.version)[0] ?? null;
+  if (version !== undefined) {
+    return rows.find((r) => r.scope === 'GLOBAL' && r.version === version) ?? null;
+  }
+  return newest('ORGANIZATION') ?? newest('GLOBAL');
+}
+
+/** How far the launch follows `inheritsModelFrom` before it stops looking (cycles stop sooner). */
+const MAX_MODEL_CHAIN = 10;
+
+/** The effective model choices of a launch, echoed in the response's `effective`. */
+export interface LaunchModelPlan {
+  adversary: { key: string; model?: string; rounds: number } | null;
+  model?: string;
+}
+
+/**
+ * The model checks of an agent-run launch: the worker and adversary overrides against
+ * `models.selectableAllowlist`, the adversary's key, the rounds (only lower), and whether the
+ * run's loop can drive the worker's model. The worker re-checks all of it; this is the clear
+ * early refusal. Returns the plan, or the refusal to send.
+ */
+async function planLaunchModels(
+  fastify: FastifyInstance,
+  input: {
+    adversary: AgentRunAdversaryRequest | undefined;
+    model: string | undefined;
+    orgId: string | null;
+    teamId: string;
+    templateId: string;
+    version: LaunchAgentRow;
+  }
+): Promise<{ ok: true; plan: LaunchModelPlan } | { ok: false; code: string; message: string }> {
+  const { adversary, model, orgId, version } = input;
+  const readRows = (key: string) =>
+    runUnscoped(
+      'an agent run resolves its agent at GLOBAL and ORGANIZATION scope only',
+      ['Agent'],
+      () =>
+        fastify.prisma.agent.findMany({
+          orderBy: { version: 'desc' },
+          select: AGENT_VERSION_SELECT,
+          where: { isActive: true, key, OR: agentScopeBranches(orgId) },
+        })
+    ) as Promise<LaunchAgentRow[]>;
+  // Read with the repository's owning team, as `workspace.agentRunRuntime` is: the run's team.
+  const settings = await resolveSettings(
+    ['models.selectableAllowlist', 'workspace.agentRunRuntime'],
+    {
+      ...(orgId ? { orgId } : {}),
+      teamId: input.teamId,
+      workflowTemplateId: input.templateId,
+    }
+  );
+  const allowlist: readonly string[] = settings['models.selectableAllowlist'] ?? [];
+  for (const spec of [model, adversary?.model]) {
+    if (spec !== undefined && !isSelectableModel(spec, allowlist)) {
+      return {
+        code: MULTI_MODEL_ERROR_CODES.MODEL_NOT_ALLOWED,
+        message: `Model '${spec}' is not selectable for this repository; an admin can add it to models.selectableAllowlist`,
+        ok: false,
+      };
+    }
+  }
+
+  let plannedAdversary: LaunchModelPlan['adversary'] = null;
+  const key = version.adversaryKey ?? (adversary?.model ? ADVERSARY_AGENT_KEY : null);
+  if (adversary && !key) {
+    return {
+      code: MULTI_MODEL_ERROR_CODES.ADVERSARY_NOT_LAUNCHABLE,
+      message: 'This agent has no adversary; name an adversary model',
+      ok: false,
+    };
+  }
+  if (key) {
+    const reachable =
+      isLaunchableAgentKey(key) && AGENT_REF_RE.test(key) && (await readRows(key)).length > 0;
+    if (!reachable) {
+      return {
+        code: MULTI_MODEL_ERROR_CODES.ADVERSARY_NOT_LAUNCHABLE,
+        message: `Adversary '${key}' is not an active launchable agent at global or organization scope`,
+        ok: false,
+      };
+    }
+    const defaultRounds = version.adversaryRounds ?? ADVERSARY_DEFAULT_ROUNDS;
+    if (adversary?.rounds !== undefined && adversary.rounds > defaultRounds) {
+      return {
+        code: MULTI_MODEL_ERROR_CODES.ROUNDS_EXCEED_DEFAULT,
+        message: `adversary.rounds ${adversary.rounds} is above this agent's default of ${defaultRounds}; a launch can only lower it`,
+        ok: false,
+      };
+    }
+    plannedAdversary = {
+      key,
+      ...(adversary?.model ? { model: adversary.model } : {}),
+      rounds: adversary?.rounds ?? defaultRounds,
+    };
+  }
+
+  // The loop: the version's own runtime, inherited along `inheritsModelFrom` up to the row that
+  // names a model (the worker's `walkModelChain`), else the agent-run runtime setting.
+  const lineage: LaunchAgentRow[] = [version];
+  const seen = new Set<string>();
+  let row: LaunchAgentRow | null = version;
+  while (row && !row.modelSpec && row.inheritsModelFrom && lineage.length < MAX_MODEL_CHAIN) {
+    const parentKey: string = row.inheritsModelFrom;
+    if (seen.has(parentKey)) {
+      break;
+    }
+    seen.add(parentKey);
+    row = pickLaunchVersion(await readRows(parentKey), undefined);
+    if (row) {
+      lineage.push(row);
+    }
+  }
+  const loop =
+    lineage.find((r) => r.runtime)?.runtime ?? settings['workspace.agentRunRuntime'] ?? 'mastra';
+  const workerSpec = model ?? lineage[lineage.length - 1]?.modelSpec ?? null;
+  if (loop === 'claude-code' && workerSpec && !isAnthropicSpec(workerSpec)) {
+    return {
+      code: MULTI_MODEL_ERROR_CODES.MODEL_RUNTIME_UNSUPPORTED,
+      message: `This run's loop is claude-code, which needs an Anthropic model, but the worker model is '${workerSpec}'`,
+      ok: false,
+    };
+  }
+  return { ok: true, plan: { adversary: plannedAdversary, ...(model ? { model } : {}) } };
+}
+
 export function createAgentRunLauncher(fastify: FastifyInstance) {
   /**
    * The launch pipeline shared by a fresh launch and a re-run, so a re-run
@@ -366,6 +543,10 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
     const user = caller.kind === 'user' ? caller.user : null;
     const service = caller.kind === 'service' ? caller.principal : undefined;
     const { key, version } = splitRef(input.agent);
+    // An orchestration child takes its Agent's pairing and model: the seam never carries a
+    // launch-time choice, whatever reaches this input.
+    const requestedModel = orch ? undefined : input.model;
+    const requestedAdversary = orch ? undefined : input.adversary;
 
     if (!isLaunchableAgentKey(key)) {
       return error(
@@ -419,15 +600,16 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
     // The agent must exist where this run can resolve it. A shared-team member
     // launches here, so the owning team's TEAM-scope agents do not apply:
     // GLOBAL and the repository's ORGANIZATION only (the worker resolves the same way).
-    const agents = await runUnscoped(
+    const agents = (await runUnscoped(
       'an agent run resolves its agent at GLOBAL and ORGANIZATION scope only',
       ['Agent'],
       () =>
         fastify.prisma.agent.findMany({
-          select: { scope: true, version: true },
+          orderBy: { version: 'desc' },
+          select: AGENT_VERSION_SELECT,
           where: { isActive: true, key, OR: agentScopeBranches(orgId) },
         })
-    );
+    )) as LaunchAgentRow[];
     const found =
       version === undefined
         ? agents.length > 0
@@ -513,6 +695,20 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
       );
     }
 
+    // Worker and adversary models, against the version this run executes.
+    const resolvedVersion = pickLaunchVersion(agents, version) as LaunchAgentRow;
+    const models = await planLaunchModels(fastify, {
+      adversary: requestedAdversary,
+      model: requestedModel,
+      orgId,
+      teamId: target.teamId,
+      templateId: template.id,
+      version: resolvedVersion,
+    });
+    if (!models.ok) {
+      return error(reply, 400, models.code, models.message);
+    }
+
     const knowledgeBaseOverrides = repo
       ? await validateKnowledgeBaseOverrides(
           fastify.prisma,
@@ -524,7 +720,9 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
     if (knowledgeBaseOverrides === false) {
       return;
     }
-    const requestPayload = JSON.stringify(AgentRunReplayInput.parse(input));
+    const requestPayload = JSON.stringify(
+      AgentRunReplayInput.parse({ ...input, adversary: requestedAdversary, model: requestedModel })
+    );
     // The key's scope: the repository, or for a repo-less child the named team.
     const scope8 = (repo?.id ?? target.teamId).replace(/-/g, '').slice(0, 8);
     const temporalWorkflowId = input.idempotencyKey
@@ -644,12 +842,14 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
 
     // Launch parameters travel in RunInput.payload; the worker re-parses them.
     const payload: AgentRunPayload = AgentRunPayloadSchema.parse({
+      ...(requestedAdversary ? { adversary: requestedAdversary } : {}),
       agentRef: input.agent,
       ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
       deliver: input.deliver,
       ...(egressPolicy ? { egressPolicy } : {}),
       maxSteps,
       maxWallClockSeconds: input.maxWallClockSeconds,
+      ...(requestedModel ? { model: requestedModel } : {}),
       ...(orch
         ? {
             orchestrationId: orch.orchestrationId,
@@ -848,6 +1048,7 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
         // Where the outcome will be reported: origin and path, never the query.
         ...(callback.target ? { callback: { target: callback.target } } : {}),
         effective: {
+          adversary: models.plan.adversary,
           deliver: payload.deliver,
           egressPolicy: egressPolicy ?? networkPolicies['workspace.egressPolicy'],
           maxSteps: Math.min(payload.maxSteps ?? ceilings.maxSteps, ceilings.maxSteps),
@@ -855,6 +1056,7 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
             payload.maxWallClockSeconds ?? ceilings.maxWallClockSeconds,
             ceilings.maxWallClockSeconds
           ),
+          ...(models.plan.model ? { model: models.plan.model } : {}),
           setupEgressPolicy: networkPolicies['workspace.setupEgressPolicy'],
         },
         temporalWorkflowId,
