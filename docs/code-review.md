@@ -16,12 +16,24 @@ exposes **Review template (requires a source run)**. The built-in choices are:
 | `human-review-of-run` | A person reviews the diff and chooses approve or request changes; the human note accompanies the result. |
 
 A preset selects a review template and supplies a name, description, optional reviewer system
-prompt, enabled flag, and `onBlocking: report | fix`. Platform administrators manage global presets at
+prompt, optional reviewer model, enabled flag, and `onBlocking: report | fix`. Platform administrators manage global presets at
 `/admin/review-presets`. Team leads and team administrators manage their team's presets at
 `/review-presets`, whatever their platform role. Names are unique within a team or within the global scope.
 Team presets use a global or same-team review template, attach only to that team's source templates
 and repositories, and review only that team's runs. Global and team attachments both auto-start.
 `report` publishes the result without starting a fix.
+
+### Reviewer model
+
+A preset's `reviewerModelSpec` (a `<provider>/<model-id>`) makes the network's three personas, security,
+domain logic and performance, run on that model instead of their own, each keeping its own prompt and
+skills. Null (the default) leaves every persona on its configured model. The spec must be on the
+setting `models.selectableAllowlist` as resolved at the preset's scope when the preset is saved: a team
+preset at its team and organization, a global preset at GLOBAL, otherwise the write is refused with
+`400 REVIEW_MODEL_NOT_ALLOWED`. The worker checks again when the review runs, at the reviewed
+repository's team and organization. A model taken off the list since fails the review with
+`REVIEW_MODEL_NOT_ALLOWED` instead of reviewing on another model. Calls are priced at the preset's
+model, and under a USD cap an unpriced model is refused before the reviewers start.
 
 The picker accepts `sourceRunId` and returns global presets plus that authorized source run's team
 presets. Without a source or team selection it returns only global presets. Management requests to
@@ -144,8 +156,8 @@ routes require a signed-in user, with source control and repository checks on la
 | `GET /review-presets` | Enabled presets and active review templates for the picker. |
 | `GET /workflow-runs/:id` | The `review` field describes eligibility, control, source linkage, and linked review summaries. Step outputs carry the publication summary. |
 | `GET /platform/review-presets` | Presets with template metadata and attachments. |
-| `POST /platform/review-presets` | Create with `name`, `templateId`, optional `description`, `systemPrompt`, `onBlocking`, `runTests`, and `enabled`. |
-| `PATCH /platform/review-presets/:id` | Update supplied preset fields. |
+| `POST /platform/review-presets` | Create with `name`, `templateId`, optional `description`, `systemPrompt`, `reviewerModelSpec`, `onBlocking`, `runTests`, and `enabled`. |
+| `PATCH /platform/review-presets/:id` | Update supplied preset fields; `reviewerModelSpec: null` clears the model. |
 | `DELETE /platform/review-presets/:id` | Delete the preset and its attachments; existing review runs remain. |
 | `POST /platform/review-presets/:id/attachments` | Exactly `{ "templateId": "<uuid>" }` or `{ "connectionId": "<uuid>" }`. |
 | `DELETE /platform/review-presets/:id/attachments` | The same target body removes the attachment. |
@@ -179,3 +191,5 @@ review template with `REVIEW_TEMPLATE_NEEDS_SOURCE`.
   scheduling failure records an activity event rather than failing publication.
 - A different-head review does not replace review evidence for the current head. Missing review
   evidence raises risk unless an eligible linked review supplies a result at that head.
+- A preset's reviewer model applies to the review network's three personas only. A fix started by
+  `onBlocking: fix`, Qodo and a human review do not use it.

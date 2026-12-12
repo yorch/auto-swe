@@ -472,6 +472,29 @@ A built-in `openai` credential with an API base is called through Chat Completio
 
 If the provider speaks a different API (e.g. Anthropic-style `/v1/messages`), you need a code change in `packages/worker/src/lib/models.ts` `buildModelUncached()` to construct the right SDK client. The current built-ins are `anthropic`, `openai`, `google`; everything else routes through `@ai-sdk/openai-compatible`.
 
+### Using an OpenAI-compatible provider as a cheap worker
+
+An [agent run](./agent-runs.md#5-worker-and-adversary-models) may run its worker on a launch-chosen
+model, reviewed by a stronger adversary. To offer an OpenAI-compatible provider for that, with
+`deepseek/<model-id>` standing for the spec of a model that provider serves:
+
+1. Add a credential as above, with provider name `deepseek` and its `apiBase`, and **Test** it.
+2. Give the model a price, so it is not `MODEL_UNPRICED` under an organization's USD cap
+   (take the rates from the provider's price list):
+
+   ```bash
+   curl -X POST http://localhost:8080/api/v1/platform/model-catalog \
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"provider": "deepseek", "modelId": "<model-id>", "inputUsdPerMTok": <input-rate>, "outputUsdPerMTok": <output-rate>}'
+   ```
+
+3. Add the spec to `models.selectableAllowlist` in `/admin/platform-settings`, at GLOBAL or at the
+   teams or organizations that may use it. Every listed model receives repository code.
+
+A launch may then pass `--model deepseek/<model-id>` (or the API field `model`), and
+`--adversary-model` for the reviewer. The loop must be able to drive the model: `claude-code` needs
+an Anthropic one, so use the default `mastra` loop for such a worker.
+
 ### Overriding a model for one team
 
 1. **Teams → \<team-slug\> → Team overrides**.

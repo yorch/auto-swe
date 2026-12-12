@@ -171,7 +171,7 @@ setting has no CHANNEL tier) bounds the tool loop of mention turns and delegated
 [agent run](./agent-runs.md), which is a repository-bound, container-bound step that requires an
 user launcher. The general route has no repository, and the code route launches the team's
 engineering template. `channelAssistant` is on the agent-run non-launchable list. See
-[agent-runs.md §9](./agent-runs.md#9-relation-to-the-channel-assistant).
+[agent-runs.md §10](./agent-runs.md#10-relation-to-the-channel-assistant).
 
 > The fan-in lives inside one activity rather than using a `fanOut` node because the interpreter
 > cannot surface a branch agent's text back to a join.
@@ -490,7 +490,7 @@ unproven on real traffic, and turn them on one channel at a time.
   output-only plan names a library agent, but it runs only after the person approves it in the
   dashboard, as a planned run and not an agent run. Launching an agent from Slack is a new feature
   with its own identity, RBAC, budget and security design (see
-  [agent-runs.md §9](./agent-runs.md#9-relation-to-the-channel-assistant)).
+  [agent-runs.md §10](./agent-runs.md#10-relation-to-the-channel-assistant)).
 - **A plan proposal quotes the whole goal or none of it.** A request too long for one button value and
   one message section (about 1,000 characters once signed and escaped) gets a pointer to the dashboard,
   never a trimmed goal. The goal text travels in the button value, which is the text already quoted.
