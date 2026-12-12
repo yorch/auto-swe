@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
   findFirst: vi.fn(),
 }));
 
-vi.mock('@auto-swe/shared/db', () => ({
+vi.mock('../db.js', () => ({
   prisma: {
     autonomyPolicy: {
       findMany: vi.fn(async (args) => {
@@ -15,8 +15,12 @@ vi.mock('@auto-swe/shared/db', () => ({
   },
 }));
 
-import { FALLBACK_RULES } from '@auto-swe/shared/lib/autonomyPolicy';
-import { resolveAutonomyPolicy } from './resolveAutonomyPolicy.js';
+import { FALLBACK_RULES } from './autonomyPolicy.js';
+import {
+  effectiveAutonomyRule,
+  PLATFORM_FALLBACK_POLICY_NAME,
+  resolveAutonomyPolicy,
+} from './resolveAutonomyPolicy.js';
 
 const TEMPLATE_ID = '11111111-1111-4111-8111-111111111111';
 const TEAM_ID = '22222222-2222-4222-8222-222222222222';
@@ -145,7 +149,7 @@ describe('resolveAutonomyPolicy', () => {
       teamId: null,
       templateId: TEMPLATE_ID,
     };
-    const { prisma } = await import('@auto-swe/shared/db');
+    const { prisma } = await import('../db.js');
     vi.mocked(prisma.autonomyPolicy.findMany).mockResolvedValueOnce([
       duplicate,
       duplicate,
@@ -188,5 +192,28 @@ describe('resolveAutonomyPolicy', () => {
     const result = await resolveAutonomyPolicy(TEMPLATE_ID, null, 'external_communication');
     expect(result.name).toBe('Global default');
     expect(result.rules.external_communication).toEqual({ action: 'require_approval' });
+  });
+});
+
+describe('effectiveAutonomyRule', () => {
+  it('reads auto, an approval with its approver count, and an unnamed class as needing approval', () => {
+    expect(effectiveAutonomyRule({ a: { action: 'auto' } }, 'a')).toEqual({
+      approverCount: 1,
+      decision: 'auto',
+    });
+    expect(
+      effectiveAutonomyRule({ a: { action: 'require_approval', approverCount: 2 } }, 'a')
+    ).toEqual({ approverCount: 2, decision: 'require_approval' });
+    expect(effectiveAutonomyRule({}, 'missing')).toEqual({
+      approverCount: 1,
+      decision: 'require_approval',
+    });
+  });
+
+  it('names the platform fallback when no stored policy applies', async () => {
+    mocks.findFirst.mockResolvedValue(null);
+    const result = await resolveAutonomyPolicy(TEMPLATE_ID, TEAM_ID, 'internal_write');
+    expect(result.name).toBe(PLATFORM_FALLBACK_POLICY_NAME);
+    expect(effectiveAutonomyRule(result.rules, 'internal_write').decision).toBe('auto');
   });
 });

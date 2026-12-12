@@ -414,15 +414,13 @@ export function CallbackDeliveriesTable({
       {error && <Alert className="mb-3">{error}</Alert>}
       <Table>
         <THead>
-          <tr>
-            <Th>Event</Th>
-            <Th>Status</Th>
-            <Th>Last attempt</Th>
-            {showRun && <Th>Run</Th>}
-            <Th>
-              <span className="sr-only">Actions</span>
-            </Th>
-          </tr>
+          <Th>Event</Th>
+          <Th>Status</Th>
+          <Th>Last attempt</Th>
+          {showRun && <Th>Run</Th>}
+          <Th>
+            <span className="sr-only">Actions</span>
+          </Th>
         </THead>
         <tbody>
           {rows.map((d) => (

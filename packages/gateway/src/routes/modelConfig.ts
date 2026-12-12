@@ -100,7 +100,7 @@ async function createCredentialAndAudit(
       allowPrivate: isPrivateHostListed(input.apiBase, await resolvePrivateModelHosts()),
     });
     if (!safety.ok) {
-      return sendError(reply, 400, 'UNSAFE_API_BASE', `apiBase rejected: ${safety.reason}`);
+      return sendError(reply, 400, 'UNSAFE_API_BASE', unsafeApiBaseMessage(safety));
     }
   }
   if (!BUILTIN_PROVIDERS.includes(input.provider) && !input.apiBase) {
@@ -128,6 +128,18 @@ async function createCredentialAndAudit(
   return reply.status(201).send({ data: redactCredential(result.credential) });
 }
 
+/**
+ * The refusal an admin reads in the credential form. A private-network refusal is the one an
+ * operator can lift, so it says where; every other refusal (loopback, metadata, a bad scheme)
+ * stands whatever is configured, so it does not suggest otherwise.
+ */
+export function unsafeApiBaseMessage(safety: { reason: string; private?: true }): string {
+  const message = `apiBase rejected: ${safety.reason}`;
+  return safety.private
+    ? `${message}. A platform admin can allow a self-hosted endpoint by adding its host under Platform settings, Models, "Private-network model provider hosts" (models.privateNetworkHosts).`
+    : message;
+}
+
 async function updateCredentialAndAudit(
   fastify: FastifyInstance,
   actor: JwtPayload,
@@ -144,7 +156,7 @@ async function updateCredentialAndAudit(
       allowPrivate: isPrivateHostListed(body.apiBase, await resolvePrivateModelHosts()),
     });
     if (!safety.ok) {
-      return sendError(reply, 400, 'UNSAFE_API_BASE', `apiBase rejected: ${safety.reason}`);
+      return sendError(reply, 400, 'UNSAFE_API_BASE', unsafeApiBaseMessage(safety));
     }
   }
   if (!BUILTIN_PROVIDERS.includes(existing.provider) && body.apiBase === null) {

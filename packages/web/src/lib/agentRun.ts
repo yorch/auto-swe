@@ -2,6 +2,7 @@ import { AGENT_RUN_MAX_PROMPT_CHARS, type AgentRunDelivery } from '@auto-swe/sha
 import type { EgressPolicy } from '@auto-swe/shared/lib/egressPolicy';
 import type { AgentRunLimits } from '@auto-swe/shared/types/api';
 import { ApiError } from '@/lib/api';
+import { preflightRefusal } from '@/lib/launchPreflight';
 import { randomId } from '@/lib/randomId';
 import { isRecord } from '@/lib/utils';
 
@@ -287,6 +288,18 @@ export function describeLaunchError(err: unknown): LaunchErrorView {
         retryable: false,
         title: 'Network access is looser than the team policy',
       };
+    case 'PREFLIGHT_FAILED': {
+      // The gateway's issues are worded for the caller: a non-admin is told whom to ask.
+      const refusal = preflightRefusal(err);
+      const issues = refusal?.blocking ?? [];
+      const actions = [...new Set(issues.map((issue) => issue.action).filter(Boolean))];
+      return {
+        ...(actions.length > 0 ? { hint: actions.join(' ') } : {}),
+        message: issues.length > 0 ? issues.map((issue) => issue.message).join(' ') : message,
+        retryable: false,
+        title: "This run can't start",
+      };
+    }
     case 'REPO_HOST_NOT_ALLOWED':
       return { message, retryable: false, title: 'Repository host not approved' };
     case 'NOT_A_GIT_REPO':

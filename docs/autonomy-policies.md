@@ -39,12 +39,15 @@ and an operator opens it deliberately.
 
 ## 2. Resolution
 
-`resolveAutonomyPolicy` (`packages/worker/src/lib/resolveAutonomyPolicy.ts`) walks from the most
-specific scope to the least:
+`resolveAutonomyPolicy` (`packages/shared/src/lib/resolveAutonomyPolicy.ts`, used by the worker and
+the gateway) walks from the most specific scope to the least:
 
 ```
 template override  →  team default  →  global default  →  built-in fallback
 ```
+
+The team is the template's owning team; a platform-wide template, which every built-in is, has
+none, so the run's own team (the one its spend is attributed to) is used instead.
 
 Each level re-checks that the row it found really has the shape of that scope — a template policy
 must have a `templateId`, no `teamId`, and `isDefault: false` — so a row edited into an ambiguous
@@ -59,6 +62,12 @@ Two things make this different from the config cascades elsewhere in the platfor
   policy literally named `ambiguous policy scope` whose rule for the requested class is
   `require_approval`. The run stops and the reason names the problem, rather than a coin toss
   deciding whether a message goes out.
+
+The team it resolves for is the template's own team, or, for a platform-wide template, the team the
+run is attributed to. The launch form shows the result: a policy-gated write in its review summary
+reads, for example, "Approve write — automatic (platform default)" or "Approve write — needs 1
+approver (policy Payments)", resolved for the team that owns the selected repository
+(`GET /api/v1/workflow-templates/:id/approval-rules`).
 
 ---
 
@@ -179,8 +188,39 @@ Browse it at `/admin/policies/decisions`, or read it over the API.
 | Policy list and editor | `/admin/policies` |
 | Decision log | `/admin/policies/decisions` |
 | API | `GET`/`POST` `/api/v1/admin/autonomy-policies`, `DELETE /api/v1/admin/autonomy-policies/:id`, `GET /api/v1/admin/autonomy-decisions` |
+| A team's read-only view | `/teams/<slug>/governance` ([§6.1](#61-a-teams-read-only-view)) |
 
-The same routes are mounted under `/api/v1/platform` as well as `/api/v1/admin`.
+The same routes are mounted under `/api/v1/platform` as well as `/api/v1/admin`. Every one of them
+needs `platform.catalog.manage`, which only a platform admin holds: creating, changing and deleting a
+policy is a platform admin's alone.
+
+### 6.1 A team's read-only view
+
+A team's leads see what governs the team's runs without being able to change it. The team page's
+**Governance** tab (`/teams/<slug>/governance`) shows it to whoever holds `team.autonomy-policy.read`
+or `team.security-events.read` on the team: a team `LEAD` or `ADMIN`, and a platform admin. An
+organization admin without a team role does not hold either. The tab says that a platform admin
+edits the policies, and offers no control that writes.
+
+| Route | Capability | Answers |
+|---|---|---|
+| `GET /api/v1/teams/:id/autonomy-policy` | `team.autonomy-policy.read` | The effective policy, and the rows behind it |
+| `GET /api/v1/teams/:id/autonomy-decisions` | `team.autonomy-policy.read` | The decision log for the team's runs, newest first, paginated (`limit` up to 200, `offset`, optional `riskClass` and `runId`) |
+| `GET /api/v1/teams/:id/security-events` | `team.security-events.read` | The security events of the team's runs ([agents.md §3.4](./agents.md#34-write-tool-security-chain)) |
+
+The effective policy is the worker's own cascade (`resolveAutonomyPolicyWith` in
+`packages/shared/src/lib/resolveAutonomyPolicy.ts`, which `resolveAutonomyPolicy` calls) asked with no
+template: the team default, else the global default, else the built-in fallback, with the same
+ambiguity and malformed-rule handling as §2 and §3. It names the level that answered (`team`,
+`global`, `fallback`, `ambiguous`) and spells out every known risk class plus any class the policy
+names, each with its action and approver count; a class no rule names shows as `require_approval`,
+which is how a run reads it. Beside it the route lists the team's default rows, the global default
+rows, and the template overrides on the team's own templates and on platform-wide templates, since
+those override the team's default for a run of that template.
+
+The decisions and the security events are those of runs attributed to the team
+(`WorkflowRun.attributedTeamId`, one team per run), narrowed again by the caller's own run
+visibility. A run on a repository merely shared to the team is the owning team's, and is not listed.
 
 Policies are stored in `autonomy_policies` (`AutonomyPolicy`), keyed by an optional `teamId` and an
 optional `templateId` plus an `isDefault` flag, which together encode the scope the resolver
@@ -203,6 +243,13 @@ expects.
 - **Scope is template or team, never channel or organization.** The other config cascades in this
   platform resolve through five levels; this one has three, and a channel-resident run inherits its
   template's or team's policy with no channel-level override.
+- **A team's view shows the default, not each template's answer.** The effective policy on the
+  Governance tab is the team level of the cascade. A run of a template with its own override is
+  held to that override instead; the tab lists those overrides but does not resolve each one, and a
+  template owned by another team, whose policy governs a run of it wherever it runs, is not listed.
+- **A team's decision log follows attribution.** It lists decisions on runs attributed to the team.
+  A run with no attributed team (rows from before attribution was recorded) appears in no team's
+  log, only in the platform log.
 - **The decision log records outcomes, not deliberation.** It captures what was decided and under
   which policy, not the diff, the message, or whatever the approver actually looked at before
   deciding.

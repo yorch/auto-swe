@@ -10,6 +10,11 @@ import {
   isInputSchema,
   validateInputPayload,
 } from '@auto-swe/shared/lib/inputSchema';
+import {
+  effectiveAutonomyRule,
+  PLATFORM_FALLBACK_POLICY_NAME,
+  resolveAutonomyPolicy,
+} from '@auto-swe/shared/lib/resolveAutonomyPolicy';
 import { CallbackRequestSchema } from '@auto-swe/shared/lib/runCallbacks';
 import { findUnauditedNodes, recordShellAudit } from '@auto-swe/shared/lib/shellAudit';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
@@ -43,6 +48,7 @@ import {
   type GlobalAnalyticsGroup,
   migrateSpec,
   parseWorkflowSpec,
+  policyGatedApprovals,
   SPEC_SCHEMA_VERSION,
   WORKFLOW_RUN_ROLLUP_BUCKET_VERSION,
   type WorkflowSpec,
@@ -74,6 +80,12 @@ import {
 } from '../lib/launchAuthorization.js';
 import { launchBaseBranch } from '../lib/launchBaseBranch.js';
 import { resolveLaunchBrief } from '../lib/launchBrief.js';
+import {
+  loadLaunchPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+  templateRunPreflightTarget,
+} from '../lib/launchPreflight.js';
 import {
   assertMcpWriteAllowed,
   mcpWriteAuditHook,
@@ -132,7 +144,12 @@ import {
   type WebhookSigningState,
   webhookSigningState,
 } from '../lib/templateWebhookSigning.js';
-import { memberOrgs } from '../lib/tenantScope.js';
+import {
+  memberOrgs,
+  memberOrSharedTeams,
+  memberTeams,
+  reachableConnections,
+} from '../lib/tenantScope.js';
 import { isValidTicketId } from '../lib/ticketId.js';
 import { launchTrackedTemplateRun } from '../lib/trackedTemplateLaunch.js';
 import { loadLaunchTrackerContexts } from '../lib/trackerLaunchContexts.js';
@@ -303,6 +320,7 @@ function declaresStringDescription(inputSchema: unknown): boolean {
 }
 
 const TemplateIdParam = z.object({ id: z.string().uuid() });
+const ApprovalRulesQuery = z.object({ teamId: z.string().uuid().optional() });
 const VersionParam = z.object({ id: z.string().uuid(), version: z.coerce.number().int().min(1) });
 
 const CreateTemplateBody = z.object({
@@ -310,6 +328,11 @@ const CreateTemplateBody = z.object({
   kind: z.enum(['review', 'automation']).nullable().optional(),
   name: z.string().min(1).max(120),
   spec: z.unknown(),
+  /**
+   * DRAFT keeps a template out of launch until someone activates it (the dashboard's blank
+   * workflow, whose only step is a placeholder). Omitted, a created template is ACTIVE.
+   */
+  status: z.enum(['ACTIVE', 'DRAFT']).optional(),
   teamId: z.string().uuid().nullable().optional(),
   workspaceProvider: WorkspaceProviderTypeSchema.nullable().optional(),
 });
@@ -1425,7 +1448,7 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
           kind: request.body.kind,
           name,
           specJson: parsed as object,
-          status: 'ACTIVE',
+          status: request.body.status ?? 'ACTIVE',
           teamId: teamId ?? null,
           workspaceProvider: workspaceProvider ?? 'git_repo',
         });
@@ -1530,6 +1553,78 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
       return {
         data: { issues, ok: issues.every((i) => i.severity !== 'error') },
       };
+    }
+  );
+
+  // ── The approval rule each policy-gated write of a template resolves to, for a launching team ──
+  // The launch form's review summary reads this so it says what the run will do, not only that the
+  // template contains an approval node. Same gate as the launch (`launchableTemplateWhere`); the
+  // resolution is the worker's own (`resolveAutonomyPolicy`), template team first, then the launching
+  // team, so a platform-wide template follows the team the caller launches for.
+  app.get(
+    '/:id/approval-rules',
+    {
+      onRequest: requireAuth(),
+      schema: { params: TemplateIdParam, querystring: ApprovalRulesQuery },
+    },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const tpl = await fastify.prisma.workflowTemplate.findFirst({
+        select: { activeVersion: true, id: true, teamId: true },
+        where: launchableTemplateWhere(user, request.params.id),
+      });
+      if (!tpl) {
+        return sendTemplateNotLaunchable(reply);
+      }
+      const requestedTeamId = request.query.teamId ?? null;
+      // A team's policy is shown to its members, and to whoever launches on a repository it owns.
+      if (requestedTeamId && !isPlatformAdmin(userActor(user))) {
+        const reachable = await fastify.prisma.team.findFirst({
+          select: { id: true },
+          where: {
+            id: requestedTeamId,
+            OR: [memberTeams(user), { repositories: { some: memberOrSharedTeams(user) } }],
+          },
+        });
+        if (!reachable) {
+          return sendError(reply, 404, 'TEAM_NOT_FOUND', 'Team not found');
+        }
+      }
+      const version = tpl.activeVersion
+        ? await fastify.prisma.workflowTemplateVersion.findUnique({
+            select: { spec: true },
+            where: { templateId_version: { templateId: tpl.id, version: tpl.activeVersion } },
+          })
+        : null;
+      let riskClasses: string[] = [];
+      if (version) {
+        try {
+          riskClasses = [
+            ...new Set(
+              policyGatedApprovals(parseWorkflowSpec(version.spec)).map((g) => g.riskClass)
+            ),
+          ];
+        } catch {
+          // A spec that no longer parses has no gates to show; the launch itself refuses it.
+        }
+      }
+      // The worker's order: the template's own team, else the team the run is attributed to.
+      const teamId = tpl.teamId ?? requestedTeamId;
+      const rules = await Promise.all(
+        riskClasses.map(async (riskClass) => {
+          const policy = await resolveAutonomyPolicy(tpl.id, teamId, riskClass);
+          const effective = effectiveAutonomyRule(policy.rules, riskClass);
+          return {
+            action: effective.decision,
+            ...(effective.decision === 'require_approval'
+              ? { approverCount: effective.approverCount }
+              : {}),
+            policyName: policy.name === PLATFORM_FALLBACK_POLICY_NAME ? null : policy.name,
+            riskClass,
+          };
+        })
+      );
+      return { data: { rules, teamId, templateId: tpl.id } };
     }
   );
 
@@ -2648,6 +2743,20 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
         return reply;
       }
 
+      // A run that is certain to fail is refused now rather than minutes later in the worker.
+      // Only a run that clones its target (a git workspace on a `git_repo` connection) is judged.
+      const preflight = await loadLaunchPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user?.sub ?? null,
+        ...(await templateRunPreflightTarget(fastify.prisma, {
+          connectionId,
+          workspaceProvider: tpl.workspaceProvider,
+        })),
+      });
+      if (refuseFailedPreflight(reply, preflight)) {
+        return reply;
+      }
+
       // An optional `baseBranch` in the payload: the branch the run's change is cut from
       // and its pull request targets (unset: the repository's default branch).
       const base = await launchBaseBranch(payload, reply);
@@ -2912,6 +3021,60 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
           workRequestId,
         },
       });
+    }
+  );
+
+  // ── Launch preflight ──
+  // GET /:id/preflight?connectionId= — what the run launch would refuse (`PREFLIGHT_FAILED`) or
+  // warn about for this template and target, so the launch form can say so before submit. The
+  // same decision the launch takes; it starts and stores nothing. A template the caller cannot
+  // launch, or a connection they cannot reach, answers 404 as one that does not exist.
+  app.get(
+    '/:id/preflight',
+    {
+      onRequest: requireAuth(),
+      schema: {
+        params: TemplateIdParam,
+        querystring: z.object({ connectionId: z.string().uuid().optional() }),
+      },
+    },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const tpl = await fastify.prisma.workflowTemplate.findFirst({
+        select: { id: true, workspaceProvider: true },
+        where: launchableTemplateWhere(user, request.params.id),
+      });
+      if (!tpl) {
+        return sendTemplateNotLaunchable(reply);
+      }
+      const { connectionId } = request.query;
+      if (connectionId) {
+        const reach = isPlatformAdmin(userActor(user))
+          ? null
+          : reachableConnections(user, request.repoAccessGate);
+        const reachable = await asPlatformAdmin(
+          user,
+          'an admin may launch on any repository',
+          ['Connection'],
+          () =>
+            fastify.prisma.connection.findFirst({
+              select: { id: true },
+              where: { AND: [...(reach ? [reach] : []), { id: connectionId, isActive: true }] },
+            })
+        );
+        if (!reachable) {
+          return sendError(reply, 404, 'CONNECTION_NOT_FOUND', 'Connection not found or inactive');
+        }
+      }
+      const result = await loadLaunchPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user.sub,
+        ...(await templateRunPreflightTarget(fastify.prisma, {
+          connectionId: connectionId ?? null,
+          workspaceProvider: tpl.workspaceProvider,
+        })),
+      });
+      return { data: result };
     }
   );
 

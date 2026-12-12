@@ -10,7 +10,11 @@ vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
 
 const cfg = vi.hoisted(() => ({
   egressCeiling: 'open' as 'open' | 'restricted' | 'blocked',
+  /** The platform PAT the launch preflight finds; null is "none configured". */
+  githubToken: 'ghp_platform' as string | null,
   hostsOk: true,
+  /** The repository's owner and name; `your-org/your-repo` is the seeded placeholder. */
+  repoIdentity: { organizationName: 'acme', repoName: 'api' },
   settings: {
     'mcp.agentRunAllowedDeliverModes': ['none', 'draft_pr'],
     'mcp.maxConcurrentRuns': 2,
@@ -41,6 +45,15 @@ vi.mock('@auto-swe/shared/lib/connectionCredential', async (orig) => ({
   resolveUserCredentialPolicy: vi.fn(async () => ({ enabled: false, hosts: [] })),
 }));
 vi.mock('@auto-swe/shared/lib/systemConfig', () => ({
+  resolveGitHubConfig: vi.fn(async () => ({
+    apiUrl: 'https://api.github.com',
+    appId: null,
+    appInstallationId: null,
+    appPrivateKey: null,
+    authMode: null,
+    baseUrl: 'https://github.com',
+    token: cfg.githubToken,
+  })),
   resolveWorkflowDefaults: vi.fn(async () => ({ branchPrefix: 'auto' })),
 }));
 
@@ -98,6 +111,8 @@ describe('POST /api/v1/agent-runs', () => {
     __resetReconcileCacheForTests();
     cfg.hostsOk = true;
     cfg.egressCeiling = 'open';
+    cfg.githubToken = 'ghp_platform';
+    cfg.repoIdentity = { organizationName: 'acme', repoName: 'api' };
     resetMcpWriteRateLimit();
     cfg.settings['workspace.agentRunMaxConcurrentGlobal'] = 4;
     cfg.settings['workspace.agentRunMaxConcurrentPerTeam'] = 2;
@@ -193,11 +208,11 @@ describe('POST /api/v1/agent-runs', () => {
           githubUrl: null,
           id: REPO,
           installation: s.installationActive
-            ? { installationId: 1, isActive: true }
-            : { installationId: 1, isActive: false },
+            ? { host: '', installationId: 1, isActive: true }
+            : { host: '', installationId: 1, isActive: false },
           isActive: true,
-          organizationName: 'acme',
-          repoName: 'api',
+          ...cfg.repoIdentity,
+          scmProvider: 'github',
           shares: s.sharedMembers.length
             ? [{ team: { memberships: s.sharedMembers.map((userId) => ({ userId })) } }]
             : [],
@@ -563,6 +578,25 @@ describe('POST /api/v1/agent-runs', () => {
     it('refuses a non-git connection', async () => {
       s.type = 'notion';
       expect((await post({})).statusCode).toBe(400);
+    });
+
+    it('refuses the seeded placeholder repository before anything is written', async () => {
+      cfg.repoIdentity = { organizationName: 'your-org', repoName: 'your-repo' };
+      const res = await post({});
+      expect(res.statusCode).toBe(422);
+      expect(res.json().error).toMatchObject({
+        code: 'PREFLIGHT_FAILED',
+        details: { issues: [{ code: 'PLACEHOLDER_REPOSITORY' }] },
+      });
+      expect(events).toEqual([]);
+    });
+
+    it('refuses a repository no GitHub credential can reach', async () => {
+      cfg.githubToken = null;
+      const res = await post({});
+      expect(res.statusCode).toBe(422);
+      expect(res.json().error.details.issues[0].code).toBe('NO_GIT_CREDENTIAL');
+      expect(events).toEqual([]);
     });
 
     it('refuses when the org is over budget', async () => {

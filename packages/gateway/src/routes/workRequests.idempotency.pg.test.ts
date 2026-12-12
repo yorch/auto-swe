@@ -8,7 +8,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 vi.mock('@auto-swe/shared/lib/systemConfig', () => ({
   resolveCanaryConfig: vi.fn(async () => ({ enabled: false })),
   resolveFigmaConfig: vi.fn(async () => ({ enabled: false })),
-  resolveGitHubConfig: vi.fn(async () => ({ baseUrl: 'https://github.com' })),
+  // A platform token, so the launch preflight sees a credential the worker could clone with.
+  resolveGitHubConfig: vi.fn(async () => ({ baseUrl: 'https://github.com', token: 'ghp_test' })),
   resolveIssueTrackerConfig: vi.fn(async () => ({ provider: null })),
   resolveKnowledgeBaseConfig: vi.fn(async () => ({ enabled: false, provider: null })),
   resolveWorkflowDefaults: vi.fn(async () => ({ branchPrefix: 'auto' })),

@@ -330,6 +330,14 @@ describe('toPendingHumanSteps', () => {
 });
 
 describe('deriveRunVerdict', () => {
+  it('a success that ended at a rejected approval says nothing was written', () => {
+    const v = deriveRunVerdict(
+      run({ result: { approved: false, targetPageId: 'p-1', written: false } })
+    );
+    expect(v.headline).toBe('Finished without writing');
+    expect(v.tone).toBe('warning');
+  });
+
   it('running with no gate is info and claims nothing about people', () => {
     const v = deriveRunVerdict(run({ status: 'RUNNING' }));
     expect(v.tone).toBe('info');
@@ -494,6 +502,18 @@ describe('deriveRunVerdict', () => {
     expect(v.detail).toContain('organization spending cap');
     expect(v.detail).not.toContain('larger budget tier');
     expect(v.detail).toContain('$1.50');
+  });
+
+  it('missing platform configuration is named for any template, with no retry promise', () => {
+    const v = deriveRunVerdict(
+      run({
+        status: 'FAILED',
+        steps: [step({ error: 'CONFIG_MISSING: GitHub token not configured.', status: 'FAILED' })],
+      })
+    );
+    expect(v.headline).toBe('Platform configuration missing');
+    expect(v.detail).toContain('A re-run fails the same way');
+    expect(v.detail).not.toContain('does not recognise');
   });
 
   it('agent-run refusals are explained only for agent runs', () => {

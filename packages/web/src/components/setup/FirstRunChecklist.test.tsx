@@ -124,15 +124,21 @@ describe('FirstRunChecklist', () => {
     render(<FirstRunChecklist />);
     expect(calls.repos).toHaveBeenCalledWith({ limit: 500 });
     // No team option: the checklist is the caller's progress across every team.
-    expect(calls.requests).toHaveBeenCalledWith({ limit: 1, scope: 'MINE', state: 'all' });
+    expect(calls.requests).toHaveBeenLastCalledWith(
+      { limit: 1, scope: 'MINE', state: 'all' },
+      { enabled: true, poll: false }
+    );
     expect(calls.answered).toHaveBeenCalled();
-    expect(calls.merged).toHaveBeenCalledWith({
-      draft: 'any',
-      limit: 1,
-      offset: 0,
-      scope: 'MINE',
-      state: 'MERGED',
-    });
+    expect(calls.merged).toHaveBeenLastCalledWith(
+      {
+        draft: 'any',
+        limit: 1,
+        offset: 0,
+        scope: 'MINE',
+        state: 'MERGED',
+      },
+      { enabled: true }
+    );
   });
 
   it('words the repository step for someone who may not be able to connect one', () => {
@@ -260,6 +266,16 @@ describe('FirstRunChecklist', () => {
     useAuthStore.setState({ user: { role: 'USER', sub: 'u2' } });
     render(<FirstRunChecklist />);
     expect(screen.getByTestId('first-run-checklist')).toBeTruthy();
+  });
+
+  it('does not request anything for the steps once the checklist is dismissed', () => {
+    localStorage.setItem('auto-swe.dismissed.u1.first-run-checklist', '1');
+    render(<FirstRunChecklist />);
+    expect(calls.requests).toHaveBeenLastCalledWith(expect.anything(), {
+      enabled: false,
+      poll: false,
+    });
+    expect(calls.merged).toHaveBeenLastCalledWith(expect.anything(), { enabled: false });
   });
 
   it('moves focus to the main region when dismissed', () => {

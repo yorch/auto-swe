@@ -8,6 +8,7 @@ import type {
   PullRequestReviewTimeResponse,
   SpecDiffResponse,
   StepRegistryEntry,
+  TemplateApprovalRules,
   WebhookSigningSummary,
   WorkflowTemplateAnalytics,
   WorkflowTemplateDetail,
@@ -19,6 +20,7 @@ import { useRef } from 'react';
 import { ME_SUMMARY_KEY } from '@/hooks/useMeSummary';
 import { api } from '@/lib/api';
 import { type DateRange, rangeKey, rangeQuery } from '@/lib/dateRange';
+import { parsePreflightResult } from '@/lib/launchPreflight';
 import { randomId } from '@/lib/randomId';
 import type { KnowledgeBaseRunOverrides } from './useKnowledgeBases';
 
@@ -43,6 +45,24 @@ export function useWorkflowTemplate(id: string) {
         .get<{ data: WorkflowTemplateDetail }>(`/api/v1/workflow-templates/${id}`)
         .then((r) => r.data),
     queryKey: ['workflow-template', id],
+  });
+}
+
+/** The approval rule each policy-gated write of a template resolves to for the launching team. */
+export function useTemplateApprovalRules(
+  id: string,
+  teamId: string | null | undefined,
+  options: { enabled?: boolean } = {}
+) {
+  return useQuery({
+    enabled: !!id && (options.enabled ?? true),
+    queryFn: () =>
+      api
+        .get<{
+          data: TemplateApprovalRules;
+        }>(`/api/v1/workflow-templates/${id}/approval-rules${teamId ? `?teamId=${teamId}` : ''}`)
+        .then((r) => r.data),
+    queryKey: ['workflow-template-approval-rules', id, teamId ?? null],
   });
 }
 
@@ -76,6 +96,8 @@ export function useCreateWorkflowTemplate() {
       description?: string;
       teamId?: string | null;
       spec: unknown;
+      /** Omitted, the gateway creates the template ACTIVE. */
+      status?: 'ACTIVE' | 'DRAFT';
     }) => api.post<{ data: WorkflowTemplateSummary }>('/api/v1/workflow-templates', body),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['workflow-templates'] }),
   });
@@ -430,5 +452,24 @@ export function useRunTemplate(templateId: string) {
       qc.invalidateQueries({ queryKey: ['workflow-runs'] });
       qc.invalidateQueries({ queryKey: ME_SUMMARY_KEY });
     },
+  });
+}
+
+/**
+ * What launching `templateId` on `connectionId` would be refused for, or warned about, before the
+ * person submits. Only asked once a connection is chosen: a run with no target has nothing to
+ * check. A failed check shows nothing; the launch itself still refuses what it must.
+ */
+export function useLaunchPreflight(templateId: string, connectionId: string) {
+  return useQuery({
+    enabled: !!templateId && !!connectionId,
+    queryFn: () =>
+      api
+        .get<{ data: unknown }>(
+          `/api/v1/workflow-templates/${templateId}/preflight?connectionId=${encodeURIComponent(connectionId)}`
+        )
+        .then((r) => parsePreflightResult(r.data)),
+    queryKey: ['workflow-template-preflight', templateId, connectionId],
+    retry: false,
   });
 }

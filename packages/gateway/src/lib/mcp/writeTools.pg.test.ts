@@ -31,11 +31,14 @@ import { resetMcpWriteRateLimit } from '../mcpWriteGuard.js';
 import { MCP_BRIDGE_HEADER, mcpBridgePlugin } from './bridge.js';
 import { NON_ADMIN_TOOL_NAMES } from './domains/index.js';
 
-// The enrichment and the canary read integration config this test does not need.
+// The enrichment and the canary read integration config this test does not need; the launch
+// preflight needs a GitHub credential to exist.
 vi.mock('@auto-swe/shared/lib/systemConfig', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   resolveCanaryConfig: vi.fn(async () => ({ enabled: false })),
   resolveFigmaConfig: vi.fn(async () => ({ enabled: false })),
+  // A platform token, so the launch preflight sees a credential the worker could clone with.
+  resolveGitHubConfig: vi.fn(async () => ({ baseUrl: 'https://github.com', token: 'ghp_test' })),
   resolveIssueTrackerConfig: vi.fn(async () => ({ provider: null })),
   resolveKnowledgeBaseConfig: vi.fn(async () => ({ enabled: false, provider: null })),
   resolveWorkflowDefaults: vi.fn(async () => ({ branchPrefix: 'auto' })),

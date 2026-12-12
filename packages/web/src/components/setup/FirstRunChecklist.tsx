@@ -57,14 +57,23 @@ function FirstRunChecklistBody() {
   // Personal progress across every team, so neither list is narrowed to one.
   // Connections of every type come back, so the repository step looks for a git repository.
   const repos = useRepositories({ limit: 500 });
-  const requests = useRequests({ limit: 1, scope: 'MINE', state: 'all' });
-  const merged = usePullRequests({
-    draft: 'any',
-    limit: 1,
-    offset: 0,
-    scope: 'MINE',
-    state: 'MERGED',
-  });
+  // A dismissed checklist renders nothing, so it must not spend requests: Home already loads
+  // two lists of the viewer's work, and these two were the extra calls on every visit.
+  const active = ready && !dismissed;
+  const requests = useRequests(
+    { limit: 1, scope: 'MINE', state: 'all' },
+    { enabled: active, poll: false }
+  );
+  const merged = usePullRequests(
+    {
+      draft: 'any',
+      limit: 1,
+      offset: 0,
+      scope: 'MINE',
+      state: 'MERGED',
+    },
+    { enabled: active }
+  );
   const answered = useAnsweredGate();
 
   const queries = [repos, requests, answered, merged];

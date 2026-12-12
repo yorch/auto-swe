@@ -63,26 +63,24 @@ function TurnTraces({ id }: { id: string }) {
       ) : (
         <Table className="max-sm:px-0" stacked>
           <THead>
-            <tr>
-              <Th className="px-4" variant="compact">
-                When
-              </Th>
-              <Th className="px-4" variant="compact">
-                Kind
-              </Th>
-              <Th className="px-4" variant="compact">
-                Tool / model
-              </Th>
-              <Th align="right" className="px-4" variant="compact">
-                Tokens in / out
-              </Th>
-              <Th align="right" className="px-4" variant="compact">
-                Duration
-              </Th>
-              <Th className="px-4" variant="compact">
-                Error
-              </Th>
-            </tr>
+            <Th className="px-4" variant="compact">
+              When
+            </Th>
+            <Th className="px-4" variant="compact">
+              Kind
+            </Th>
+            <Th className="px-4" variant="compact">
+              Tool / model
+            </Th>
+            <Th align="right" className="px-4" variant="compact">
+              Tokens in / out
+            </Th>
+            <Th align="right" className="px-4" variant="compact">
+              Duration
+            </Th>
+            <Th className="px-4" variant="compact">
+              Error
+            </Th>
           </THead>
           <tbody>
             {data?.traces.map((t) => (

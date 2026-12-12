@@ -39,6 +39,11 @@ import { egressPolicyForRerun, refuseWideningEgressPolicy } from './egressPolicy
 import { sendError } from './httpErrors.js';
 import { workflowIdFromIdempotencyKey } from './idempotency.js';
 import { KnowledgeBaseOverridesSchema, validateKnowledgeBaseOverrides } from './knowledgeBases.js';
+import {
+  loadLaunchPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+} from './launchPreflight.js';
 import { assertMcpWriteAllowed, sendRunCapRefusal } from './mcpWriteGuard.js';
 import { authorizeTeamLaunch } from './orchestrationAccess.js';
 import {
@@ -307,6 +312,17 @@ export async function authorizeAgentRunRepo(
       'REPO_HOST_NOT_ALLOWED',
       `This repository's host is not on the approved repository hosts (${hosts.url})`
     );
+    return null;
+  }
+  // An agent run always clones its repository: one that is certain to fail (the seeded
+  // placeholder, no usable GitHub credential) is refused here rather than in the worker.
+  const preflight = await loadLaunchPreflight(fastify.prisma, {
+    audience: preflightAudienceFor(request),
+    launcherId: user?.sub ?? null,
+    needsRepository: true,
+    repository: repo,
+  });
+  if (refuseFailedPreflight(reply, preflight)) {
     return null;
   }
   return repo as LaunchRepoRow;

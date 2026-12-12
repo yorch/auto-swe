@@ -22,6 +22,7 @@ import {
   usePlatformUsage,
   useUsageScopes,
 } from '@/hooks/useAdmin';
+import { useHydrated } from '@/hooks/useHydrated';
 import { useUrlFilters } from '@/hooks/useUrlFilters';
 import {
   customRangeIgnored,
@@ -57,8 +58,11 @@ function scopeOf(value: string): UsageScope {
  */
 function useScopeOptions(): SelectOption[] | null {
   const scopes = useUsageScopes();
+  // The app shell reads the same scopes, so they can be cached before this page hydrates; the
+  // server rendered without them, and drawing them on the first client render breaks hydration.
+  const hydrated = useHydrated();
   return useMemo(() => {
-    if (!scopes.data) {
+    if (!hydrated || !scopes.data) {
       return null;
     }
     return [
@@ -66,7 +70,7 @@ function useScopeOptions(): SelectOption[] | null {
       ...scopes.data.teams.map((t) => ({ label: `Team: ${t.name}`, value: `team:${t.id}` })),
       ...scopes.data.orgs.map((o) => ({ label: `Organization: ${o.name}`, value: `org:${o.id}` })),
     ];
-  }, [scopes.data]);
+  }, [hydrated, scopes.data]);
 }
 
 function errorRate(b: UsageBucket): number | null {
@@ -379,6 +383,7 @@ function UsageWorkspace() {
       ? chosenScope
       : (scopeOptions?.[0]?.value ?? null);
   const scopes = useUsageScopes();
+  const hydrated = useHydrated();
   const { data, error, isError, isFetching, refetch, isLoading, isPlaceholderData } =
     usePlatformUsage(range, scopeOf(scopeValue ?? ''), scopeValue !== null);
   const scopeLabel = String(scopeOptions?.find((o) => o.value === scopeValue)?.label ?? '');
@@ -459,9 +464,9 @@ function UsageWorkspace() {
       {/* The report query waits on the scopes, so a failed scopes request must show too. */}
       <QueryBoundary
         error={scopes.error}
-        isError={scopes.isError}
-        isFetching={scopes.isFetching}
-        isLoading={scopes.isLoading}
+        isError={hydrated && scopes.isError}
+        isFetching={hydrated && scopes.isFetching}
+        isLoading={!hydrated || scopes.isLoading}
         label="the scopes you can report on"
         onRetry={() => void scopes.refetch()}
         rows={1}

@@ -124,11 +124,15 @@ export type SortDirection = 'ascending' | 'descending' | 'none';
  * `sort` makes the header sortable: the `<th>` carries `aria-sort` and the
  * label becomes a button that calls `onSort`, with a direction arrow that
  * screen readers skip (the state is already in `aria-sort`).
+ *
+ * `help` (a `HelpTip`, say) renders beside the label, outside the sort button: a tip is a button
+ * itself, and a button inside a button is invalid HTML that breaks hydration.
  */
 export function Th({
   align = 'left',
   children,
   className,
+  help,
   onSort,
   sort,
   variant = 'plain',
@@ -136,32 +140,57 @@ export function Th({
   align?: Align;
   children?: ReactNode;
   className?: string;
+  help?: ReactNode;
   onSort?: () => void;
   sort?: SortDirection;
   variant?: ThVariant;
 }) {
   const sortable = sort !== undefined;
+  const label = sortable ? (
+    <SortButton onSort={onSort} sort={sort}>
+      {children}
+    </SortButton>
+  ) : (
+    children
+  );
   return (
     <th aria-sort={sort} className={cn(TH_VARIANT[variant], ALIGN[align], className)} scope="col">
-      {sortable ? (
-        <button
-          className={cn(
-            'inline-flex items-center gap-1 rounded-sm transition-colors hover:text-paper-100',
-            FOCUS_RING,
-            sort === 'none' ? 'text-paper-500' : 'text-paper-200'
-          )}
-          onClick={onSort}
-          type="button"
-        >
-          {children}
-          <span aria-hidden="true">
-            {sort === 'descending' ? ' ↓' : sort === 'ascending' ? ' ↑' : ' ↕'}
-          </span>
-        </button>
+      {help ? (
+        <span className="inline-flex items-center gap-1">
+          {label}
+          {help}
+        </span>
       ) : (
-        children
+        label
       )}
     </th>
+  );
+}
+
+function SortButton({
+  children,
+  onSort,
+  sort,
+}: {
+  children?: ReactNode;
+  onSort?: () => void;
+  sort: SortDirection;
+}) {
+  return (
+    <button
+      className={cn(
+        'inline-flex items-center gap-1 rounded-sm transition-colors hover:text-paper-100',
+        FOCUS_RING,
+        sort === 'none' ? 'text-paper-500' : 'text-paper-200'
+      )}
+      onClick={onSort}
+      type="button"
+    >
+      {children}
+      <span aria-hidden="true">
+        {sort === 'descending' ? ' ↓' : sort === 'ascending' ? ' ↑' : ' ↕'}
+      </span>
+    </button>
   );
 }
 

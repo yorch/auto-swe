@@ -61,6 +61,74 @@ describe('AccessTokensSection', () => {
     });
   });
 
+  it('narrows a new token to the chosen scopes', async () => {
+    const spy = setupFetchMock({
+      'GET /api/v1/auth/tokens': () => ({ data: [] }),
+      'POST /api/v1/auth/tokens': () => ({
+        data: {
+          createdAt: new Date().toISOString(),
+          expiresAt: null,
+          id: 't-ci',
+          name: 'ci',
+          prefix: 'ats_ci',
+          scopes: ['runs:launch', 'runs:read'],
+          token: 'ats_CI_PLAINTEXT',
+        },
+      }),
+    });
+    render(withQuery(<AccessTokensSection />));
+    fireEvent.click(screen.getByRole('button', { name: /new token/i }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'ci' } });
+    expect(screen.getByText(/Recommended for CI/)).toBeTruthy();
+    // Full access is the default, and no scope is offered until it is changed.
+    expect(screen.queryByRole('checkbox', { name: /runs:read/ })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: /Specific scopes/ }));
+
+    // Asking for scopes and choosing none is refused before anything is sent.
+    fireEvent.click(screen.getByRole('button', { name: /create token/i }));
+    expect(await screen.findByText(/Choose at least one scope/)).toBeTruthy();
+    expect(() => bodyOf(spy, '/api/v1/auth/tokens', 'POST')).toThrow();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /runs:read/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /runs:launch/ }));
+    fireEvent.click(screen.getByRole('button', { name: /create token/i }));
+    await screen.findByText('ats_CI_PLAINTEXT');
+    expect(bodyOf(spy, '/api/v1/auth/tokens', 'POST')).toEqual({
+      expiresInDays: 90,
+      name: 'ci',
+      scopes: ['runs:launch', 'runs:read'],
+    });
+  });
+
+  it("shows each token's access: its scopes, or full access", async () => {
+    setupFetchMock({
+      'GET /api/v1/auth/tokens': () => ({
+        data: [
+          {
+            createdAt: '2026-01-01T00:00:00Z',
+            id: 'a',
+            name: 'laptop',
+            prefix: 'ats_a',
+            revokedAt: null,
+            scopes: [],
+          },
+          {
+            createdAt: '2026-01-01T00:00:00Z',
+            id: 'b',
+            name: 'deploy',
+            prefix: 'ats_b',
+            revokedAt: null,
+            scopes: ['read', 'runs:launch'],
+          },
+        ],
+      }),
+    });
+    render(withQuery(<AccessTokensSection />));
+    await screen.findByText('deploy');
+    expect(screen.getAllByText('Full access').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('read runs:launch').length).toBeGreaterThan(0);
+  });
+
   it('rejects a whitespace-only name inline instead of sending it', async () => {
     const spy = setupFetchMock({ 'GET /api/v1/auth/tokens': () => ({ data: [] }) });
     render(withQuery(<AccessTokensSection />));

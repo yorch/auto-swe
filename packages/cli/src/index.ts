@@ -129,8 +129,10 @@ COMMANDS
   notifications retry <id>             Re-queue a FAILED notification to send now
 
   tokens list                          List your personal access tokens
-  tokens create <name> [--expires-in-days=N]
-                                       Issue a personal access token (printed once)
+  tokens create <name> [--expires-in-days=N] [--scopes=a,b]
+                                       Issue a personal access token (printed once); --scopes
+                                       narrows it (read, runs:launch, runs:agent, runs:read,
+                                       runs:cancel) — use a scoped token for CI
   tokens revoke <id>                   Revoke a token
 
   bundle init [dir] [--name=N] [--version=V]

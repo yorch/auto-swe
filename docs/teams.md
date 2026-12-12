@@ -249,9 +249,11 @@ Its header names the organization and the caller's role in the team. The tabs ar
 | Automations, Reports, Knowledge | `/teams/<slug>/automations`, `…/reports`, `…/knowledge` | every member | A short panel with a link to the existing page, which reads `?team=<slug>` and narrows itself |
 | Members | `/teams/<slug>/members` | every member | The team's membership |
 | Manage | `/teams/<slug>/manage` | whoever holds `team.attention.read` on the team (a team `LEAD` or `ADMIN`), and a platform admin | The team's running: Attention, Repositories, Schedules, Automations, Budget and Service principals ([§3, Manage](#manage)) |
+| Governance | `/teams/<slug>/governance` | whoever holds `team.autonomy-policy.read` or `team.security-events.read` on the team (a team `LEAD` or `ADMIN`), and a platform admin | Read-only: the autonomy policy the team's runs are held to, the decisions it recorded on them, and their security events ([autonomy-policies.md §6.1](./autonomy-policies.md#61-a-teams-read-only-view)) |
 | Settings | `/teams/<slug>/settings` | whoever holds `team.settings.manage` on the team (a team `LEAD` or `ADMIN`, an organization `ADMIN` of its organization), and a platform admin | The team's configuration: general details, the budget cap for those who may edit it, automation, secrets and the sandbox policy |
 
-The Manage and Settings tabs are hidden from everyone else, and their addresses answer not found.
+The Manage, Governance and Settings tabs are hidden from everyone else, and their addresses answer
+not found.
 Which sections of the Overview appear is decided by the server from the team role ([§2](#the-view-is-decided-by-the-team-role)),
 never by the tabs.
 

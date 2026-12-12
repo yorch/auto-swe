@@ -784,6 +784,20 @@ A service principal's token takes the PAT path but never becomes a user: it sets
 that does not declare `config.serviceScopes`. The ones that do are the agent-run and template-run launches and the
 run list, read and cancel routes.
 
+A person's token may carry scopes too (`PERSONAL_TOKEN_SCOPES`: `read` and the four `runs:*` service
+scopes), chosen when it is created. A token with none keeps its owner's full access. A token with any
+is admitted only where one of them applies (`lib/patScopes.ts`): a `runs:*` scope on a route whose
+`config.serviceScopes` it covers, and `read` on a `GET` that `lib/assistantPolicy.ts` marks `read`, so
+token and secret listings, event streams, bulk exports and OAuth redirects stay closed to it. Any other
+route answers `403 INSUFFICIENT_SCOPE`, naming the scope that would admit the call, or
+`403 SCOPED_TOKEN_NOT_ALLOWED` when no scope would; a route stays closed to scoped tokens until it opts
+in. An admitted call is still the owner's: `request.user` is the person, and the route's capability
+check and the handler's own checks apply to them as before, so a scope narrows and never widens. No
+scope admits the token routes, so a scoped token cannot list, issue or revoke tokens, and it cannot
+reach the session-token bridge (which reads only a session cookie) or the MCP endpoint (which accepts
+only OAuth tokens). A stored scope the gateway does not know grants nothing and still makes the token
+scoped.
+
 An assistant token acts as its user, with the user's current role, but only where
 `lib/assistantPolicy.ts` allows. That table decides, per route, whether the in-app assistant may call
 it freely (`read`), only with the user's confirmation (`confirm`), or not at all; a route with no
@@ -1684,6 +1698,13 @@ The load-bearing ones, with rationale:
 
 Current constraints of the system as built. Deliberate product boundaries are in
 [product-overview.md §7](./product-overview.md#7-non-goals--out-of-scope).
+
+- **A scoped personal access token reaches only the routes that opted in.** Its `runs:*` scopes
+  cover the routes a service token may call and `read` covers plain reads; there is no scope for any
+  other write, so submitting a work request, an epic or a PRD run, answering a human step or editing
+  configuration needs a token with full access. A launch made with a scoped token is still the
+  owner's launch, so the run, and an orchestration's sub-agent runs, act with the owner's access.
+  Scopes are fixed when the token is created; changing them means issuing a new token.
 
 - **Service containers have a fixed size and it is not configurable.** A service sidecar (a database
   or cache started next to the workspace) gets 512 MiB of memory and 1 CPU on both backends, and on

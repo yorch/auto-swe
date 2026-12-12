@@ -22,10 +22,11 @@ vi.mock('@auto-swe/shared/db', () => {
 
 const { prisma } = await import('@auto-swe/shared/db');
 
-function makeRun(overrides?: { templateTeamId?: string | null }) {
+function makeRun(overrides?: { templateTeamId?: string | null; attributedTeamId?: string | null }) {
   const teamId =
     overrides?.templateTeamId === null ? null : (overrides?.templateTeamId ?? 'team-1');
   return {
+    attributedTeamId: overrides?.attributedTeamId ?? null,
     template: {
       id: 'tmpl-1',
       team: teamId === null ? null : { id: teamId },
@@ -92,6 +93,33 @@ describe('publishOutcome', () => {
     expect(result.decision).toBe('require_approval');
     expect(result.policyName).toBe('Team default');
     expect(result.approverCount).toBe(1);
+  });
+
+  it.each([
+    ['a platform-wide template, by the run team', null, 'team-run', 'team-run'],
+    ['a team-owned template, by its owning team', 'team-1', 'team-run', 'team-1'],
+  ])('resolves the team default for %s', async (_label, templateTeamId, attributed, expected) => {
+    (prisma.workflowRun.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeRun({ attributedTeamId: attributed, templateTeamId })
+    );
+    (prisma.autonomyPolicy.findFirst as ReturnType<typeof vi.fn>).mockImplementation(
+      (args: { where: { templateId?: string | null; teamId?: string | null } }) =>
+        Promise.resolve(
+          args.where.teamId === expected && args.where.templateId === null
+            ? {
+                isDefault: true,
+                name: 'Team default',
+                rules: { internal_write: { action: 'require_approval' } },
+                teamId: expected,
+                templateId: null,
+              }
+            : null
+        )
+    );
+
+    const result = await publishOutcome({ action: 'internal_write', workflowId: 'wf-1' });
+    expect(result.policyName).toBe('Team default');
+    expect(result.decision).toBe('require_approval');
   });
 
   it('falls back to the global default policy', async () => {
@@ -189,5 +217,33 @@ describe('publishOutcome', () => {
     const result = await publishOutcome({ action: 'internal_read', workflowId: 'wf-1' });
     expect(result.decision).toBe('require_approval');
     expect(result.approverCount).toBe(1);
+  });
+});
+
+describe('publishOutcome team attribution', () => {
+  it('resolves a platform-wide template against the run attributed team', async () => {
+    const findUnique = prisma.workflowRun.findUnique as ReturnType<typeof vi.fn>;
+    findUnique.mockResolvedValue({
+      ...makeRun({ templateTeamId: null }),
+      attributedTeamId: 'team-9',
+    });
+    const findFirst = prisma.autonomyPolicy.findFirst as ReturnType<typeof vi.fn>;
+    findFirst.mockImplementation(
+      (args: { where: { teamId?: string | null; templateId?: string | null } }) =>
+        Promise.resolve(
+          args.where.teamId === 'team-9' && args.where.templateId === null
+            ? {
+                isDefault: true,
+                name: 'Team nine',
+                rules: { internal_write: { action: 'require_approval' } },
+                teamId: 'team-9',
+                templateId: null,
+              }
+            : null
+        )
+    );
+    const result = await publishOutcome({ action: 'internal_write', workflowId: 'wf-1' });
+    expect(result.policyName).toBe('Team nine');
+    expect(result.decision).toBe('require_approval');
   });
 });

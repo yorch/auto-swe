@@ -386,6 +386,39 @@ describe('userRoutes', () => {
       expect(body.data.temporaryPassword.length).toBeGreaterThan(0);
     });
 
+    it('enrols a directly created user in the default team, as the form says', async () => {
+      ctx.mockPrisma.user.findFirst.mockResolvedValueOnce(null);
+      ctx.mockPrisma.user.create.mockResolvedValueOnce({
+        createdAt: new Date('2026-01-01'),
+        email: 'direct@example.com',
+        id: USER_ID,
+        isActive: true,
+        role: 'USER',
+        slackId: null,
+      });
+      ctx.mockPrisma.team.findUnique.mockResolvedValueOnce({
+        id: 'team-default',
+        orgId: 'org-default',
+      });
+
+      const res = await ctx.app.inject({
+        headers: AUTH_HEADER,
+        method: 'POST',
+        payload: { email: 'direct@example.com', password: 'supersecret1' },
+        url: '/api/v1/users',
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(ctx.mockPrisma.teamMembership.createMany).toHaveBeenCalledWith({
+        data: { role: 'MEMBER', teamId: 'team-default', userId: USER_ID },
+        skipDuplicates: true,
+      });
+      expect(ctx.mockPrisma.organizationMembership.createMany).toHaveBeenCalledWith({
+        data: { orgId: 'org-default', role: 'MEMBER', userId: USER_ID },
+        skipDuplicates: true,
+      });
+    });
+
     it('creates a verified user with a better-auth credential account for the password', async () => {
       ctx.mockPrisma.user.findFirst.mockResolvedValueOnce(null);
       ctx.mockPrisma.user.create.mockResolvedValueOnce({

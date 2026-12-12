@@ -7,6 +7,7 @@ export const TEAM_TABS = [
   { id: 'knowledge', label: 'Knowledge', path: 'knowledge' },
   { id: 'members', label: 'Members', path: 'members' },
   { id: 'manage', label: 'Manage', path: 'manage' },
+  { id: 'governance', label: 'Governance', path: 'governance' },
   { id: 'settings', label: 'Settings', path: 'settings' },
 ] as const;
 

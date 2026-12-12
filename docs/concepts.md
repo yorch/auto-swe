@@ -234,6 +234,22 @@ these rules:
 - **Fetch title** beside the Ticket ID calls `GET /api/v1/tickets/preview` with the ticket ID and
   the connection ID. It shows the ticket's title, status and URL, and nothing else from the ticket.
   It answers `503 TRACKER_UNAVAILABLE` when the tracker could not be read.
+- **Launch preflight** refuses a run that is certain to fail before anything is written or started,
+  with `422 PREFLIGHT_FAILED` and the reasons in `error.details.issues` (each a stable `code`, a
+  `message`, an `action`, and an `href` only for a caller who can open that page). It applies on
+  `POST /work-requests`, the template-run route and agent runs, and only to a run that clones a
+  repository: a work request, an agent run, or a template on the git workspace whose
+  `connectionId` is a `git_repo` connection. A run with no repository, or on another workspace, is
+  never judged on one. It blocks `PLACEHOLDER_REPOSITORY`, the sample `your-org/your-repo`
+  connection the database seed creates, and `NO_GIT_CREDENTIAL`, a GitHub repository for which
+  neither the platform credential of its host (a PAT, or an App with an installation) nor the
+  launcher's own saved token is usable, decided in the worker's order. A credential that could not
+  be checked (a failed lookup, a saved token that cannot be decrypted) is the warning
+  `GIT_CREDENTIAL_UNVERIFIED` and never refuses. A caller who holds `platform.integrations.manage`
+  is told where to add the credential; anyone else is told to ask a platform admin, or to save their
+  own token where per-user credentials are enabled. The launch form asks
+  `GET /api/v1/workflow-templates/:id/preflight?connectionId=` once a connection is chosen, shows the
+  reasons and warnings, and keeps **Launch workflow** disabled while a reason stands.
 
 Other workspace providers keep their own inputs. Free-text schema fields
 named description, brief, instructions, message or prdContent use multi-line inputs unless
@@ -358,6 +374,14 @@ Guided paths build on those pieces:
   launching template's team, else the launcher's own active teams, else GLOBAL. A run with no launcher on
   such a path (a webhook or a schedule) resolves at GLOBAL only. **Fetch title** is offered only once a
   repository is chosen.
+- **Launch preflight checks configuration, not GitHub.** It does not mint a token or ask GitHub
+  whether the repository exists, so an App whose token request fails, a revoked PAT, or a renamed
+  repository still fail in the worker. It reads the gateway's own GitHub configuration, so an
+  environment-variable fallback (`GITHUB_TOKEN`) set on the worker but not on the gateway refuses
+  launches the worker could run. It runs on `POST /work-requests`, the template-run route and agent
+  runs (agent re-runs, and an orchestration's repository, its children and an attached repository included); a work-request retry, schedules,
+  automations, campaigns, epics and run plans are not checked and still fail in the worker. Its
+  warnings are shown only by the launch form, not in a launch's `201` response.
 - **The Description scan is advisory and pattern-based.** It applies only the INJECTION patterns, not
   the EXFILTRATION set, which matches ordinary prose such as URLs. A reworded instruction can pass it, so it is not a security boundary, and the typed text
   still reaches the agent as the brief in the user message, unchanged.

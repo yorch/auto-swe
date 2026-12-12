@@ -1,6 +1,6 @@
 'use client';
 
-import { KNOWN_RISK_CLASSES } from '@auto-swe/shared/lib/autonomyPolicy';
+import { FALLBACK_RULES, KNOWN_RISK_CLASSES } from '@auto-swe/shared/lib/autonomyPolicy';
 import { useEffect, useMemo, useState } from 'react';
 import { PageHelp } from '@/components/help/PageHelp';
 import { ActionMenu } from '@/components/ui/ActionMenu';
@@ -55,23 +55,18 @@ type PolicyForm = {
   templateId: string;
 };
 
-/** Built per call, not at module load: each form needs its own row ids. */
+/**
+ * The platform's own fallback rules, so a new policy starts from what a run gets with no
+ * policy at all. A class left out of a policy requires approval, so starting from a shorter
+ * list silently gates it. Built per call, not at module load: each form needs its own row ids.
+ */
 function defaultRules(): RuleRow[] {
-  return [
-    {
-      action: 'require_approval',
-      approverCount: '1',
-      id: randomId(),
-      riskClass: 'external_communication',
-    },
-    { action: 'auto', approverCount: '', id: randomId(), riskClass: 'internal_write' },
-    {
-      action: 'require_approval',
-      approverCount: '2',
-      id: randomId(),
-      riskClass: 'mass_communication',
-    },
-  ];
+  return Object.entries(FALLBACK_RULES).map(([riskClass, rule]) => ({
+    action: rule.action,
+    approverCount: rule.action === 'require_approval' ? String(rule.approverCount ?? 1) : '',
+    id: randomId(),
+    riskClass,
+  }));
 }
 
 function emptyForm(): PolicyForm {

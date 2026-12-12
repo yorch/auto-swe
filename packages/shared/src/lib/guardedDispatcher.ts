@@ -115,7 +115,9 @@ export function classifyAddress(address: string, allowPrivate = false): AddressV
   if (strict.ok) {
     return 'ok';
   }
-  if (!strict.private || /never allowed/.test(strict.reason)) {
+  // `private` is set only on a refusal an opt-in may waive; loopback, link-local and metadata
+  // addresses are refused without it.
+  if (!strict.private) {
     return 'never';
   }
   return allowPrivate ? 'ok' : 'private';

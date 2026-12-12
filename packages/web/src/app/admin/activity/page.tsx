@@ -211,13 +211,11 @@ function ActivityWorkspace() {
           ) : (
             <Table stacked>
               <THead>
-                <tr>
-                  <Th>Route</Th>
-                  <Th>Kind</Th>
-                  <Th>Who</Th>
-                  <Th>Status</Th>
-                  <Th>When</Th>
-                </tr>
+                <Th>Route</Th>
+                <Th>Kind</Th>
+                <Th>Who</Th>
+                <Th>Status</Th>
+                <Th>When</Th>
               </THead>
               <tbody>
                 {rows.map((row) => (

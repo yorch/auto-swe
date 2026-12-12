@@ -30,6 +30,7 @@ import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { api } from '@/lib/api';
 import { connectionLabel } from '@/lib/connectionDisplay';
 import {
+  apiTokenField,
   initialConnectionType,
   parseConnectionConfig,
   secretLikeConfigKeys,
@@ -308,7 +309,8 @@ export function ConnectionFormModal({
     }
   }
 
-  const takesApiToken = connType === 'pagerduty' || connType === 'pagerduty_events';
+  const tokenField = apiTokenField(connType);
+  const takesApiToken = tokenField !== null;
   const allConnections = useRepositories({ includeInactive: false });
   const pagerdutyEventsOptions = useMemo(
     () => [
@@ -691,25 +693,19 @@ export function ConnectionFormModal({
               required
               value={teamId}
             />
-            {takesApiToken && (
+            {tokenField && (
               <Input
                 autoComplete="off"
                 hint={
                   initial?.hasApiToken
                     ? 'A key is saved. Leave blank to keep it, or enter a new one to replace it.'
-                    : connType === 'pagerduty_events'
-                      ? "The integration key of a PagerDuty service's Events API v2 integration. Stored encrypted and never shown again."
-                      : 'A PagerDuty REST API key. Stored encrypted and never shown again.'
+                    : tokenField.hint
                 }
                 id="conn-api-token"
                 label={
-                  connType === 'pagerduty_events'
-                    ? initial?.hasApiToken
-                      ? 'Replace routing key'
-                      : 'Routing key'
-                    : initial?.hasApiToken
-                      ? 'Replace REST API key'
-                      : 'REST API key'
+                  initial?.hasApiToken
+                    ? `Replace ${tokenField.label.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}`
+                    : tokenField.label
                 }
                 onChange={(e) => {
                   setTouched(true);
@@ -728,7 +724,13 @@ export function ConnectionFormModal({
                   ? 'e.g. {"baseUrl":"https://api.example.com","authType":"bearer"}'
                   : connType === 'pagerduty'
                     ? 'e.g. {"fromEmail":"oncall-bot@example.com"}: the PagerDuty user notes are posted as. The REST API key goes in its own field, never in this config.'
-                    : 'Arbitrary key/value pairs for workflow use'
+                    : connType === 'zendesk'
+                      ? 'e.g. {"subdomain":"acme","email":"agent@acme.com"}. The API token goes in its own field, never in this config.'
+                      : connType === 'confluence' || connType === 'issue_tracker'
+                        ? 'e.g. {"baseUrl":"https://acme.atlassian.net","email":"bot@acme.com"}. The API token goes in its own field, never in this config.'
+                        : connType === 'notion'
+                          ? 'e.g. {"sourcePageId":"<page id>"}, optional. The integration secret goes in its own field, never in this config.'
+                          : 'Arbitrary key/value pairs for workflow use'
               }
               id="conn-config-json"
               label="Config (JSON)"

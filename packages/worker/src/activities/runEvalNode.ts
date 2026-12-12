@@ -144,7 +144,8 @@ async function evaluateScorer(
       });
       const policy = await resolveAutonomyPolicy(
         run?.templateId ?? '',
-        run?.template?.teamId ?? null,
+        // The same team publishOutcome asks: the template's, else the run's own.
+        run?.template?.teamId ?? run?.attributedTeamId ?? null,
         scorer.riskClass
       );
       const rule = policy.rules[scorer.riskClass] ?? { action: 'require_approval' };

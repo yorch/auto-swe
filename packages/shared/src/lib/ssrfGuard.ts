@@ -270,7 +270,10 @@ function neverAllowedKind(url: URL): { effective: string; kind: NeverAllowedKind
  * other refusal (a bad URL, a non-http scheme). The caller decides which exact
  * host `allowPrivate` applies to.
  */
-export function checkProbeUrl(apiBase: string, opts: { allowPrivate?: boolean } = {}) {
+export function checkProbeUrl(
+  apiBase: string,
+  opts: { allowPrivate?: boolean } = {}
+): SafeProbeUrlResult {
   const safety = isSafeProbeUrl(apiBase);
   if (safety.ok || !safety.private) {
     return safety;
@@ -285,9 +288,10 @@ export function checkProbeUrl(apiBase: string, opts: { allowPrivate?: boolean } 
       loopback: 'a loopback address',
       unspecified: 'an unspecified address',
     }[never.kind];
-    return { ...safety, reason: `host '${host}' is ${kind} and is never allowed` };
+    // Not `private`: that flag marks a refusal an opt-in may waive, and this one it never does.
+    return { ok: false, reason: `host '${host}' is ${kind} and is never allowed` };
   }
-  return opts.allowPrivate ? ({ ok: true, url } as const) : safety;
+  return opts.allowPrivate ? { ok: true, url } : safety;
 }
 
 /**

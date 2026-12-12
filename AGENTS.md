@@ -965,7 +965,7 @@ yarn dev:web             # Terminal 2 — http://localhost:3000
 #      (or skip if GITHUB_TOKEN is set in .env — the env fallback still works)
 
 # 6. Start the worker
-yarn dev:worker          # Terminal 3 — reads GitHub config from the DB
+DOCKER_BROKER_REQUIRED=false yarn dev:worker   # Terminal 3 — no Docker broker runs locally
 
 # 7. Drive it from the dashboard, or headlessly with a PAT from Settings → API tokens:
 TOKEN=<paste-PAT>

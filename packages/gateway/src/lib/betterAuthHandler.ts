@@ -88,7 +88,7 @@ export function createBetterAuthHandler(): RouteHandlerMethod {
 }
 
 // Tighter rate-limit on the credential endpoints only. The global limit
-// is 200/min — too permissive for sign-in / sign-up / reset / magic-link,
+// is far higher — too permissive for sign-in / sign-up / reset / magic-link,
 // where credential-stuffing or link spam should be capped — but the same
 // 20/min on the whole wildcard also throttled /get-session, which the
 // dashboard calls on every full page load, so a user paging through the
@@ -116,7 +116,21 @@ export const OAUTH_REGISTER_MAX_PER_MINUTE = 10;
  * these are the brute-force targets, and a per-user key would give an attacker
  * one fresh bucket per self-registered account they sign in as.
  */
-export function registerBetterAuthRoutes(app: FastifyInstance, handler: RouteHandlerMethod): void {
+export function registerBetterAuthRoutes(
+  app: FastifyInstance,
+  handler: RouteHandlerMethod,
+  opts: { sessionMax?: number } = {}
+): void {
+  if (opts.sessionMax !== undefined) {
+    // The cheap session read gets its own, higher bucket (a route-level limit is a separate
+    // store), so page traffic cannot exhaust it and look like a sign-out.
+    app.route({
+      config: { rateLimit: { max: opts.sessionMax } },
+      handler,
+      method: 'GET',
+      url: '/api/auth/get-session',
+    });
+  }
   for (const url of CREDENTIAL_AUTH_PATHS) {
     app.route({
       config: { rateLimit: { keyGenerator: ipRateLimitKey, max: 20, timeWindow: '1 minute' } },

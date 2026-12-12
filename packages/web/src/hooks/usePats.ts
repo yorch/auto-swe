@@ -16,7 +16,7 @@ export function usePersonalAccessTokens() {
 export function useCreatePat() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { name: string; expiresInDays?: number }) =>
+    mutationFn: (body: { name: string; expiresInDays?: number; scopes?: string[] }) =>
       api.post<{ data: PatCreated }>('/api/v1/auth/tokens', body),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['pats'] }),
   });

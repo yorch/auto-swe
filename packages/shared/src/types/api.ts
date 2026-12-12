@@ -1300,6 +1300,26 @@ export interface WorkflowRunDetail extends WorkflowRunSummary {
   humanSteps?: HumanStepSummary[];
 }
 
+/**
+ * What one policy-gated write of a template does for a launching team: the rule the autonomy policy
+ * resolves to (`GET /workflow-templates/:id/approval-rules`). `policyName` is null when the platform
+ * fallback rules decide.
+ */
+export interface TemplateApprovalRule {
+  action: 'auto' | 'require_approval';
+  /** Present when `action` is `require_approval`. */
+  approverCount?: number;
+  policyName: string | null;
+  riskClass: string;
+}
+
+export interface TemplateApprovalRules {
+  rules: TemplateApprovalRule[];
+  /** The team the rules were resolved for: the template's own team, else the one asked for. */
+  teamId: string | null;
+  templateId: string;
+}
+
 /** One recorded answer on a human step, with the answerer's optional note. */
 export interface HumanStepResponse {
   action: string;
@@ -1359,7 +1379,7 @@ export interface HumanStepSummary {
     workflowId: string;
     /** The request this run belongs to; the request panel is the first place a run opens. */
     workRequestId?: string | null;
-    workRequest?: { externalTicketId: string; description: string } | null;
+    workRequest?: { externalTicketId: string; description: string; title?: string | null } | null;
     /** The team that owns the run's repository; null when the run has none. */
     ownerTeam?: { id: string; name: string; slug: string } | null;
     /** The run's repository as `org/repo`; null when it has none. */
@@ -1404,7 +1424,10 @@ export interface AdminTokenSummary {
   user: { id: string; email: string } | null;
   /** The owner when this is a service principal's token; null for a person's. */
   servicePrincipal: { id: string; name: string; team: { id: string; name: string } } | null;
-  /** Empty on a person's token, which acts with its user's role. */
+  /**
+   * A service token's scopes, or a person's token's optional scopes (`PERSONAL_TOKEN_SCOPES`).
+   * Empty on a person's token with full access, which acts with its user's role.
+   */
   scopes: string[];
 }
 
@@ -1426,6 +1449,19 @@ export const SERVICE_TOKEN_SCOPES = [
   'runs:cancel',
 ] as const;
 export type ServiceTokenScope = (typeof SERVICE_TOKEN_SCOPES)[number];
+
+/**
+ * What a person's access token may be narrowed to. A token created with no scopes has its owner's
+ * full access; one created with any is admitted only to routes that accept one of them, and still
+ * only within its owner's own permissions — a scope narrows, it never widens.
+ *
+ * The `runs:*` scopes are the service-token scopes, admitted on the same routes (the routes'
+ * `config.serviceScopes`). `read` admits every GET the owner can reach that the in-app assistant
+ * may read freely (`assistantPolicy.ts`), so a token or secret listing, an event stream or an OAuth
+ * redirect stays refused.
+ */
+export const PERSONAL_TOKEN_SCOPES = ['read', ...SERVICE_TOKEN_SCOPES] as const;
+export type PersonalTokenScope = (typeof PERSONAL_TOKEN_SCOPES)[number];
 
 /** A service token's longest lifetime, in days. Every service token expires. */
 export const SERVICE_TOKEN_MAX_DAYS = 365;
@@ -1479,6 +1515,8 @@ export interface PatSummary {
   expiresAt: string | null;
   lastUsedAt: string | null;
   revokedAt: string | null;
+  /** The token's scopes (`PERSONAL_TOKEN_SCOPES`); empty means its owner's full access. */
+  scopes: string[];
 }
 
 /** POST /api/v1/auth/tokens: a new token, whose plaintext appears here exactly once. */
@@ -1488,6 +1526,8 @@ export interface PatCreated {
   prefix: string;
   createdAt: string;
   expiresAt: string | null;
+  /** The token's scopes; empty means its owner's full access. */
+  scopes: string[];
   token: string;
 }
 

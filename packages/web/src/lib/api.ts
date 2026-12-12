@@ -1,6 +1,12 @@
 import { API_BASE, COOKIE_ACCESS_TOKEN, COOKIE_SESSION_MARKER } from './config';
 import { gatewayUnreachableMessage } from './networkErrors';
 import { refusalMessage } from './refusalMessage';
+import {
+  MAX_INLINE_RETRIES,
+  MAX_INLINE_RETRY_WAIT_MS,
+  parseRetryAfterMs,
+  whileServerBusy,
+} from './serverBusy';
 import { isRecord } from './utils';
 
 function hasSessionMarkerCookie(): boolean {
@@ -26,6 +32,9 @@ function isOnPublicAuthPage(): boolean {
  * every existing `errMsg(err)` caller is unchanged, and adds the HTTP status and
  * the gateway's machine-readable `error.code` for callers that branch on it.
  */
+/** What a session-token refresh found: a new token, a refused session, or no answer at all. */
+type RefreshOutcome = 'ok' | 'denied' | 'unavailable';
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;
@@ -45,6 +54,8 @@ export class ApiError extends Error {
    * (`error.reasons`); empty when the response named none. Untrusted.
    */
   readonly reasons: { repo: string; reason: string }[];
+  /** The wait a 429's `Retry-After` header asks for, in ms; null when it named none. */
+  retryAfterMs: number | null = null;
 
   constructor(
     message: string,
@@ -84,9 +95,29 @@ function addressList(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : undefined;
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * `fetch`, replaying a request the gateway's rate limiter refused (429 with a short
+ * `Retry-After`). The limiter rejects before any handler runs, so a replay never repeats a
+ * write. A 429 that names no wait, or a long one, is handed on for the caller to report.
+ */
+export async function sendWithRateLimitRetry(url: string, init: RequestInit): Promise<Response> {
+  let response = await fetch(url, init);
+  for (let attempt = 0; attempt < MAX_INLINE_RETRIES && response.status === 429; attempt++) {
+    const waitMs = parseRetryAfterMs(response.headers.get('retry-after'));
+    if (waitMs === null || waitMs > MAX_INLINE_RETRY_WAIT_MS) {
+      break;
+    }
+    await whileServerBusy(() => sleep(Math.max(waitMs, 250)));
+    response = await fetch(url, init);
+  }
+  return response;
+}
+
 export class ApiClient {
   private accessToken: string | null = null;
-  private refreshPromise: Promise<boolean> | null = null;
+  private refreshPromise: Promise<RefreshOutcome> | null = null;
   private tokenGeneration = 0;
 
   setToken(token: string) {
@@ -148,7 +179,7 @@ export class ApiClient {
     // wrapper supports both auth modes without per-call branching.
     let response: Response;
     try {
-      response = await fetch(`${API_BASE}${path}`, {
+      response = await sendWithRateLimitRetry(`${API_BASE}${path}`, {
         ...options,
         credentials: 'include',
         headers,
@@ -168,10 +199,15 @@ export class ApiClient {
       // login attempt (wrong credentials) should surface as a normal API error
       // rather than triggering a redirect loop.
       if (token) {
-        const refreshed = await this.tryRefresh();
-        if (refreshed) {
+        const refreshed = await this.tryRefreshOutcome();
+        if (refreshed === 'unavailable') {
+          // The gateway could not answer (rate limit, 5xx, network): that says nothing about
+          // whether the session is still valid, so report the failure, never a sign-out.
+          throw new ApiError('The server is busy. Try again in a moment.', 503, null);
+        }
+        if (refreshed === 'ok') {
           headers.Authorization = `Bearer ${this.accessToken}`;
-          const retryResponse = await fetch(`${API_BASE}${path}`, {
+          const retryResponse = await sendWithRateLimitRetry(`${API_BASE}${path}`, {
             ...options,
             credentials: 'include',
             headers,
@@ -202,12 +238,22 @@ export class ApiClient {
   async download(path: string): Promise<Blob> {
     const token = this.getToken();
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-    let response = await fetch(`${API_BASE}${path}`, { credentials: 'include', headers });
-    if (response.status === 401 && token && (await this.tryRefresh())) {
-      headers.Authorization = `Bearer ${this.accessToken}`;
-      response = await fetch(`${API_BASE}${path}`, { credentials: 'include', headers });
+    let response = await sendWithRateLimitRetry(`${API_BASE}${path}`, {
+      credentials: 'include',
+      headers,
+    });
+    let refresh: RefreshOutcome = 'denied';
+    if (response.status === 401 && token) {
+      refresh = await this.tryRefreshOutcome();
+      if (refresh === 'ok') {
+        headers.Authorization = `Bearer ${this.accessToken}`;
+        response = await sendWithRateLimitRetry(`${API_BASE}${path}`, {
+          credentials: 'include',
+          headers,
+        });
+      }
     }
-    if (response.status === 401) {
+    if (response.status === 401 && refresh !== 'unavailable') {
       this.expireSession();
     }
     if (!response.ok) {
@@ -251,7 +297,7 @@ export class ApiClient {
     const body: unknown = await res.json().catch(() => ({}));
     const bodyError = isRecord(body) ? body.error : null;
     if (typeof bodyError === 'string') {
-      return new ApiError(
+      const stringError = new ApiError(
         bodyError.length > 0 ? bodyError : `HTTP ${res.status}`,
         res.status,
         null,
@@ -261,15 +307,18 @@ export class ApiClient {
           optedOutAddresses: addressList(isRecord(body) ? body.optedOutAddresses : undefined),
         }
       );
+      stringError.retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
+      return stringError;
     }
     const err = isRecord(bodyError) ? bodyError : null;
+    const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
     const message =
       err && typeof err.message === 'string' && err.message.length > 0
         ? err.message
         : `HTTP ${res.status}`;
     const code = err && typeof err.code === 'string' ? err.code : null;
     const missing = err && typeof err.missing === 'string' ? err.missing : null;
-    return new ApiError(
+    const apiError = new ApiError(
       res.status === 403 && code === 'FORBIDDEN' ? refusalMessage(message, missing) : message,
       res.status,
       code,
@@ -278,9 +327,15 @@ export class ApiClient {
       err?.reasons,
       missing
     );
+    apiError.retryAfterMs = retryAfterMs;
+    return apiError;
   }
 
   private tryRefresh(): Promise<boolean> {
+    return this.tryRefreshOutcome().then((outcome) => outcome === 'ok');
+  }
+
+  private tryRefreshOutcome(): Promise<RefreshOutcome> {
     if (!this.refreshPromise) {
       this.refreshPromise = this.performRefresh().finally(() => {
         this.refreshPromise = null;
@@ -289,19 +344,24 @@ export class ApiClient {
     return this.refreshPromise;
   }
 
-  private async performRefresh(): Promise<boolean> {
+  private async performRefresh(): Promise<RefreshOutcome> {
     const generation = this.tokenGeneration;
     try {
       // ARCH-4: the legacy /auth/refresh rotation endpoint is gone. A fresh
       // bearer is minted from the live better-auth session via the bridge;
       // with no session this fails and the caller falls through to login.
-      const response = await fetch(`${API_BASE}/api/v1/auth/session-token`, {
+      const response = await sendWithRateLimitRetry(`${API_BASE}/api/v1/auth/session-token`, {
         credentials: 'include',
         method: 'POST',
       });
 
+      // Only a refusal of the session itself is "denied". A 429, a 5xx or a network failure
+      // cannot tell whether the session is valid, and must not read as a sign-out.
+      if (response.status === 429 || response.status >= 500) {
+        return 'unavailable';
+      }
       if (!response.ok) {
-        return false;
+        return 'denied';
       }
 
       const payload: unknown = await response.json();
@@ -311,18 +371,18 @@ export class ApiClient {
         typeof payload.data.accessToken !== 'string' ||
         payload.data.accessToken.length === 0
       ) {
-        return false;
+        return 'denied';
       }
       const accessToken = payload.data.accessToken;
       // Guard against any token change (logout or fresh login) that raced this
       // in-flight request — don't overwrite a token that's newer than ours.
       if (this.tokenGeneration !== generation) {
-        return false;
+        return 'denied';
       }
       this.setToken(accessToken);
-      return true;
+      return 'ok';
     } catch {
-      return false;
+      return 'unavailable';
     }
   }
 

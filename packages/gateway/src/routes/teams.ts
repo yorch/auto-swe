@@ -627,8 +627,11 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
           memberships: {
             include: { user: { select: { email: true, id: true, isActive: true, role: true } } },
           },
+          // Repositories only: a team's other connections (Notion, Slack, …) have no
+          // organization/repo name and are listed on the Connections page.
           repositories: {
             select: { id: true, isActive: true, organizationName: true, repoName: true },
+            where: { type: 'git_repo' },
           },
         },
         where: { id: request.params.id },
@@ -658,7 +661,11 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
         decision.authority === 'org-admin'
           ? await fastify.prisma.connection.findMany({
               select: { id: true, isActive: true, organizationName: true, repoName: true },
-              where: { teamId: team.id, ...permissionRequirement(user, request.repoAccessGate) },
+              where: {
+                teamId: team.id,
+                type: 'git_repo',
+                ...permissionRequirement(user, request.repoAccessGate),
+              },
             })
           : team.repositories;
 

@@ -26,6 +26,7 @@ import {
   useTeamApprovalsCount,
 } from '@/hooks/useApprovals';
 import { useDebouncedUrlSearch } from '@/hooks/useDebouncedUrlSearch';
+import { useHydrated } from '@/hooks/useHydrated';
 import { useTeamParam } from '@/hooks/useTeamParam';
 import { parseOffset, useUrlFilters } from '@/hooks/useUrlFilters';
 import { HELP_LINKS } from '@/lib/helpLinks';
@@ -75,6 +76,7 @@ function GovernApprovals() {
   );
   const [announcement, setAnnouncement] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const hydrated = useHydrated();
   const allTeamsPending = useApprovalsCount();
   const teamFilter = useTeamParam();
   // `?actionable=1` narrows to the steps the caller can answer, the set the tab's number and the
@@ -129,6 +131,11 @@ function GovernApprovals() {
   // The list shows every pending step the caller may see; the number the gateway counts is the ones
   // they can answer. With no filter the tab shows both, and drops the second part when they match.
   function pendingTabLabel(): string {
+    // The sidebar badge shares the count query and can fill it before this Suspense boundary
+    // hydrates, so the server's plain label is kept until hydration is over.
+    if (!hydrated) {
+      return 'Pending';
+    }
     const unfiltered = !narrowed && !overdueOnly && !actionableOnly;
     // `loaded` counts the rows of the open tab, so it counts pending steps only on Pending; on All
     // the loaded set holds decided steps too, and only its pending ones count.

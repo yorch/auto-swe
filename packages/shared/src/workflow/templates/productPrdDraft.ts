@@ -23,7 +23,7 @@ export const PRODUCT_PRD_DRAFT_SPEC: WorkflowSpec = {
     {
       // The source page is optional: with none, the brief alone is analysed.
       checkSource: {
-        expr: 'request.payload.sourcePageId == null',
+        expr: "(request.payload.sourcePageId ?? '') == ''",
         group: 'read source',
         onFalse: 'readSource',
         onTrue: 'analyzeBrief',

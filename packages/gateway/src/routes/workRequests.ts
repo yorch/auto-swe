@@ -48,6 +48,11 @@ import {
 import { authorizeLaunch, sendLaunchRefusal } from '../lib/launchAuthorization.js';
 import { resolveLaunchBrief } from '../lib/launchBrief.js';
 import {
+  loadLaunchPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+} from '../lib/launchPreflight.js';
+import {
   assertMcpWriteAllowed,
   mcpWriteAuditHook,
   mcpWriteBegin,
@@ -651,6 +656,18 @@ export const workRequestRoutes: FastifyPluginAsync = async (fastify) => {
           'NOT_A_GIT_REPO',
           `Connection ${repo.id} is not a git_repo connection`
         );
+      }
+
+      // A run that is certain to fail (the seeded placeholder, no usable GitHub credential) is
+      // refused now rather than minutes later in the worker. Warnings never refuse.
+      const preflight = await loadLaunchPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user.sub,
+        needsRepository: true,
+        repository: repo,
+      });
+      if (refuseFailedPreflight(reply, preflight)) {
+        return reply;
       }
 
       // Generate deterministic workflow ID (includes org to prevent cross-org collisions).

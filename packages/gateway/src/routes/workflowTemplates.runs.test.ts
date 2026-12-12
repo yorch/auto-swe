@@ -22,14 +22,31 @@ const tracker = vi.hoisted(() => ({
   keysByTeam: {} as Record<string, string[]>,
   keysCtx: [] as unknown[],
 }));
+// The platform PAT the launch preflight finds for a git target; null is "none configured".
+const github = vi.hoisted(() => ({ token: 'ghp_platform' as string | null }));
 vi.mock('@auto-swe/shared/lib/systemConfig', async (importOriginal) => {
   const original = await importOriginal<typeof import('@auto-swe/shared/lib/systemConfig')>();
   return {
     ...original,
     resolveGitHubBaseUrl: async () => 'https://github.com',
+    resolveGitHubConfig: async () => ({
+      apiUrl: 'https://api.github.com',
+      appId: null,
+      appInstallationId: null,
+      appPrivateKey: null,
+      authMode: null,
+      baseUrl: 'https://github.com',
+      token: github.token,
+    }),
     resolveIssueTrackerConfig: async () => tracker.config ?? original.resolveIssueTrackerConfig(),
   };
 });
+// No one has saved a personal GitHub token (the feature is off).
+vi.mock('@auto-swe/shared/lib/connectionCredential', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveUserCredential: async () => null,
+  resolveUserCredentialPolicy: async () => ({ enabled: false, hosts: [] }),
+}));
 vi.mock('../lib/issueTrackerClient.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   fetchTicket: tracker.fetchTicket,
@@ -187,6 +204,8 @@ function buildHarness(opts?: {
         h.connectionWheres.push(where);
         return opts?.connection ?? null;
       },
+      // The launch preflight's read of the run's target.
+      findUnique: async () => opts?.connection ?? null,
     },
     organizationMembership: {
       findMany: async () => opts?.orgMemberships ?? [],
@@ -1228,5 +1247,141 @@ describe('POST /workflow-templates/:id/runs: the tracker scope contexts recorded
     expect(res.json().error.code).toBe('LAUNCH_SCOPE_UNAVAILABLE');
     expect(tracker.fetchTicket).not.toHaveBeenCalled();
     expect(h.runInputs).toHaveLength(0);
+  });
+});
+
+describe('POST /workflow-templates/:id/runs launch preflight', () => {
+  const connectionId = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+  const gitRepo = (identity: { organizationName: string; repoName: string }) => ({
+    githubApiUrl: null,
+    githubUrl: null,
+    id: connectionId,
+    installation: null,
+    ...identity,
+    scmProvider: 'github',
+    team: { orgId: null },
+    teamId: 't1',
+    type: 'git_repo',
+  });
+  const authorized = async () => ({
+    budgetCap: null,
+    budgetOrgId: null,
+    budgetTeam: null,
+    ok: true as const,
+    source: null,
+  });
+  const launchOn = (h: Harness) =>
+    h.app.inject({
+      headers: { authorization: 'Bearer t' },
+      method: 'POST',
+      payload: { payload: { connectionId, description: 'do the thing' } },
+      url: `/api/v1/workflow-templates/${TEMPLATE_ID}/runs`,
+    });
+
+  afterEach(() => {
+    github.token = 'ghp_platform';
+  });
+
+  it('refuses a git run on the seeded placeholder repository and starts nothing', async () => {
+    validateRunConnection.mockImplementationOnce(authorized);
+    const h = buildHarness({
+      connection: gitRepo({ organizationName: 'your-org', repoName: 'your-repo' }),
+    });
+    await h.app.ready();
+    const res = await launchOn(h);
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error).toMatchObject({
+      code: 'PREFLIGHT_FAILED',
+      details: { issues: [{ code: 'PLACEHOLDER_REPOSITORY' }] },
+    });
+    expect(h.started).toHaveLength(0);
+    expect(h.runInputs).toHaveLength(0);
+  });
+
+  it('refuses a git run no GitHub credential can reach', async () => {
+    github.token = null;
+    validateRunConnection.mockImplementationOnce(authorized);
+    const h = buildHarness({ connection: gitRepo({ organizationName: 'acme', repoName: 'api' }) });
+    await h.app.ready();
+    const res = await launchOn(h);
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error.details.issues[0].code).toBe('NO_GIT_CREDENTIAL');
+    expect(h.started).toHaveLength(0);
+  });
+
+  it('starts the same run once a credential is configured', async () => {
+    validateRunConnection.mockImplementationOnce(authorized);
+    const h = buildHarness({ connection: gitRepo({ organizationName: 'acme', repoName: 'api' }) });
+    await h.app.ready();
+    const res = await launchOn(h);
+    expect(res.statusCode, res.body).toBe(201);
+    expect(h.started).toHaveLength(1);
+  });
+
+  it('does not judge credentials for a run with no repository', async () => {
+    github.token = null;
+    const h = buildHarness();
+    await h.app.ready();
+    expect((await run(h)).statusCode).toBe(201);
+  });
+});
+
+describe('GET /workflow-templates/:id/preflight', () => {
+  const connectionId = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+  const check = (h: Harness, query = `?connectionId=${connectionId}`) =>
+    h.app.inject({
+      headers: { authorization: 'Bearer t' },
+      method: 'GET',
+      url: `/api/v1/workflow-templates/${TEMPLATE_ID}/preflight${query}`,
+    });
+  const gitRepo = (identity: { organizationName: string; repoName: string }) => ({
+    githubApiUrl: null,
+    githubUrl: null,
+    id: connectionId,
+    installation: null,
+    ...identity,
+    scmProvider: 'github',
+    type: 'git_repo',
+  });
+
+  afterEach(() => {
+    github.token = 'ghp_platform';
+  });
+
+  it('reports what the launch would refuse, and starts nothing', async () => {
+    const h = buildHarness({
+      connection: gitRepo({ organizationName: 'your-org', repoName: 'your-repo' }),
+    });
+    await h.app.ready();
+    const res = await check(h);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().data.blocking.map((i: { code: string }) => i.code)).toEqual([
+      'PLACEHOLDER_REPOSITORY',
+    ]);
+    expect(h.started).toHaveLength(0);
+    expect(h.runInputs).toHaveLength(0);
+  });
+
+  it('tells an integrations admin where to add the missing credential', async () => {
+    github.token = null;
+    const h = buildHarness({ connection: gitRepo({ organizationName: 'acme', repoName: 'api' }) });
+    await h.app.ready();
+    const [issue] = (await check(h)).json().data.blocking;
+    expect(issue).toMatchObject({ code: 'NO_GIT_CREDENTIAL', href: '/admin/integrations' });
+  });
+
+  it('is clean for a usable repository and for no repository at all', async () => {
+    const h = buildHarness({ connection: gitRepo({ organizationName: 'acme', repoName: 'api' }) });
+    await h.app.ready();
+    expect((await check(h)).json().data).toEqual({ blocking: [], warnings: [] });
+    expect((await check(h, '')).json().data).toEqual({ blocking: [], warnings: [] });
+  });
+
+  it('answers a connection the caller cannot reach as one that does not exist', async () => {
+    const h = buildHarness();
+    await h.app.ready();
+    const res = await check(h);
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('CONNECTION_NOT_FOUND');
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { summarizeWorkflow, workflowGuide } from './workflowProcess';
 
-const summary = { humanSteps: [], outputs: [], phases: [], signals: [] };
+const summary = { humanStepDetails: [], humanSteps: [], outputs: [], phases: [], signals: [] };
 
 describe('workflow process', () => {
   it('extracts human steps, phases and declared outputs from a valid spec', () => {

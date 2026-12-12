@@ -29,7 +29,7 @@
       "type": "cond"
     },
     "checkSource": {
-      "expr": "request.payload.sourcePageId == null",
+      "expr": "(request.payload.sourcePageId ?? '') == ''",
       "onFalse": "readSource",
       "onTrue": "analyzeBrief",
       "type": "cond"

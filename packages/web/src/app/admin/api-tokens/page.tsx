@@ -251,7 +251,19 @@ export default function GovernAccessTokensPage() {
               {
                 cell: (t) =>
                   t.user ? (
-                    <span className="text-paper-300">{t.user.email}</span>
+                    <div className="text-paper-300">
+                      <div>{t.user.email}</div>
+                      {t.scopes.length > 0 && (
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-paper-500">
+                          <span>Scoped</span>
+                          {t.scopes.map((scope) => (
+                            <Badge key={scope} tone="neutral" variant="outline">
+                              {scope}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   ) : t.servicePrincipal ? (
                     <div className="text-paper-300">
                       <div>{t.servicePrincipal.name}</div>

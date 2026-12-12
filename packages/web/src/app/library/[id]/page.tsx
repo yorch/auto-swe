@@ -291,9 +291,11 @@ export default function TemplateDetailPage({ params }: PageProps) {
               ? 'Unsaved changes'
               : mode === 'edit' || (mode === 'json' && canManage)
                 ? `Editing v${effectiveVersion} — saves as a new version`
-                : template.team
-                  ? `Read only: leads and admins of ${template.team.name} edit this workflow`
-                  : 'Read only: platform admins edit global workflows'}
+                : canManage
+                  ? `Viewing v${effectiveVersion} — choose Edit to change it`
+                  : template.team
+                    ? `Read only: leads and admins of ${template.team.name} edit this workflow`
+                    : 'Read only: platform admins edit global workflows'}
           </span>
           <nav aria-label="Workflow reports" className="flex flex-wrap items-center gap-1">
             <ButtonLink href={`/library/${id}/analytics`} size="sm" variant="ghost">
@@ -429,7 +431,15 @@ export default function TemplateDetailPage({ params }: PageProps) {
               <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
                 {jsonParsed?.ok === false && (
                   <div id="spec-json-error">
-                    <Alert title="The JSON does not parse">{jsonParsed.error}</Alert>
+                    <Alert
+                      title={
+                        jsonParsed.kind === 'syntax'
+                          ? 'The JSON does not parse'
+                          : 'The JSON is not a valid workflow'
+                      }
+                    >
+                      <span className="whitespace-pre-line">{jsonParsed.error}</span>
+                    </Alert>
                   </div>
                 )}
                 <Textarea

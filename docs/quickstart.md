@@ -123,10 +123,17 @@ tab.
 ## 8. Start the worker
 
 ```bash
-yarn dev:worker
+DOCKER_BROKER_REQUIRED=false yarn dev:worker
 ```
 
-If anything is still missing, it exits with one error listing every missing piece and where in
+The worker starts workspace containers through a Docker policy broker, and refuses to boot without
+one. The broker runs in the application compose overlay (`yarn docker:app:up`), not beside a worker
+on the host, so a local worker opts out explicitly: it then talks to the Docker socket directly and
+logs a warning that broker policy is off. `yarn quickstart` does the same for the worker it starts,
+unless `.env` already sets `DOCKER_BROKER_REQUIRED` or `DOCKER_HOST`. Never set it in production
+([deployment.md](./deployment.md)).
+
+If anything else is still missing, it exits with one error listing every missing piece and where in
 the dashboard to add it.
 
 ## 9. Start a run

@@ -113,6 +113,8 @@ export {
   renderOutcomeReportMarkdown,
   workItemKeyFor,
 } from './outcomeMetrics.js';
+export type { PolicyGatedApproval } from './policyGates.js';
+export { policyGatedApprovals } from './policyGates.js';
 export type {
   BuiltinStepName,
   StepCategory,

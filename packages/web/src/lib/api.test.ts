@@ -120,3 +120,72 @@ describe('ApiClient 401 handling', () => {
     expect(location.href).toBe('/login?redirect=%2Fruns');
   });
 });
+
+describe('ApiClient rate limiting', () => {
+  const originalFetch = globalThis.fetch;
+  const ok = () =>
+    new Response(JSON.stringify({ data: 1 }), {
+      headers: { 'content-type': 'application/json' },
+      status: 200,
+    });
+  const limited = (retryAfter: string | null) =>
+    new Response(JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'slow down' } }), {
+      headers: retryAfter === null ? {} : { 'retry-after': retryAfter },
+      status: 429,
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    globalThis.fetch = originalFetch;
+    vi.unstubAllGlobals();
+  });
+
+  it('waits out a short Retry-After and replays the request', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(limited('2')).mockResolvedValueOnce(ok());
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const pending = new ApiClient().get('/api/v1/runs');
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2);
+    await expect(pending).resolves.toEqual({ data: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('hands on a 429 whose wait is too long, with the wait attached', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(limited('45'));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    await expect(new ApiClient().get('/api/v1/runs')).rejects.toMatchObject({
+      retryAfterMs: 45_000,
+      status: 429,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after two replays', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => limited('1'));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const pending = new ApiClient().get('/api/v1/runs');
+    const settled = expect(pending).rejects.toMatchObject({ status: 429 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settled;
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not treat a limited session-token refresh as a sign-out', async () => {
+    const location = { href: 'http://app/runs', pathname: '/runs', search: '' };
+    vi.stubGlobal('window', { location });
+    vi.stubGlobal('document', { cookie: 'web-session-active=1' });
+    const fetchMock = vi.fn(async (url: string) =>
+      String(url).endsWith('/session-token') ? limited('60') : new Response('{}', { status: 401 })
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const client = new ApiClient();
+    client.setToken('jwt-1');
+    await expect(client.get('/api/v1/runs')).rejects.toMatchObject({ status: 503 });
+    expect(location.href).toBe('http://app/runs');
+    expect(client.getToken()).toBe('jwt-1');
+  });
+});

@@ -1,7 +1,6 @@
 import { prisma } from '@auto-swe/shared/db';
-import { normalizeApproverCount } from '@auto-swe/shared/workflow';
 import { ApplicationFailure } from '@temporalio/activity';
-import { resolveAutonomyPolicy } from '../lib/resolveAutonomyPolicy.js';
+import { effectiveAutonomyRule, resolveAutonomyPolicy } from '../lib/resolveAutonomyPolicy.js';
 
 export interface PublishOutcomeInput {
   /** Temporal workflow ID used to locate the run and its template/team context. */
@@ -30,14 +29,15 @@ export async function publishOutcome(input: PublishOutcomeInput): Promise<Publis
     );
   }
 
+  // A team-owned template answers to its owning team. A platform-wide template (every
+  // built-in) has no team, so the run's own team decides: without it a team default policy
+  // could never govern the built-in workflows that team runs.
   const policy = await resolveAutonomyPolicy(
     run.templateId,
-    run.template?.teamId ?? null,
+    run.template?.teamId ?? run.attributedTeamId ?? null,
     input.action
   );
-  const rule = policy.rules[input.action] ?? { action: 'require_approval' };
-  const decision = rule.action === 'auto' ? 'auto' : 'require_approval';
-  const approverCount = normalizeApproverCount(rule.approverCount);
+  const { approverCount, decision } = effectiveAutonomyRule(policy.rules, input.action);
   const policyName = policy.name;
   const reason =
     decision === 'auto'

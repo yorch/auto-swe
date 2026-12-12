@@ -481,6 +481,8 @@ describe('runWorkflowsCommand run', () => {
     expect(calls[0].url).toBe('http://gw/api/v1/workflow-templates/tpl-9/runs');
     expect(calls[0].body).toEqual({ label: 'prod', payload: { ticketId: 'WEB-1' } });
     expect(stdoutWrites.join('')).toContain('workRequestId=wr-1');
+    // The workflowId above is not a run id, so the output says how to reach the run.
+    expect(stdoutWrites.join('')).toContain('runs list --work-request-id=wr-1');
   });
 
   it('prints the response warnings to stderr and still succeeds', async () => {

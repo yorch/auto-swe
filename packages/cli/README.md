@@ -23,6 +23,27 @@ the session-token bridge also works). PATs are the intended path: mint one in
 the dashboard at **Settings → API tokens**, or with
 `auto-swe tokens create <name>`.
 
+A token created without scopes can do everything its owner can. For CI and other unattended use,
+create a scoped one, which reaches only the calls its scopes cover and never more than its owner may
+do:
+
+| Scope         | Admits                                                                              |
+| ------------- | ----------------------------------------------------------------------------------- |
+| `read`        | Plain reads (`GET`) such as `workflows list` and `runs show`; never token or secret listings, event streams or exports |
+| `runs:launch` | Launching a workflow template (`workflows run`, which also needs `read` to find the template by name) |
+| `runs:agent`  | Agent runs and orchestrations (`agent run`, `orchestrate`)                          |
+| `runs:read`   | Reading runs, their activity and transcripts                                        |
+| `runs:cancel` | Cancelling a run                                                                    |
+
+```bash
+auto-swe tokens create deploy-ci --expires-in-days=90 --scopes=read,runs:launch
+```
+
+A scoped token cannot list, create or revoke tokens. A command its token's scopes do not cover fails
+with exit `2` and `INSUFFICIENT_SCOPE`, naming the scope it needs, or `SCOPED_TOKEN_NOT_ALLOWED` when
+no scope covers it (submitting a work request with `run --ticket`, for one) and only a full-access
+token will do.
+
 | Variable             | Default                 | Purpose                                  |
 | -------------------- | ----------------------- | ---------------------------------------- |
 | `AUTO_SWE_API_URL`   | `http://localhost:8080` | Base URL of the gateway                  |
@@ -225,8 +246,9 @@ notifications retry <id> [--json]    Re-queue a FAILED notification to send now 
                                      FAILED or does not exist)
 
 tokens list                          List your personal access tokens
-tokens create <name> [--expires-in-days=N]
-                                     Issue a personal access token (printed once)
+tokens create <name> [--expires-in-days=N] [--scopes=a,b]
+                                     Issue a personal access token (printed once); --scopes
+                                     narrows it to the named scopes
 tokens revoke <id>                   Revoke a token
 
 bundle init [dir] [--name=N] [--version=V]

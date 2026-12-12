@@ -8,8 +8,20 @@ vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
   ...(await import('../test/billingMock.js')),
 }));
 
+// The launch preflight reads the platform GitHub credential; a PAT is configured unless a test
+// clears it.
+const githubToken = vi.hoisted(() => ({ value: 'ghp_platform' as string | null }));
 vi.mock('@auto-swe/shared/lib/systemConfig', () => ({
   resolveGitHubBaseUrl: vi.fn(async () => 'https://github.com'),
+  resolveGitHubConfig: vi.fn(async () => ({
+    apiUrl: 'https://api.github.com',
+    appId: null,
+    appInstallationId: null,
+    appPrivateKey: null,
+    authMode: null,
+    baseUrl: 'https://github.com',
+    token: githubToken.value,
+  })),
   resolveIssueTrackerConfig: vi.fn(async () => ({
     apiToken: null,
     baseUrl: null,
@@ -31,6 +43,28 @@ vi.mock('@auto-swe/shared/lib/systemConfig', () => ({
     prBodyTemplate: '',
     prTitleTemplate: '[auto-swe] {{ticketId}}',
   })),
+}));
+
+// Per-host platform credentials: `ghe.corp` has its own PAT, every other host none. And no one
+// has saved a personal token (the feature is off).
+vi.mock('@auto-swe/shared/lib/githubHostCredential', async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import('@auto-swe/shared/lib/githubHostCredential')>();
+  return {
+    ...original,
+    resolvePlatformCredential: (
+      repo: Parameters<typeof original.platformCredentialFor>[0],
+      config: Parameters<typeof original.platformCredentialFor>[1]
+    ) =>
+      original.platformCredentialFor(repo, config, async (host) =>
+        host === 'ghe.corp' ? { appId: null, appPrivateKey: null, host, token: 'ghp_corp' } : null
+      ),
+  };
+});
+vi.mock('@auto-swe/shared/lib/connectionCredential', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveUserCredential: vi.fn(async () => null),
+  resolveUserCredentialPolicy: vi.fn(async () => ({ enabled: false, hosts: [] })),
 }));
 
 // The identity lookup needs a connection table these route mocks do not model.
@@ -111,10 +145,14 @@ describe('POST /api/v1/work-requests', () => {
   let orgMembershipRole: string | null = 'ORG_MEMBER';
   let orgBudgetCents: number | null = null;
   /** The repo's installation. Null is "the singleton's", which is the default. */
-  let installation: { installationId: string; isActive: boolean } | null = null;
+  let installation: { host: string; installationId: string; isActive: boolean } | null = null;
   let orgSpentUsd: number | null = null;
   // The repository's web base override; null is the instance host.
   let repoGithubUrl: string | null = null;
+  // The repository's API base override, set beside the web one (a repository on one host).
+  let repoGithubApiUrl: string | null = null;
+  // The repository's owner and name; the seeded placeholder is `your-org/your-repo`.
+  let repoIdentity = { organizationName: 'org', repoName: 'test' };
   // What the not-actionable-stop lookup finds for the next request.
   let notActionableStops: unknown[] = [];
   let stopLookups = 0;
@@ -182,12 +220,13 @@ describe('POST /api/v1/work-requests', () => {
       },
       connection: {
         findUnique: async () => ({
+          githubApiUrl: repoGithubApiUrl,
           githubUrl: repoGithubUrl,
           id: 'repo-1',
           installation,
           isActive: true,
-          organizationName: 'org',
-          repoName: 'test',
+          ...repoIdentity,
+          scmProvider: 'github',
           shares: [],
           team: {
             memberships: [{ userId: 'user-1' }],
@@ -659,6 +698,54 @@ describe('POST /api/v1/work-requests', () => {
     expect(startedRequests.at(-1)).not.toHaveProperty('rerunOfRunId');
   });
 
+  describe('launch preflight', () => {
+    const launch = (ticket: string) =>
+      app.inject({
+        headers: { authorization: 'Bearer test-token' },
+        method: 'POST',
+        payload: {
+          description: 'Add health endpoint',
+          externalTicketId: ticket,
+          repoIds: ['00000000-0000-4000-8000-000000000001'],
+        },
+        url: '/api/v1/work-requests',
+      });
+
+    afterEach(() => {
+      repoIdentity = { organizationName: 'org', repoName: 'test' };
+      githubToken.value = 'ghp_platform';
+    });
+
+    it('refuses the seeded placeholder repository before anything starts', async () => {
+      existingWorkflows = [];
+      repoIdentity = { organizationName: 'your-org', repoName: 'your-repo' };
+      const started = startedWorkflowIds.length;
+      const created = createdRunInputs.length;
+      const res = await launch('JIRA-PF1');
+      expect(res.statusCode).toBe(422);
+      const { error } = res.json();
+      expect(error.code).toBe('PREFLIGHT_FAILED');
+      expect(error.details.issues.map((i: { code: string }) => i.code)).toEqual([
+        'PLACEHOLDER_REPOSITORY',
+      ]);
+      expect(startedWorkflowIds).toHaveLength(started);
+      expect(createdRunInputs).toHaveLength(created);
+    });
+
+    it('refuses a repository no GitHub credential can reach, pointing a member at an admin', async () => {
+      existingWorkflows = [];
+      githubToken.value = null;
+      const started = startedWorkflowIds.length;
+      const res = await launch('JIRA-PF2');
+      expect(res.statusCode).toBe(422);
+      const [issue] = res.json().error.details.issues;
+      expect(issue.code).toBe('NO_GIT_CREDENTIAL');
+      expect(issue.action).toMatch(/Ask a platform admin/);
+      expect(issue).not.toHaveProperty('href');
+      expect(startedWorkflowIds).toHaveLength(started);
+    });
+  });
+
   it('accepts and carries normalized knowledge base overrides to the workflow', async () => {
     existingWorkflows = [];
     const res = await app.inject({
@@ -706,7 +793,7 @@ describe('POST /api/v1/work-requests', () => {
     // through a real request, and a route that dropped the check would have
     // stayed green.
     existingWorkflows = [];
-    installation = { installationId: '900001', isActive: false };
+    installation = { host: '', installationId: '900001', isActive: false };
     const res = await app.inject({
       headers: { authorization: 'Bearer test-token' },
       method: 'POST',
@@ -729,7 +816,7 @@ describe('POST /api/v1/work-requests', () => {
     // installation refused, or because the route refuses everything, this
     // would fail.
     existingWorkflows = [];
-    installation = { installationId: '900001', isActive: true };
+    installation = { host: '', installationId: '900001', isActive: true };
     const res = await app.inject({
       headers: { authorization: 'Bearer test-token' },
       method: 'POST',
@@ -881,6 +968,7 @@ describe('POST /api/v1/work-requests', () => {
     // started before that, under `eng-org-test-…`, is the same ticket on the
     // same repository and must block a second one pushing the same branch.
     repoGithubUrl = 'https://ghe.corp';
+    repoGithubApiUrl = 'https://ghe.corp/api/v3';
     existingWorkflows = [
       {
         currentStatus: 'IMPLEMENTING',
@@ -901,6 +989,7 @@ describe('POST /api/v1/work-requests', () => {
       url: '/api/v1/work-requests',
     });
     repoGithubUrl = null;
+    repoGithubApiUrl = null;
     expect(res.statusCode).toBe(409);
     expect(JSON.parse(res.payload).error.message).toContain('eng-org-test-JIRA-1');
   });

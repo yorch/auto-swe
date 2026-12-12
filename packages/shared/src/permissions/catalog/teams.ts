@@ -2,7 +2,7 @@ import { defineCapabilities } from './define.js';
 
 /**
  * Team settings, members, budget, secrets, credentials, plugins, agents, skills, callbacks,
- * service principals and sandbox policy. Team creation is `org.teams.create`.
+ * service principals, sandbox policy, and the read-only view of a team's governance. Team creation is `org.teams.create`.
  */
 export const teamCapabilities = defineCapabilities({
   'team.agents.manage': {
@@ -26,6 +26,13 @@ export const teamCapabilities = defineCapabilities({
   'team.attention.read': {
     class: 'read',
     description: 'See what is waiting on the team: approvals, failures, budget requests.',
+    scope: 'team',
+    team: 'LEAD',
+  },
+  'team.autonomy-policy.read': {
+    class: 'read',
+    description:
+      "Read the autonomy policies that govern a team's runs and the approval and auto decisions recorded on them. Changing a policy is platform admin only.",
     scope: 'team',
     team: 'LEAD',
   },
@@ -136,6 +143,13 @@ export const teamCapabilities = defineCapabilities({
     description: "Create, rotate and delete a team's secrets.",
     scope: 'team',
     team: 'ADMIN',
+  },
+  'team.security-events.read': {
+    class: 'read',
+    description:
+      "Read the security events of a team's runs: scanner blocks and warnings, suspicious input and output, memory refusals.",
+    scope: 'team',
+    team: 'LEAD',
   },
   'team.service-principals.manage': {
     class: 'sensitive',

@@ -12,6 +12,7 @@ import {
   resolveKeys,
   serviceHealthy,
   waitUntil,
+  workerEnv,
   workerLogVerdict,
 } from './quickstart.mjs';
 
@@ -229,6 +230,28 @@ describe('workerLogVerdict', () => {
       'config-incomplete'
     );
     expect(workerLogVerdict('compiling')).toBe('pending');
+  });
+
+  it('stops waiting as soon as the worker refuses to boot', () => {
+    expect(workerLogVerdict('Worker failed to start: Error: Docker policy broker required')).toBe(
+      'failed'
+    );
+  });
+});
+
+describe('workerEnv', () => {
+  it('opts the host worker out of the broker only when nothing decided it', () => {
+    expect(workerEnv({}, '').DOCKER_BROKER_REQUIRED).toBe('false');
+    expect(workerEnv({}, '# DOCKER_BROKER_REQUIRED=true\n').DOCKER_BROKER_REQUIRED).toBe('false');
+  });
+
+  it('leaves a broker the operator configured alone', () => {
+    expect(workerEnv({}, 'DOCKER_BROKER_REQUIRED=true\n').DOCKER_BROKER_REQUIRED).toBeUndefined();
+    expect(
+      workerEnv({}, 'DOCKER_HOST=tcp://localhost:2375\n').DOCKER_BROKER_REQUIRED
+    ).toBeUndefined();
+    expect(workerEnv({ DOCKER_BROKER_REQUIRED: 'true' }, '').DOCKER_BROKER_REQUIRED).toBe('true');
+    expect(workerEnv({ DOCKER_HOST: 'tcp://b:2375' }, '').DOCKER_BROKER_REQUIRED).toBeUndefined();
   });
 });
 
