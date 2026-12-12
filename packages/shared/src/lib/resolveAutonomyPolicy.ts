@@ -1,4 +1,5 @@
 import { prisma } from '../db.js';
+import type { PrismaClient } from '../generated/prisma/client.js';
 import { normalizeApproverCount } from '../workflow/interpreter.js';
 import { type AutonomyRules, getSafeAutonomyRules } from './autonomyPolicy.js';
 
@@ -30,6 +31,7 @@ export function effectiveAutonomyRule(
 }
 
 interface AutonomyPolicyScope {
+  id: string;
   isDefault: boolean;
   name: string;
   rules: unknown;
@@ -37,13 +39,31 @@ interface AutonomyPolicyScope {
   templateId: string | null;
 }
 
-function ambiguousPolicy(requestedRiskClass: string): { name: string; rules: AutonomyRules } {
+/** Which level of the cascade a resolution was answered by. */
+export type AutonomyPolicySource = 'template' | 'team' | 'global' | 'fallback' | 'ambiguous';
+
+export interface ResolvedAutonomyPolicy {
+  name: string;
+  rules: AutonomyRules;
+  source: AutonomyPolicySource;
+  /** The row the rules came from; null for the built-in fallback and an ambiguous scope. */
+  policyId: string | null;
+}
+
+/** The reads the cascade makes: only `autonomyPolicy.findMany`. */
+export type AutonomyPolicyReader = {
+  autonomyPolicy: Pick<PrismaClient['autonomyPolicy'], 'findMany'>;
+};
+
+function ambiguousPolicy(requestedRiskClass: string | undefined): ResolvedAutonomyPolicy {
   return {
     name: 'ambiguous policy scope',
+    policyId: null,
     rules: {
       ...getSafeAutonomyRules(null),
-      [requestedRiskClass]: { action: 'require_approval' },
+      ...(requestedRiskClass ? { [requestedRiskClass]: { action: 'require_approval' } } : {}),
     },
+    source: 'ambiguous',
   };
 }
 
@@ -59,36 +79,54 @@ function isGlobalScope(policy: AutonomyPolicyScope): boolean {
   return policy.isDefault === true && policy.teamId === null && policy.templateId === null;
 }
 
+function resolved(
+  policy: AutonomyPolicyScope,
+  source: AutonomyPolicySource,
+  requestedRiskClass: string | undefined
+): ResolvedAutonomyPolicy {
+  return {
+    name: policy.name,
+    policyId: policy.id,
+    rules: getSafeAutonomyRules(policy.rules, { requestedRiskClass }),
+    source,
+  };
+}
+
 /**
  * Resolve the autonomy policy for a run, cascading from most specific to least:
  *   template override → team default → global default → hard-coded fallback.
  *
  * Each level validates that the returned row matches the expected scope, and any
  * malformed stored rules fail closed to `require_approval` for the requested
- * risk class (or the safe hard-coded fallback).
+ * risk class (or the safe hard-coded fallback). More than one row at a level is
+ * an ambiguous scope and fails closed the same way.
+ *
+ * `templateId` null skips the template level: that is the team's own default as a
+ * reader sees it, before any template override. `requestedRiskClass` is optional
+ * for the same reader, which asks about every class at once.
  */
-export async function resolveAutonomyPolicy(
-  templateId: string,
+export async function resolveAutonomyPolicyWith(
+  db: AutonomyPolicyReader,
+  templateId: string | null,
   teamId: string | null,
-  requestedRiskClass: string
-): Promise<{ name: string; rules: AutonomyRules }> {
-  const templatePolicies = await prisma.autonomyPolicy.findMany({
-    take: 2,
-    where: { isDefault: false, teamId: null, templateId },
-  });
-  if (templatePolicies.length > 1) {
-    return ambiguousPolicy(requestedRiskClass);
-  }
-  const templatePolicy = templatePolicies[0];
-  if (templatePolicy && isTemplateScope(templatePolicy, templateId)) {
-    return {
-      name: templatePolicy.name,
-      rules: getSafeAutonomyRules(templatePolicy.rules, { requestedRiskClass }),
-    };
+  requestedRiskClass?: string
+): Promise<ResolvedAutonomyPolicy> {
+  if (templateId) {
+    const templatePolicies = await db.autonomyPolicy.findMany({
+      take: 2,
+      where: { isDefault: false, teamId: null, templateId },
+    });
+    if (templatePolicies.length > 1) {
+      return ambiguousPolicy(requestedRiskClass);
+    }
+    const templatePolicy = templatePolicies[0];
+    if (templatePolicy && isTemplateScope(templatePolicy, templateId)) {
+      return resolved(templatePolicy, 'template', requestedRiskClass);
+    }
   }
 
   if (teamId) {
-    const teamPolicies = await prisma.autonomyPolicy.findMany({
+    const teamPolicies = await db.autonomyPolicy.findMany({
       take: 2,
       where: { isDefault: true, teamId, templateId: null },
     });
@@ -97,14 +135,11 @@ export async function resolveAutonomyPolicy(
     }
     const teamPolicy = teamPolicies[0];
     if (teamPolicy && isTeamScope(teamPolicy, teamId)) {
-      return {
-        name: teamPolicy.name,
-        rules: getSafeAutonomyRules(teamPolicy.rules, { requestedRiskClass }),
-      };
+      return resolved(teamPolicy, 'team', requestedRiskClass);
     }
   }
 
-  const globalPolicies = await prisma.autonomyPolicy.findMany({
+  const globalPolicies = await db.autonomyPolicy.findMany({
     take: 2,
     where: { isDefault: true, teamId: null, templateId: null },
   });
@@ -113,14 +148,26 @@ export async function resolveAutonomyPolicy(
   }
   const globalPolicy = globalPolicies[0];
   if (globalPolicy && isGlobalScope(globalPolicy)) {
-    return {
-      name: globalPolicy.name,
-      rules: getSafeAutonomyRules(globalPolicy.rules, { requestedRiskClass }),
-    };
+    return resolved(globalPolicy, 'global', requestedRiskClass);
   }
 
   return {
     name: PLATFORM_FALLBACK_POLICY_NAME,
+    policyId: null,
     rules: getSafeAutonomyRules(null, { requestedRiskClass }),
+    source: 'fallback',
   };
+}
+
+/**
+ * The cascade for one run against the platform database. The worker records this decision, the
+ * launch form shows it, and a team's read-only view asks `resolveAutonomyPolicyWith` directly.
+ */
+export async function resolveAutonomyPolicy(
+  templateId: string,
+  teamId: string | null,
+  requestedRiskClass: string
+): Promise<{ name: string; rules: AutonomyRules }> {
+  const policy = await resolveAutonomyPolicyWith(prisma, templateId, teamId, requestedRiskClass);
+  return { name: policy.name, rules: policy.rules };
 }

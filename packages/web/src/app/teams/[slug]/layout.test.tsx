@@ -29,7 +29,13 @@ const team = (slug: string, name: string, myRole: string | null) => ({
 });
 
 /** What the server says the caller holds on the team `id-payments`, by kind of person. */
-const LEAD_CAPS = ['team.settings.manage', 'team.attention.read', 'team.members.manage'] as const;
+const LEAD_CAPS = [
+  'team.settings.manage',
+  'team.attention.read',
+  'team.members.manage',
+  'team.autonomy-policy.read',
+  'team.security-events.read',
+] as const;
 const standing = (
   caps: readonly string[],
   role: string | null = 'LEAD',
@@ -216,6 +222,7 @@ describe('team space layout', () => {
       'Knowledge',
       'Members',
       'Manage',
+      'Governance',
       'Settings',
     ]);
     expect(screen.getByRole('link', { name: 'Settings' }).getAttribute('href')).toBe(
@@ -242,6 +249,20 @@ describe('team space layout', () => {
     renderLayout('payments');
     expect((await screen.findByRole('link', { name: 'Manage' })).getAttribute('href')).toBe(
       '/teams/payments/manage'
+    );
+  });
+
+  it('offers Governance to whoever may read either half of it, and not to a member', async () => {
+    gateway([team('payments', 'Payments', 'MEMBER')], standing([], 'MEMBER'));
+    renderLayout('payments');
+    await screen.findByRole('heading', { name: 'Payments' });
+    expect(screen.queryByRole('link', { name: 'Governance' })).toBeNull();
+    cleanup();
+    vi.unstubAllGlobals();
+    gateway([team('payments', 'Payments', 'LEAD')], standing(['team.security-events.read']));
+    renderLayout('payments');
+    expect((await screen.findByRole('link', { name: 'Governance' })).getAttribute('href')).toBe(
+      '/teams/payments/governance'
     );
   });
 

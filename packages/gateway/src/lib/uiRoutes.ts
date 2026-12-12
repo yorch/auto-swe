@@ -85,6 +85,7 @@ export const UI_ROUTE_TEMPLATES: readonly string[] = [
   '/teams',
   '/teams/[slug]',
   '/teams/[slug]/automations',
+  '/teams/[slug]/governance',
   '/teams/[slug]/knowledge',
   '/teams/[slug]/manage',
   '/teams/[slug]/members',

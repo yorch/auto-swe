@@ -69,6 +69,7 @@ import { systemConfigRoutes } from './systemConfig.js';
 import { teamAttentionRoutes } from './teamAttention.js';
 import { teamBudgetRoutes } from './teamBudget.js';
 import { teamBudgetRequestRoutes } from './teamBudgetRequests.js';
+import { teamGovernanceRoutes } from './teamGovernance.js';
 import {
   meJoinRequestRoutes,
   orgJoinRequestRoutes,
@@ -138,6 +139,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
   await app.register(teamRoutes, { prefix: '/api/v1/teams' });
   await app.register(teamOverviewRoutes, { prefix: '/api/v1/teams' });
   await app.register(teamAttentionRoutes, { prefix: '/api/v1/teams' });
+  await app.register(teamGovernanceRoutes, { prefix: '/api/v1/teams' });
   await app.register(teamBudgetRequestRoutes, { prefix: '/api/v1/teams' });
   await app.register(teamBudgetRoutes, { prefix: '/api/v1/teams' });
   await app.register(teamSecretRoutes, { prefix: '/api/v1/teams' });

@@ -1,3 +1,4 @@
+import type { Prisma, PrismaClient } from '@auto-swe/shared';
 import {
   classifySecurityTrace,
   MEMORY_DROPPED_EVENTS,
@@ -68,12 +69,96 @@ function createdAtWindow(since?: string, until?: string) {
   };
 }
 
-const ListQuery = paginationQuery({ defaultLimit: 50, maxLimit: 200 })
+export const SecurityEventListQuery = paginationQuery({ defaultLimit: 50, maxLimit: 200 })
   .extend(WindowQuery.shape)
   .extend({
     runId: z.string().uuid().optional(),
     type: z.enum(SECURITY_EVENT_TYPES).optional(),
   });
+
+export type SecurityEventListQuery = z.infer<typeof SecurityEventListQuery>;
+
+/**
+ * One page of security events, newest first. `scope` narrows the feed (a team's view passes its
+ * team's runs); the platform feed passes none. The type predicates and the scope are both pushed
+ * into the query, so `total` and the page agree.
+ *
+ * The query runs under `runUnscoped` with the caller's `reason`: the platform feed spans every
+ * tenant, and a team's scope reaches its tenant through `run.attributedTeamId`, which the tenant
+ * guard does not read as a tenant key.
+ */
+export async function listSecurityEvents(
+  prisma: Pick<PrismaClient, 'agentTrace'>,
+  query: SecurityEventListQuery,
+  { reason, scope }: { reason: string; scope?: Prisma.AgentTraceWhereInput }
+) {
+  const { limit, offset, runId, since, type, until } = query;
+
+  // Each SecurityEventType maps to specific DB-level predicates so the
+  // type filter is pushed into the query and pagination is correct.
+  const typeOr = type ? [TYPE_PREDICATES[type]] : Object.values(TYPE_PREDICATES);
+
+  const where: Prisma.AgentTraceWhereInput = {
+    OR: typeOr,
+    ...(runId ? { runId } : {}),
+    ...createdAtWindow(since, until),
+    ...(scope ? { AND: [scope] } : {}),
+  };
+
+  const [rows, total] = await runUnscoped(reason, ['AgentTrace'], () =>
+    Promise.all([
+      prisma.agentTrace.findMany({
+        include: {
+          run: {
+            select: {
+              startedAt: true,
+              workflowId: true,
+              workRequest: { select: { externalTicketId: true, id: true } },
+            },
+          },
+        },
+        // `id` breaks ties so offset pages neither repeat nor skip rows
+        // written in one batch with the same `createdAt`.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: offset,
+        take: limit,
+        where,
+      }),
+      prisma.agentTrace.count({ where }),
+    ])
+  );
+
+  const events = rows.flatMap((t) => {
+    // The query's OR set is built from the same predicates the classifier names, so this is
+    // null only for a row the endpoint should not report. It is never guessed at.
+    const eventType = classifySecurityTrace(t);
+    if (!eventType) {
+      return [];
+    }
+    return [
+      {
+        createdAt: t.createdAt,
+        error: t.error,
+        eventType,
+        // `run` is null for workflows that keep no WorkflowRun row (e.g. evals,
+        // workflow authoring); the trace still carries its Temporal workflow ID.
+        externalTicketId: t.run?.workRequest?.externalTicketId ?? null,
+        id: t.id,
+        inputJson: t.inputJson,
+        nodeId: t.nodeId,
+        outputJson: t.outputJson,
+        runId: t.runId,
+        startedAt: t.run?.startedAt ?? null,
+        toolName: t.toolName,
+        // Rows that predate the column carry their workflow ID on the run.
+        workflowId: t.workflowId ?? t.run?.workflowId ?? null,
+        workRequestId: t.run?.workRequest?.id ?? null,
+      },
+    ];
+  });
+
+  return { data: events, meta: { limit, offset, total } };
+}
 
 export const securityEventRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
@@ -82,78 +167,13 @@ export const securityEventRoutes: FastifyPluginAsync = async (fastify) => {
     '/security-events',
     {
       onRequest: requireAuth({ capability: 'platform.audit.read' }),
-      schema: { querystring: ListQuery },
+      schema: { querystring: SecurityEventListQuery },
     },
     async (request) => {
-      const { limit, offset, runId, since, type, until } = request.query;
-
-      // Each SecurityEventType maps to specific DB-level predicates so the
-      // type filter is pushed into the query and pagination is correct.
-      const typeOr = type ? [TYPE_PREDICATES[type]] : Object.values(TYPE_PREDICATES);
-
-      const where = {
-        OR: typeOr,
-        ...(runId ? { runId } : {}),
-        ...createdAtWindow(since, until),
-      };
-
       // ADMIN-only feed across every tenant.
-      const [rows, total] = await runUnscoped(
-        'admin security feed spans every tenant',
-        ['AgentTrace'],
-        () =>
-          Promise.all([
-            fastify.prisma.agentTrace.findMany({
-              include: {
-                run: {
-                  select: {
-                    startedAt: true,
-                    workflowId: true,
-                    workRequest: { select: { externalTicketId: true, id: true } },
-                  },
-                },
-              },
-              // `id` breaks ties so offset pages neither repeat nor skip rows
-              // written in one batch with the same `createdAt`.
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              skip: offset,
-              take: limit,
-              where,
-            }),
-            fastify.prisma.agentTrace.count({ where }),
-          ])
-      );
-
-      const events = rows.flatMap((t) => {
-        // The query's OR set is built from the same predicates the classifier names, so this is
-        // null only for a row the endpoint should not report. It is never guessed at.
-        const eventType = classifySecurityTrace(t);
-        if (!eventType) {
-          return [];
-        }
-        return [
-          {
-            createdAt: t.createdAt,
-            error: t.error,
-            eventType,
-            // `run` is null for workflows that keep no WorkflowRun row (e.g. evals,
-            // workflow authoring); the trace still carries its Temporal workflow ID.
-            externalTicketId: t.run?.workRequest?.externalTicketId ?? null,
-            id: t.id,
-            inputJson: t.inputJson,
-            nodeId: t.nodeId,
-            outputJson: t.outputJson,
-            runId: t.runId,
-            startedAt: t.run?.startedAt ?? null,
-            toolName: t.toolName,
-            // Rows that predate the column carry their workflow ID on the run.
-            workflowId: t.workflowId ?? t.run?.workflowId ?? null,
-            workRequestId: t.run?.workRequest?.id ?? null,
-          },
-        ];
+      return listSecurityEvents(fastify.prisma, request.query, {
+        reason: 'admin security feed spans every tenant',
       });
-
-      return { data: events, meta: { limit, offset, total } };
     }
   );
 

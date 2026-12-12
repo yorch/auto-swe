@@ -47,17 +47,22 @@ export default function TeamSpaceLayout({
     (slug ? memberTeams.data?.find((t) => t.slug === slug) : undefined) ??
     (slug ? allTeams.data?.find((t) => t.slug === slug) : undefined);
   // What the tabs offer is what the server says the caller holds on this team: Settings for the
-  // team's configuration, Manage for what its leads run it with, the budget for the dollar figures.
+  // team's configuration, Manage for what its leads run it with, Governance for the policy and
+  // security record its runs are held to, the budget for the dollar figures.
   const scope = { orgId: team?.orgId, teamId: team?.id };
   const settingsState = useCanState('team.settings.manage', scope);
   const manageState = useCanState('team.attention.read', scope);
   const budgetState = useCanState('team.budget.manage', scope);
   const membersState = useCanState('team.members.manage', scope);
+  // Governance is read-only, and either half of it earns the tab.
+  const policyState = useCanState('team.autonomy-policy.read', scope);
+  const eventsState = useCanState('team.security-events.read', scope);
   const canSeeSettings = settingsState.allowed;
   const canSeeManage = manageState.allowed;
   const canManageBudget = budgetState.allowed;
   const canManageMembers = membersState.allowed;
-  const checks = [settingsState, manageState, budgetState, membersState];
+  const canSeeGovernance = policyState.allowed || eventsState.allowed;
+  const checks = [settingsState, manageState, budgetState, membersState, policyState, eventsState];
   // An organization admin without a team role is described by a per-team answer that arrives after
   // the team resolves: wait for it, and show its failure, instead of a missing tab or a not-found.
   const checking = checks.some((c) => c.pending);
@@ -157,7 +162,10 @@ export default function TeamSpaceLayout({
   }
 
   const tabs = TEAM_TABS.filter(
-    (tab) => (tab.id !== 'settings' || canSeeSettings) && (tab.id !== 'manage' || canSeeManage)
+    (tab) =>
+      (tab.id !== 'settings' || canSeeSettings) &&
+      (tab.id !== 'manage' || canSeeManage) &&
+      (tab.id !== 'governance' || canSeeGovernance)
   ).map((tab) => ({
     href: teamHref(team.slug, tab.id),
     id: tab.id,

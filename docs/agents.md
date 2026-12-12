@@ -413,6 +413,15 @@ lessons carry their ids, so the agent can ask about one. See
    file — this closes the tool that would otherwise do it silently.
 3. **Pre-write content scanner** (`wrapWriteToolWithSecurityCheck`) — soft-block. Regex-based check for secrets/tokens in file content. Returns a prefixed error string starting with `SECURITY_CHECK_FAILED_PREFIX` or `SECURITY_WARNINGS_PREFIX`. The trace `error` field is set to `'blocked by content security check'` or `'content security warning'` so the gateway query in `/admin/security` can classify the event without raw SQL. Every trace tag (including the shell scanner's `'blocked by shell command scanner'`) is defined once, in `SECURITY_TRACE_ERRORS` (`@auto-swe/shared/lib/scannerCache`), which the tools write and the security-events endpoint and the eval trajectory scorer's guardrail count both read.
 
+**Who reads the events.** `GET /api/v1/platform/security-events` (and `/summary`) lists every
+tenant's events for whoever holds `platform.audit.read`. `GET /api/v1/teams/:id/security-events`
+lists one team's, for whoever holds `team.security-events.read` on it (a team `LEAD` or `ADMIN`, and
+a platform admin), on the team page's Governance tab. It takes the same `type`, `runId`, `since`,
+`until`, `limit` and `offset` parameters and the same type predicates (`listSecurityEvents` in
+`routes/securityEvents.ts`), narrowed to traces of runs attributed to the team
+(`WorkflowRun.attributedTeamId`) that the caller can also see. A trace with no run, such as one from
+an eval or workflow authoring, is not listed there, and the team view has no per-type summary.
+
 **Trying a scanner pattern.** The pattern editor at `/admin/scanner` has a "Try this pattern" area
 backed by `POST /api/v1/platform/scanner-patterns/test` (ADMIN). The body is `{ pattern, flags?,
 samples }` with 1–10 samples of at most 20,000 characters each. The route applies the same checks as
