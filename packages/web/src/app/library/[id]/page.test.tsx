@@ -442,6 +442,23 @@ describe('the workspace tabs', () => {
     expect(screen.getByText('Viewing v2 — choose Edit to change it')).toBeTruthy();
   });
 
+  it('labels a draft’s current version "current", never "active"', async () => {
+    await renderPage();
+    expect((await screen.findAllByText(/v1 · current/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/· active/)).toBeNull();
+  });
+
+  it('keeps "active" for the version an active workflow runs', async () => {
+    hooks.template.status = 'ACTIVE';
+    try {
+      await renderPage();
+      expect((await screen.findAllByText(/v1 · active/)).length).toBeGreaterThan(0);
+      expect(screen.queryByText(/· current/)).toBeNull();
+    } finally {
+      hooks.template.status = 'DRAFT';
+    }
+  });
+
   it('says who edits the workflow when the caller cannot', async () => {
     hooks.canWrite = false;
     hooks.canShell = false;
