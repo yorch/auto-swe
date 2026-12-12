@@ -248,6 +248,21 @@ export const userRoutes: FastifyPluginAsync = async (fastify) => {
         entityType: 'User',
       });
 
+      // The same default-team enrolment /invite does, which the form promises: without it the
+      // account signs in to an empty dashboard with no team to submit work under. Soft-fails if
+      // the team does not exist.
+      const { defaultTeamSlug } = await resolveWorkflowDefaults();
+      const defaultTeam = await fastify.prisma.team.findUnique({
+        where: { slug: defaultTeamSlug },
+      });
+      if (defaultTeam) {
+        await enrollDefaultTeam(fastify.prisma, defaultTeam, user.id, actor.sub).catch(
+          (err: unknown) => {
+            request.log.warn({ err, userId: user.id }, 'default-team enrolment failed (non-fatal)');
+          }
+        );
+      }
+
       return reply.status(201).send({
         data: {
           ...user,
