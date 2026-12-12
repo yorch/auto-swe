@@ -310,6 +310,11 @@ const CreateTemplateBody = z.object({
   kind: z.enum(['review', 'automation']).nullable().optional(),
   name: z.string().min(1).max(120),
   spec: z.unknown(),
+  /**
+   * DRAFT keeps a template out of launch until someone activates it (the dashboard's blank
+   * workflow, whose only step is a placeholder). Omitted, a created template is ACTIVE.
+   */
+  status: z.enum(['ACTIVE', 'DRAFT']).optional(),
   teamId: z.string().uuid().nullable().optional(),
   workspaceProvider: WorkspaceProviderTypeSchema.nullable().optional(),
 });
@@ -1425,7 +1430,7 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
           kind: request.body.kind,
           name,
           specJson: parsed as object,
-          status: 'ACTIVE',
+          status: request.body.status ?? 'ACTIVE',
           teamId: teamId ?? null,
           workspaceProvider: workspaceProvider ?? 'git_repo',
         });

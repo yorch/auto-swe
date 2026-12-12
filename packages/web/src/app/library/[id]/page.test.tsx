@@ -425,9 +425,21 @@ describe('the workspace tabs', () => {
 
   it('says what editing will do only while editing', async () => {
     await renderPage();
-    expect(screen.getByText(/^Read only/)).toBeTruthy();
+    // Someone who can edit is never told the workflow is read only.
+    expect(screen.queryByText(/^Read only/)).toBeNull();
+    expect(screen.getByText('Viewing v1 — choose Edit to change it')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
     expect(await screen.findByText('Editing v1 — saves as a new version')).toBeTruthy();
+  });
+
+  // A blank draft's v1 is a placeholder: opening on it made Activate put the placeholder live.
+  it('opens a draft on its newest version, not the placeholder it started from', async () => {
+    hooks.template.versions = [
+      { createdAt: '2026-01-01T00:00:00.000Z', version: 1 },
+      { createdAt: '2026-01-02T00:00:00.000Z', version: 2 },
+    ];
+    await renderPage();
+    expect(screen.getByText('Viewing v2 — choose Edit to change it')).toBeTruthy();
   });
 
   it('says who edits the workflow when the caller cannot', async () => {
@@ -483,6 +495,7 @@ describe('the selected version failing to load', () => {
   it('says so when the workflow has no version, instead of loading forever', async () => {
     const activeVersion = hooks.template.activeVersion;
     hooks.template.activeVersion = null as never;
+    hooks.template.versions = [];
     hooks.versionQuery.undefined = true;
     try {
       await renderPage();

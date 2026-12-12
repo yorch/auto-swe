@@ -758,6 +758,22 @@ describe('workflow-templates routes', () => {
     expect(audits[0]).toMatchObject({ action: 'CREATE', entityType: 'WorkflowTemplate' });
   });
 
+  it('creates a draft when asked, kept out of launch until activated', async () => {
+    const res = await app.inject({
+      headers: { authorization: 'Bearer x' },
+      method: 'POST',
+      payload: {
+        name: 'blank-draft',
+        spec: VALID_SPEC,
+        status: 'DRAFT',
+        teamId: 'a1b2c3d4-1234-4567-89ab-cdef01234567',
+      },
+      url: '/api/v1/workflow-templates',
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().data.status).toBe('DRAFT');
+  });
+
   it.each(['review', 'automation', null])('creates and updates kind %s', async (kind) => {
     const created = await app.inject({
       headers: { authorization: 'Bearer x' },

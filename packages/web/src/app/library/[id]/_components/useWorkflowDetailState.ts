@@ -57,28 +57,38 @@ function isRejection(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 400 || err.status === 422);
 }
 
+/** Each schema issue with the field it is about (`nodes.approve.onTimeout: …`), one per line. */
 function formatSpecError(err: unknown): string {
   if (err instanceof Error && 'issues' in err) {
-    const issues = (err as { issues?: Array<{ message?: string }> }).issues ?? [];
-    const all = issues.map((i) => i.message).filter((m): m is string => !!m);
+    const issues =
+      (err as { issues?: Array<{ message?: string; path?: PropertyKey[] }> }).issues ?? [];
+    const all = issues
+      .filter((i) => !!i.message)
+      .map((i) => {
+        const path = (i.path ?? []).map(String).join('.');
+        return path ? `${path}: ${i.message}` : (i.message as string);
+      });
     return all.length > 0 ? all.join('\n') : err.message;
   }
   return errMsg(err, 'invalid spec');
 }
 
-function tryParseSpec(
-  json: string
-): { ok: true; spec: WorkflowSpec } | { ok: false; error: string } {
+export type SpecParseResult =
+  | { ok: true; spec: WorkflowSpec }
+  /** `syntax`: the text is not JSON; `schema`: it is JSON but not a valid workflow. */
+  | { ok: false; error: string; kind: 'syntax' | 'schema' };
+
+export function tryParseSpec(json: string): SpecParseResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
   } catch (err) {
-    return { error: errMsg(err, 'invalid JSON'), ok: false };
+    return { error: errMsg(err, 'invalid JSON'), kind: 'syntax', ok: false };
   }
   try {
     return { ok: true, spec: parseWorkflowSpec(parsed) };
   } catch (err) {
-    return { error: formatSpecError(err), ok: false };
+    return { error: formatSpecError(err), kind: 'schema', ok: false };
   }
 }
 
@@ -107,7 +117,17 @@ export function useWorkflowDetailState(params: Promise<{ id: string }>) {
     setSaveWarnings([]);
     setSelectedVersionRaw(version);
   }, []);
-  const effectiveVersion = selectedVersion ?? template?.activeVersion ?? null;
+  // A draft runs nowhere, so the version being worked on is its newest one: opening it on the
+  // first (the blank placeholder) made Activate put the placeholder live instead of the work.
+  const newestVersion = template?.versions.reduce<number | null>(
+    (max, v) => (max === null || v.version > max ? v.version : max),
+    null
+  );
+  const defaultVersion =
+    template?.status === 'DRAFT'
+      ? (newestVersion ?? template.activeVersion)
+      : template?.activeVersion;
+  const effectiveVersion = selectedVersion ?? defaultVersion ?? null;
   // The newest version this page knew of when it loaded the template. The server check compares it
   // with the template's newest version, so it reports versions saved since (another tab, another
   // person) and not drafts that were already above the active version, nor an old version the

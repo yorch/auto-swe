@@ -197,6 +197,8 @@ describe('Workflow library', () => {
     await waitFor(() => expect(idle.mutateAsync).toHaveBeenCalled());
     expect(idle.mutateAsync.mock.calls[0]?.[0]).toMatchObject({
       name: 'my-flow',
+      // A placeholder step only: a draft, not a launchable workflow.
+      status: 'DRAFT',
       teamId: 'team-2',
     });
   });

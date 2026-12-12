@@ -212,6 +212,8 @@ function NewTemplateModal({
         description: blankDescription.trim() || undefined,
         name: trimmed,
         spec,
+        // Its one step is a placeholder: a draft until someone builds it out and activates it.
+        status: 'DRAFT',
         teamId: selectedTeamId || undefined,
       });
       const data = (result as { data: { id: string } }).data;

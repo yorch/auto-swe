@@ -76,6 +76,8 @@ export function useCreateWorkflowTemplate() {
       description?: string;
       teamId?: string | null;
       spec: unknown;
+      /** Omitted, the gateway creates the template ACTIVE. */
+      status?: 'ACTIVE' | 'DRAFT';
     }) => api.post<{ data: WorkflowTemplateSummary }>('/api/v1/workflow-templates', body),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['workflow-templates'] }),
   });
