@@ -169,11 +169,32 @@ export async function runWithExitCodes(fn: () => Promise<number>): Promise<numbe
   } catch (err) {
     if (err instanceof GatewayError) {
       process.stderr.write(`${err.code}: ${err.message}\n`);
+      const hint = scopeHint(err);
+      if (hint) {
+        process.stderr.write(`${hint}\n`);
+      }
       return 2;
     }
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
   }
+}
+
+/**
+ * What to do about a refusal caused by the token's scopes rather than the user's permissions. The
+ * gateway's message already names the scope; this says how to get a token that carries it.
+ */
+export function scopeHint(err: GatewayError): string | undefined {
+  if (err.statusCode !== 403) {
+    return undefined;
+  }
+  if (err.code === 'INSUFFICIENT_SCOPE') {
+    return 'AUTO_SWE_TOKEN is a scoped token without that scope: create one that carries it (auto-swe tokens create <name> --scopes=…) or use a token with full access.';
+  }
+  if (err.code === 'SCOPED_TOKEN_NOT_ALLOWED') {
+    return 'AUTO_SWE_TOKEN is a scoped token, and no scope covers this command: use a token with full access.';
+  }
+  return undefined;
 }
 
 function safeParseJson(text: string): unknown {

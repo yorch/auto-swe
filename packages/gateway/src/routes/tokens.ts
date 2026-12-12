@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { PERSONAL_TOKEN_SCOPES } from '@auto-swe/shared/types/api';
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -18,6 +19,10 @@ import { PAT_PREFIX, requireAuth, requireUser } from '../plugins/auth.js';
  *   POST   /api/v1/auth/tokens         — issue (returns plaintext exactly once)
  *   GET    /api/v1/auth/tokens         — list own (no plaintext)
  *   DELETE /api/v1/auth/tokens/:id     — revoke
+ *
+ * A token issued with `scopes` is admitted only to the routes one of them covers, as its owner
+ * (`lib/patScopes.ts`); none, or an empty list, is the owner's full access. No scope admits these
+ * routes, so a scoped token can neither list, issue nor revoke tokens.
  */
 
 const PAT_BYTES = 32;
@@ -26,6 +31,8 @@ const CreateTokenBody = z.object({
   /** Days until expiry. Omit for non-expiring (max 365). */
   expiresInDays: z.number().int().min(1).max(365).optional(),
   name: z.string().min(1).max(120),
+  /** Narrow the token to these scopes. Omit, or send `[]`, for its owner's full access. */
+  scopes: z.array(z.enum(PERSONAL_TOKEN_SCOPES)).max(16).optional(),
 });
 
 const TokenIdParam = z.object({ id: z.string().uuid() });
@@ -56,6 +63,7 @@ export const tokenRoutes: FastifyPluginAsync = async (fastify) => {
         name: true,
         prefix: true,
         revokedAt: true,
+        scopes: true,
       },
       where: { userId: user.sub },
     });
@@ -72,6 +80,8 @@ export const tokenRoutes: FastifyPluginAsync = async (fastify) => {
     async (request, reply) => {
       const user = requireUser(request);
       const { name, expiresInDays } = request.body;
+      // Stored in the catalog's order, once each, so the same choice always reads the same.
+      const scopes = PERSONAL_TOKEN_SCOPES.filter((s) => request.body.scopes?.includes(s));
       const plaintext = generateToken();
       const tokenHash = fastify.auth.hashToken(plaintext);
       const prefix = tokenPrefix(plaintext);
@@ -83,6 +93,7 @@ export const tokenRoutes: FastifyPluginAsync = async (fastify) => {
           expiresAt,
           name,
           prefix,
+          scopes,
           tokenHash,
           userId: user.sub,
         },
@@ -95,6 +106,7 @@ export const tokenRoutes: FastifyPluginAsync = async (fastify) => {
           id: created.id,
           name: created.name,
           prefix: created.prefix,
+          scopes: created.scopes,
           userId: created.userId,
         }),
         entityId: created.id,
@@ -110,6 +122,7 @@ export const tokenRoutes: FastifyPluginAsync = async (fastify) => {
           id: created.id,
           name: created.name,
           prefix: created.prefix,
+          scopes: created.scopes,
           token: plaintext,
         },
       });
@@ -150,6 +163,7 @@ export const tokenRoutes: FastifyPluginAsync = async (fastify) => {
           name: updated.name,
           prefix: updated.prefix,
           revokedAt: updated.revokedAt,
+          scopes: updated.scopes,
           userId: updated.userId,
         }),
         before: safePatAuditFields({
@@ -158,6 +172,7 @@ export const tokenRoutes: FastifyPluginAsync = async (fastify) => {
           name: existing.name,
           prefix: existing.prefix,
           revokedAt: existing.revokedAt,
+          scopes: existing.scopes,
           userId: existing.userId,
         }),
         entityId: updated.id,

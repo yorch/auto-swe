@@ -54,6 +54,9 @@ interface RequestOpts {
   prisma?: Record<string, unknown>;
   /** The route's `config`, as `request.routeOptions.config` carries it. */
   config?: Record<string, unknown>;
+  /** The request's method and the route's registered URL pattern. */
+  method?: string;
+  url?: string;
 }
 
 function makeRequest(opts: RequestOpts = {}): FastifyRequest {
@@ -68,8 +71,9 @@ function makeRequest(opts: RequestOpts = {}): FastifyRequest {
   const request = {
     headers: opts.authorization ? { authorization: opts.authorization } : {},
     log: { warn: vi.fn() },
+    method: opts.method ?? 'GET',
     params: opts.params ?? {},
-    routeOptions: { config: opts.config ?? {} },
+    routeOptions: { config: opts.config ?? {}, url: opts.url },
     server: { auth, prisma: opts.prisma ?? {} },
   };
   return request as unknown as FastifyRequest;
@@ -204,6 +208,7 @@ describe('requireAuth — PAT (ats_ prefix) path', () => {
       expiresAt: null,
       id: 'pat-1',
       revokedAt: null,
+      scopes: [],
       user: { id: 'user-9', isActive: true, role: 'ENGINEER' },
     });
     const update = vi.fn().mockResolvedValue({});
@@ -491,7 +496,7 @@ describe('requireAuth — service principal tokens', () => {
     ).not.toThrow();
   });
 
-  it("leaves a person's token alone: scopes are ignored and the route needs no opt-in", async () => {
+  it("leaves an unscoped person's token alone: the route needs no opt-in", async () => {
     const { reply, request } = await call(
       {
         expiresAt: null,
@@ -506,6 +511,150 @@ describe('requireAuth — service principal tokens', () => {
     expect(reply.statusCode).toBeUndefined();
     expect(request.user).toMatchObject({ sub: 'user-9' });
     expect(request.principal).toBeUndefined();
+  });
+});
+
+// ─── requireAuth: a person's token with scopes ──────────────────────────────
+
+describe("requireAuth — a person's scoped token", () => {
+  function personToken(scopes: string[], role = 'ENGINEER') {
+    return {
+      expiresAt: null,
+      id: 'pat-2',
+      revokedAt: null,
+      scopes,
+      servicePrincipal: null,
+      user: { id: 'user-7', isActive: true, role },
+    };
+  }
+
+  async function call(
+    row: unknown,
+    route: { method: string; url: string; config?: Record<string, unknown> },
+    options = {}
+  ) {
+    const request = makeRequest({
+      authorization: 'Bearer ats_person',
+      config: route.config ?? {},
+      method: route.method,
+      prisma: {
+        apiToken: {
+          findUnique: vi.fn().mockResolvedValue(row),
+          update: vi.fn().mockResolvedValue({}),
+        },
+      },
+      url: route.url,
+    });
+    const reply = makeReply();
+    await requireAuth(options)(request, reply as unknown as FastifyReply);
+    return { reply, request };
+  }
+
+  const launchRoute = {
+    config: { serviceScopes: ['runs:launch'] },
+    method: 'POST',
+    url: '/api/v1/workflow-templates/:id/runs',
+  };
+
+  it('an unscoped token keeps its full access on a route no scope covers', async () => {
+    const { reply, request } = await call(personToken([]), {
+      method: 'POST',
+      url: '/api/v1/auth/tokens',
+    });
+    expect(reply.statusCode).toBeUndefined();
+    expect(request.user).toMatchObject({ sub: 'user-7' });
+    expect(request.authMethod).toBe('pat');
+  });
+
+  it('admits a scoped token on a route that declares its scope, as the person', async () => {
+    const { reply, request } = await call(personToken(['runs:launch']), launchRoute);
+    expect(reply.statusCode).toBeUndefined();
+    expect(request.user).toMatchObject({ role: 'ENGINEER', sub: 'user-7' });
+    expect(request.principal).toBeUndefined();
+    expect(request.authMethod).toBe('pat');
+  });
+
+  it('refuses a route that declares a scope the token lacks, naming the scope', async () => {
+    const { reply, request } = await call(personToken(['runs:read']), launchRoute);
+    expect(reply.statusCode).toBe(403);
+    expect(reply.body).toMatchObject({
+      error: {
+        code: 'INSUFFICIENT_SCOPE',
+        details: { acceptedScopes: ['runs:launch'] },
+        message: expect.stringContaining('runs:launch'),
+      },
+    });
+    expect(request.user).toBeUndefined();
+  });
+
+  it('refuses a route that opted in to no scope, whatever the token carries', async () => {
+    const every = ['read', 'runs:launch', 'runs:agent', 'runs:read', 'runs:cancel'];
+    const { reply } = await call(personToken(every), {
+      method: 'POST',
+      url: '/api/v1/work-requests',
+    });
+    expect(reply.statusCode).toBe(403);
+    expect(errorCode(reply)).toBe('SCOPED_TOKEN_NOT_ALLOWED');
+  });
+
+  it('cannot list, issue or revoke tokens, even holding every scope', async () => {
+    const every = ['read', 'runs:launch', 'runs:agent', 'runs:read', 'runs:cancel'];
+    for (const [method, url] of [
+      ['GET', '/api/v1/auth/tokens'],
+      ['POST', '/api/v1/auth/tokens'],
+      ['DELETE', '/api/v1/auth/tokens/:id'],
+      ['POST', '/api/v1/teams/:teamId/service-principals/:id/tokens'],
+      ['GET', '/api/v1/platform/access-tokens'],
+    ] as const) {
+      const { reply } = await call(personToken(every), { method, url });
+      expect(reply.statusCode, `${method} ${url}`).toBe(403);
+    }
+  });
+
+  it('read admits a GET the assistant may read, and nothing that writes', async () => {
+    const get = await call(personToken(['read']), { method: 'GET', url: '/api/v1/campaigns' });
+    expect(get.reply.statusCode).toBeUndefined();
+    expect(get.request.user).toMatchObject({ sub: 'user-7' });
+
+    const head = await call(personToken(['read']), { method: 'HEAD', url: '/api/v1/campaigns' });
+    expect(head.reply.statusCode).toBeUndefined();
+
+    const post = await call(personToken(['read']), launchRoute);
+    expect(post.reply.statusCode).toBe(403);
+    expect(errorCode(post.reply)).toBe('INSUFFICIENT_SCOPE');
+  });
+
+  it('read refuses a GET the assistant may not read: a stream, or an unlisted route', async () => {
+    for (const url of ['/api/v1/human-steps/stream', '/api/v1/not-a-listed-route']) {
+      const { reply } = await call(personToken(['read']), { method: 'GET', url });
+      expect(reply.statusCode, url).toBe(403);
+      expect(errorCode(reply)).toBe('SCOPED_TOKEN_NOT_ALLOWED');
+    }
+  });
+
+  it("still applies the owner's own permissions: a scope never widens", async () => {
+    const { reply } = await call(
+      personToken(['runs:read']),
+      {
+        config: { serviceScopes: ['runs:read'] },
+        method: 'GET',
+        url: '/api/v1/workflow-runs/:id',
+      },
+      { capability: 'platform.users.manage' }
+    );
+    expect(reply.statusCode).toBe(403);
+    expect(reply.body).toMatchObject({
+      error: { code: 'FORBIDDEN', missing: 'platform.users.manage' },
+    });
+  });
+
+  it('a stored scope this build does not know grants nothing and never means full access', async () => {
+    const { reply } = await call(personToken(['admin:everything']), {
+      method: 'GET',
+      url: '/api/v1/campaigns',
+    });
+    expect(reply.statusCode).toBe(403);
+    expect(errorCode(reply)).toBe('INSUFFICIENT_SCOPE');
   });
 });
 

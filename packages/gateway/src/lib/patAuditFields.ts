@@ -24,7 +24,10 @@ export function safePatAuditFields(row: {
     userId: row.userId,
     ...(row.servicePrincipalId
       ? { scopes: row.scopes ?? [], servicePrincipalId: row.servicePrincipalId }
-      : {}),
+      : // A person's token records its scopes only when it has some; none is full access.
+        row.scopes?.length
+        ? { scopes: row.scopes }
+        : {}),
   };
 }
 

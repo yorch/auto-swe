@@ -39,6 +39,7 @@ import {
 import { assertHandlerChecked, enforceCapability } from '../lib/authz.js';
 import { MCP_BRIDGE_HEADER } from '../lib/mcp/bridge.js';
 import { MCP_SCOPE_ADMIN, MCP_SCOPE_READ, MCP_SCOPE_WRITE } from '../lib/mcpOAuth.js';
+import { admitScopedPat } from '../lib/patScopes.js';
 
 // ── JWT Configuration ──
 
@@ -200,7 +201,8 @@ declare module 'fastify' {
      * Opt a route in to service principal tokens: the scopes a service token must carry to call
      * it. A route that does not declare this answers a service token with 401
      * `SERVICE_TOKEN_NOT_ALLOWED`, so a new route is closed to machines until someone decides
-     * otherwise. A user's token and session ignore it.
+     * otherwise. A personal access token created with scopes is admitted by the same declaration
+     * (`lib/patScopes.ts`), still as its owner; an unscoped user token and a session ignore it.
      */
     serviceScopes?: readonly ServiceTokenScope[];
   }
@@ -590,7 +592,8 @@ const SCOPE_SET: ReadonlySet<string> = new Set(SERVICE_TOKEN_SCOPES);
  * Resolve a `ats_*` token. A personal access token becomes a synthesized `JwtPayload`, so
  * downstream RBAC behaves identically to JWT auth; a service principal's token becomes a
  * {@link ServicePrincipalCaller}, never a user. Throws {@link PatAuthError} with a typed code on
- * rejection; the caller maps it to a 401 response.
+ * rejection; the caller maps it to a 401 response. A person's token comes back with its stored
+ * scopes: empty is its owner's full access, anything else is judged by `admitScopedPat`.
  *
  * A service token is refused when it is revoked or expired (every service token has an expiry),
  * or when its principal is disabled, its team inactive or its team's organization inactive.
@@ -598,7 +601,7 @@ const SCOPE_SET: ReadonlySet<string> = new Set(SERVICE_TOKEN_SCOPES);
 async function verifyPatPayload(
   request: FastifyRequest,
   token: string
-): Promise<{ user: JwtPayload } | { principal: ServicePrincipalCaller }> {
+): Promise<{ user: JwtPayload; scopes: string[] } | { principal: ServicePrincipalCaller }> {
   const hash = request.server.auth.hashToken(token);
   const pat = await request.server.prisma.apiToken
     .findUnique({
@@ -660,6 +663,9 @@ async function verifyPatPayload(
   }
   const now = Math.floor(Date.now() / 1000);
   return {
+    // As stored: a non-empty list makes the token scoped even when no entry is one this build
+    // knows, so an unknown value narrows to nothing rather than widening to full access.
+    scopes: pat.scopes,
     user: {
       exp: now + 60,
       iat: now,
@@ -1664,6 +1670,22 @@ export function requireAuth(options: RBACOptions = {}) {
             const resolved = await verifyPatPayload(request, token);
             if ('principal' in resolved) {
               return admitServicePrincipal(request, reply, resolved.principal, options);
+            }
+            if (resolved.scopes.length > 0) {
+              const verdict = admitScopedPat(resolved.scopes, {
+                method: request.method,
+                serviceScopes: request.routeOptions.config?.serviceScopes,
+                url: request.routeOptions.url,
+              });
+              if (!verdict.ok) {
+                return reply.status(403).send({
+                  error: {
+                    code: verdict.code,
+                    details: { acceptedScopes: verdict.acceptedScopes },
+                    message: verdict.message,
+                  },
+                });
+              }
             }
             payload = resolved.user;
             method = 'pat';

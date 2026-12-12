@@ -1,10 +1,12 @@
 'use client';
 
+import { PERSONAL_TOKEN_SCOPES, type PersonalTokenScope } from '@auto-swe/shared/types/api';
 import { useState } from 'react';
 import { ActionMenu } from '@/components/ui/ActionMenu';
 import { Alert } from '@/components/ui/Alert';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { DataTable } from '@/components/ui/DataTable';
@@ -13,6 +15,7 @@ import { Icon } from '@/components/ui/Icon';
 import { Input } from '@/components/ui/Input';
 import { Modal, ModalFooter } from '@/components/ui/Modal';
 import { QueryBoundary } from '@/components/ui/QueryBoundary';
+import { RadioGroup } from '@/components/ui/RadioGroup';
 import {
   type PatCreated,
   useCreatePat,
@@ -44,6 +47,17 @@ function TokenStatus({ revoked, expired }: { revoked: boolean; expired: boolean 
     </Badge>
   );
 }
+
+/** What each scope admits, always within what the token's owner may do. */
+const SCOPE_HINTS: Record<PersonalTokenScope, string> = {
+  read: 'Read what you can see: runs, templates, teams and the rest of the API’s plain reads. No token or secret listings',
+  'runs:agent': 'Start agent runs, and orchestrations, with any prompt you could give',
+  'runs:cancel': 'Cancel runs you may cancel',
+  'runs:launch': 'Launch workflow templates you may launch',
+  'runs:read': 'List and read runs, their activity and transcripts',
+};
+
+type Access = 'full' | 'scoped';
 
 /** A relative time with the exact one on hover, or a muted dash. */
 function When({ value, empty = '—' }: { value: string | null | undefined; empty?: string }) {
@@ -78,6 +92,8 @@ export function AccessTokensSection() {
   const [expiresInDays, setExpiresInDays] = useState<string>('90');
   const [error, setError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | undefined>();
+  const [access, setAccess] = useState<Access>('full');
+  const [scopes, setScopes] = useState<PersonalTokenScope[]>([]);
   const [showRevoked, setShowRevoked] = useState(false);
   const [revealed, setRevealed] = useState<PatCreated | null>(null);
   const [revoking, setRevoking] = useState<{ id: string; name: string } | null>(null);
@@ -92,15 +108,22 @@ export function AccessTokensSection() {
       return;
     }
     setNameError(undefined);
+    if (access === 'scoped' && scopes.length === 0) {
+      setError('Choose at least one scope, or give the token full access.');
+      return;
+    }
     try {
       const days = expiresInDays.trim() ? Number(expiresInDays) : undefined;
       const res = await create.mutateAsync({
         expiresInDays: days && Number.isFinite(days) ? days : undefined,
         name: name.trim(),
+        ...(access === 'scoped' ? { scopes } : {}),
       });
       setRevealed(res.data);
       setName('');
       setExpiresInDays('90');
+      setAccess('full');
+      setScopes([]);
       setCreating(false);
     } catch (err) {
       setError(errMsg(err, 'Failed to create token'));
@@ -190,6 +213,16 @@ export function AccessTokensSection() {
                   secondary: (t) => <code className="font-mono">{t.prefix}…</code>,
                 },
                 {
+                  cell: (t) =>
+                    t.scopes?.length ? (
+                      <span className="font-mono text-xs text-paper-300">{t.scopes.join(' ')}</span>
+                    ) : (
+                      <span className="text-sm text-paper-400">Full access</span>
+                    ),
+                  header: 'Access',
+                  id: 'access',
+                },
+                {
                   cell: (t) => (
                     <span className="text-sm text-paper-400">
                       <When value={t.createdAt} />
@@ -242,7 +275,10 @@ export function AccessTokensSection() {
         title="New API token"
       >
         <form className="space-y-5" noValidate onSubmit={handleCreate}>
-          <Alert variant="info">A token can do everything you can. Keep it secret.</Alert>
+          <Alert variant="info">
+            A token with full access can do everything you can. For CI and scripts, choose only the
+            scopes the job needs. Keep it secret either way.
+          </Alert>
           <Input
             autoFocus
             error={nameError}
@@ -271,6 +307,48 @@ export function AccessTokensSection() {
             type="number"
             value={expiresInDays}
           />
+          <RadioGroup<Access>
+            legend="Access"
+            name="token-access"
+            onChange={(v) => {
+              setAccess(v);
+              setError(null);
+            }}
+            options={[
+              {
+                description: 'Everything you can do, including managing your tokens.',
+                label: 'Full access',
+                value: 'full',
+              },
+              {
+                description:
+                  'Only the calls the scopes below cover, and never more than you can do. Recommended for CI.',
+                label: 'Specific scopes',
+                value: 'scoped',
+              },
+            ]}
+            value={access}
+          />
+          {access === 'scoped' && (
+            <fieldset className="space-y-2">
+              <legend className="label-mono mb-2">Scopes</legend>
+              {PERSONAL_TOKEN_SCOPES.map((scope) => (
+                <Checkbox
+                  checked={scopes.includes(scope)}
+                  hint={SCOPE_HINTS[scope]}
+                  key={scope}
+                  label={<span className="font-mono text-sm">{scope}</span>}
+                  onChange={(e) =>
+                    setScopes(
+                      e.target.checked
+                        ? PERSONAL_TOKEN_SCOPES.filter((s) => s === scope || scopes.includes(s))
+                        : scopes.filter((s) => s !== scope)
+                    )
+                  }
+                />
+              ))}
+            </fieldset>
+          )}
           {error && <Alert variant="error">{error}</Alert>}
           <ModalFooter
             isPending={create.isPending}

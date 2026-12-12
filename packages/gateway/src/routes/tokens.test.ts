@@ -111,6 +111,68 @@ describe('tokenRoutes', () => {
     expect(lastCall?.data.expiresAt).toBeInstanceOf(Date);
   });
 
+  it('POST without scopes issues a full-access token: an empty scope list', async () => {
+    ctx.mockPrisma.apiToken.create.mockResolvedValueOnce({
+      createdAt: new Date(),
+      expiresAt: null,
+      id: 'pat-3',
+      name: 'laptop',
+      prefix: 'ats_zzzzzzzz',
+      scopes: [],
+      userId: 'user-1',
+    });
+    const res = await ctx.app.inject({
+      headers: AUTH_HEADER,
+      method: 'POST',
+      payload: { name: 'laptop' },
+      url: '/api/v1/auth/tokens',
+    });
+    expect(res.statusCode).toBe(201);
+    expect(ctx.mockPrisma.apiToken.create.mock.calls.at(-1)?.[0]?.data.scopes).toEqual([]);
+    expect(JSON.parse(res.payload).data.scopes).toEqual([]);
+    const audit = ctx.mockPrisma.configAuditLog.create.mock.calls.at(-1)?.[0];
+    expect(JSON.stringify(audit)).not.toContain('"scopes"');
+  });
+
+  it('POST stores the chosen scopes once each, returns them and audits them', async () => {
+    ctx.mockPrisma.apiToken.create.mockImplementationOnce(
+      async ({ data }: { data: Record<string, unknown> }) => ({
+        createdAt: new Date(),
+        expiresAt: null,
+        id: 'pat-4',
+        name: data.name,
+        prefix: data.prefix,
+        scopes: data.scopes,
+        userId: 'user-1',
+      })
+    );
+    const res = await ctx.app.inject({
+      headers: AUTH_HEADER,
+      method: 'POST',
+      payload: { name: 'ci', scopes: ['runs:read', 'runs:launch', 'runs:read'] },
+      url: '/api/v1/auth/tokens',
+    });
+    expect(res.statusCode).toBe(201);
+    expect(ctx.mockPrisma.apiToken.create.mock.calls.at(-1)?.[0]?.data.scopes).toEqual([
+      'runs:launch',
+      'runs:read',
+    ]);
+    expect(JSON.parse(res.payload).data.scopes).toEqual(['runs:launch', 'runs:read']);
+    const audit = ctx.mockPrisma.configAuditLog.create.mock.calls.at(-1)?.[0];
+    expect(JSON.stringify(audit)).toContain('runs:launch');
+  });
+
+  it('POST refuses a scope it does not know', async () => {
+    const res = await ctx.app.inject({
+      headers: AUTH_HEADER,
+      method: 'POST',
+      payload: { name: 'ci', scopes: ['admin'] },
+      url: '/api/v1/auth/tokens',
+    });
+    expect(res.statusCode).toBe(400);
+    expect(ctx.mockPrisma.apiToken.create).not.toHaveBeenCalled();
+  });
+
   it('GET lists only the requester’s tokens (no plaintext)', async () => {
     ctx.mockPrisma.apiToken.findMany.mockResolvedValueOnce([
       {
@@ -121,6 +183,7 @@ describe('tokenRoutes', () => {
         name: 'a',
         prefix: 'ats_aaaaaaaa',
         revokedAt: null,
+        scopes: ['read'],
       },
     ]);
     const res = await ctx.app.inject({
@@ -133,6 +196,7 @@ describe('tokenRoutes', () => {
     expect(body.data).toHaveLength(1);
     expect(body.data[0]).not.toHaveProperty('token');
     expect(body.data[0]).not.toHaveProperty('tokenHash');
+    expect(body.data[0].scopes).toEqual(['read']);
     const whereArg = ctx.mockPrisma.apiToken.findMany.mock.calls.at(-1)?.[0];
     expect(whereArg?.where).toEqual({ userId: 'user-1' });
   });
