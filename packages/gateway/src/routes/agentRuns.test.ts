@@ -54,6 +54,12 @@ import { resetMcpWriteRateLimit } from '../lib/mcpWriteGuard.js';
 import { requireAuth, requireCaller } from '../plugins/auth.js';
 import { agentRunRoutes } from './agentRuns.js';
 
+// The model settings are per test; nothing carries over between them.
+afterEach(() => {
+  delete cfg.settings['models.selectableAllowlist'];
+  delete cfg.settings['workspace.agentRunRuntime'];
+});
+
 const USER = 'user-1';
 const REPO = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const TEMPLATE = 'tttttttt-1111-4111-8111-tttttttttttt';
@@ -66,7 +72,9 @@ interface State {
   sharedMembers: string[];
   role: string;
   installationActive: boolean;
-  agents: Array<{ scope: string; version: number }>;
+  agents: Array<Record<string, unknown> & { scope: string; version: number }>;
+  /** Rows answered for a named key instead of `agents` (the adversary, a model parent). */
+  agentsByKey: Record<string, Array<Record<string, unknown>>>;
   templateInstalled: boolean;
   inFlight: Array<{ teamId: string; workflowId: string }>;
   /** Per workflow id: `finished` or `down`; anything else is running. */
@@ -105,6 +113,7 @@ describe('POST /api/v1/agent-runs', () => {
     cfg.settings['workspace.agentRunMaxWallClockSeconds'] = 1800;
     s = {
       agents: [{ scope: 'GLOBAL', version: 3 }],
+      agentsByKey: {},
       closed: [],
       inFlight: [],
       installationActive: true,
@@ -181,9 +190,10 @@ describe('POST /api/v1/agent-runs', () => {
         },
       },
       agent: {
-        findMany: async (args: Record<string, unknown>) => {
+        findMany: async (args: { where: { key?: unknown } }) => {
           agentQueries.push(args);
-          return s.agents;
+          const key = args.where.key;
+          return typeof key === 'string' && s.agentsByKey[key] ? s.agentsByKey[key] : s.agents;
         },
       },
       auditLog: { create: async () => ({}) },
@@ -290,6 +300,24 @@ describe('POST /api/v1/agent-runs', () => {
         repoId: REPO,
       })
     );
+    // The same, with a model and an adversary on the input: the seam must not pass them through.
+    app.post(
+      '/__orchestration-child-with-models',
+      { onRequest: requireAuth() },
+      async (request, reply) =>
+        createAgentRunLauncher(app)(request, reply, {
+          adversary: { model: 'openai/gpt-6-luna', rounds: 9 },
+          agent: 'contentWriter',
+          budgetTier: 'STANDARD',
+          caller: requireCaller(request),
+          deliver: 'none',
+          idempotencyKey: 'orch:turn-2',
+          model: 'not-allowed/model',
+          orchestration: seam,
+          prompt: 'look around',
+          repoId: REPO,
+        })
+    );
     await app.ready();
   });
 
@@ -336,6 +364,7 @@ describe('POST /api/v1/agent-runs', () => {
     expect(events).toEqual(['runInput', 'ledger', 'start']);
     const body = res.json().data;
     expect(body.effective).toEqual({
+      adversary: null,
       deliver: 'none',
       egressPolicy: 'open',
       maxSteps: 50,
@@ -424,8 +453,13 @@ describe('POST /api/v1/agent-runs', () => {
     { maxSteps: 20 },
     { maxWallClockSeconds: 600 },
     { repoId: 'cccccccc-1111-4111-8111-cccccccccccc' },
+    { model: 'openai/gpt-6-luna' },
+    { adversary: { model: 'openai/gpt-6-luna' } },
+    { adversary: { rounds: 1 } },
   ])('refuses a bridged key reused with different inputs: %j', async (changed) => {
     const headers = { 'idempotency-key': 'agent-key-0001', 'x-test-mcp': '1' };
+    cfg.settings['models.selectableAllowlist'] = ['openai/gpt-6-luna'];
+    s.agents = [{ adversaryKey: 'adversarialReviewer', scope: 'GLOBAL', version: 3 }];
     const first = await post({}, headers);
     s.replayWorkRequestId = first.json().data.workRequestId;
     events.length = 0;
@@ -616,6 +650,223 @@ describe('POST /api/v1/agent-runs', () => {
     });
   });
 
+  describe('worker and adversary models', () => {
+    const LUNA = 'openai/gpt-6-luna';
+    const FLASH = 'deepseek/flash';
+    const payloadOf = () =>
+      (started.at(-1)?.input.request as { payload?: Record<string, unknown> } | undefined)
+        ?.payload ?? {};
+
+    beforeEach(() => {
+      cfg.settings['models.selectableAllowlist'] = [LUNA, FLASH];
+    });
+
+    it('carries a listed worker model into the payload and echoes it as effective', async () => {
+      const res = await post({ model: FLASH });
+      expect(res.statusCode).toBe(201);
+      expect(payloadOf()).toMatchObject({ model: FLASH });
+      expect(res.json().data.effective).toMatchObject({ adversary: null, model: FLASH });
+    });
+
+    it('omits the effective model when no override is asked for', async () => {
+      const res = await post({});
+      expect(res.json().data.effective).not.toHaveProperty('model');
+      expect(payloadOf()).not.toHaveProperty('model');
+      expect(payloadOf()).not.toHaveProperty('adversary');
+    });
+
+    it('refuses a worker model that is not on the allowlist, naming the spec and the setting', async () => {
+      const res = await post({ model: 'anthropic/claude-opus-5-5' });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('MODEL_NOT_ALLOWED');
+      expect(res.json().error.message).toContain('anthropic/claude-opus-5-5');
+      expect(res.json().error.message).toContain('models.selectableAllowlist');
+      expect(events).toEqual([]);
+    });
+
+    it('refuses any override when the allowlist is empty (the default)', async () => {
+      cfg.settings['models.selectableAllowlist'] = [];
+      expect((await post({ model: LUNA })).json().error.code).toBe('MODEL_NOT_ALLOWED');
+      expect((await post({ adversary: { model: LUNA } })).json().error.code).toBe(
+        'MODEL_NOT_ALLOWED'
+      );
+      expect(started).toEqual([]);
+    });
+
+    it('reads the allowlist with the repository owning team and organization', async () => {
+      const { resolveSettings } = await import('@auto-swe/shared/config');
+      await post({ model: LUNA });
+      expect(resolveSettings).toHaveBeenCalledWith(
+        expect.arrayContaining(['models.selectableAllowlist']),
+        expect.objectContaining({ orgId: 'org-1', teamId: 'team-1' })
+      );
+    });
+
+    it('rejects a malformed spec at the schema', async () => {
+      expect((await post({ model: 'no-slash' })).statusCode).toBe(400);
+      expect((await post({ adversary: { rounds: 9 } })).statusCode).toBe(400);
+      expect((await post({ adversary: { other: 1 } })).statusCode).toBe(400);
+    });
+
+    it("uses the version's pairing when the launch says nothing", async () => {
+      s.agents = [
+        { adversaryKey: 'adversarialReviewer', adversaryRounds: 3, scope: 'GLOBAL', version: 3 },
+      ];
+      const res = await post({});
+      expect(res.statusCode).toBe(201);
+      expect(res.json().data.effective.adversary).toEqual({
+        key: 'adversarialReviewer',
+        rounds: 3,
+      });
+      expect(payloadOf()).not.toHaveProperty('adversary');
+    });
+
+    it("resolves the version the run executes: an organization override's pairing wins", async () => {
+      s.agents = [
+        { adversaryKey: 'reviewer', adversaryRounds: 1, scope: 'GLOBAL', version: 3 },
+        {
+          adversaryKey: 'adversarialReviewer',
+          adversaryRounds: 4,
+          scope: 'ORGANIZATION',
+          version: 1,
+        },
+      ];
+      const res = await post({});
+      expect(res.json().data.effective.adversary).toEqual({
+        key: 'adversarialReviewer',
+        rounds: 4,
+      });
+    });
+
+    it('a pinned GLOBAL version uses that version and its pairing', async () => {
+      s.agents = [
+        { adversaryKey: null, scope: 'GLOBAL', version: 3 },
+        { adversaryKey: 'reviewer', adversaryRounds: 2, scope: 'GLOBAL', version: 2 },
+      ];
+      const pinned = await post({ agent: 'contentWriter@2' });
+      expect(pinned.json().data.effective.adversary).toEqual({ key: 'reviewer', rounds: 2 });
+      const latest = await post({ agent: 'contentWriter' });
+      expect(latest.json().data.effective.adversary).toBeNull();
+    });
+
+    it('an adversary model on an agent with no pairing adds adversarialReviewer at the default rounds', async () => {
+      const res = await post({ adversary: { model: LUNA } });
+      expect(res.statusCode).toBe(201);
+      expect(res.json().data.effective.adversary).toEqual({
+        key: 'adversarialReviewer',
+        model: LUNA,
+        rounds: 2,
+      });
+      expect(payloadOf()).toMatchObject({ adversary: { model: LUNA } });
+      // The adversary's key was looked up where the run resolves it.
+      expect(agentQueries.map((q) => (q.where as { key: string }).key)).toContain(
+        'adversarialReviewer'
+      );
+    });
+
+    it('refuses an adversary request on an agent with no pairing and no adversary model', async () => {
+      const res = await post({ adversary: { rounds: 1 } });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('ADVERSARY_NOT_LAUNCHABLE');
+      expect(res.json().error.message).toMatch(/no adversary; name an adversary model/i);
+      expect(started).toEqual([]);
+    });
+
+    it('refuses when adversarialReviewer is not active at global or organization scope', async () => {
+      s.agentsByKey.adversarialReviewer = [];
+      const res = await post({ adversary: { model: LUNA } });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('ADVERSARY_NOT_LAUNCHABLE');
+    });
+
+    it("refuses when the version's paired key is not launchable", async () => {
+      s.agents = [{ adversaryKey: 'securityReview', scope: 'GLOBAL', version: 3 }];
+      const res = await post({});
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('ADVERSARY_NOT_LAUNCHABLE');
+    });
+
+    it('lets a launch lower the rounds, never raise them', async () => {
+      s.agents = [
+        { adversaryKey: 'adversarialReviewer', adversaryRounds: 3, scope: 'GLOBAL', version: 3 },
+      ];
+      const lower = await post({ adversary: { rounds: 1 } });
+      expect(lower.statusCode).toBe(201);
+      expect(lower.json().data.effective.adversary).toEqual({
+        key: 'adversarialReviewer',
+        rounds: 1,
+      });
+      expect(payloadOf()).toMatchObject({ adversary: { rounds: 1 } });
+      const higher = await post({ adversary: { rounds: 4 } });
+      expect(higher.statusCode).toBe(400);
+      expect(higher.json().error.code).toBe('ROUNDS_EXCEED_DEFAULT');
+    });
+
+    it('holds a launch-supplied adversary to the default of 2 rounds', async () => {
+      expect((await post({ adversary: { model: LUNA, rounds: 2 } })).statusCode).toBe(201);
+      const res = await post({ adversary: { model: LUNA, rounds: 3 } });
+      expect(res.json().error.code).toBe('ROUNDS_EXCEED_DEFAULT');
+    });
+
+    it('overrides the adversary model of a paired version', async () => {
+      s.agents = [{ adversaryKey: 'reviewer', adversaryRounds: 2, scope: 'GLOBAL', version: 3 }];
+      const res = await post({ adversary: { model: LUNA } });
+      expect(res.json().data.effective.adversary).toEqual({
+        key: 'reviewer',
+        model: LUNA,
+        rounds: 2,
+      });
+    });
+
+    describe('runtime fit', () => {
+      it('refuses a non-Anthropic worker under the claude-code runtime setting', async () => {
+        cfg.settings['workspace.agentRunRuntime'] = 'claude-code';
+        const res = await post({ model: FLASH });
+        expect(res.statusCode).toBe(400);
+        expect(res.json().error.code).toBe('MODEL_RUNTIME_UNSUPPORTED');
+        expect(res.json().error.message).toContain(FLASH);
+        expect(started).toEqual([]);
+      });
+
+      it("refuses under the version's own claude-code runtime, whatever the setting", async () => {
+        s.agents = [{ runtime: 'claude-code', scope: 'GLOBAL', version: 3 }];
+        expect((await post({ model: FLASH })).json().error.code).toBe('MODEL_RUNTIME_UNSUPPORTED');
+      });
+
+      it("checks the agent's own model when there is no override, along inheritsModelFrom", async () => {
+        cfg.settings['workspace.agentRunRuntime'] = 'claude-code';
+        s.agents = [{ inheritsModelFrom: 'writerBase', scope: 'GLOBAL', version: 3 }];
+        s.agentsByKey.writerBase = [{ modelSpec: 'openai/gpt-6-sol', scope: 'GLOBAL', version: 1 }];
+        expect((await post({})).json().error.code).toBe('MODEL_RUNTIME_UNSUPPORTED');
+        s.agentsByKey.writerBase = [
+          { modelSpec: 'anthropic/claude-opus-5-5', scope: 'GLOBAL', version: 1 },
+        ];
+        expect((await post({})).statusCode).toBe(201);
+      });
+
+      it('lets a version with its own mastra runtime run a non-Anthropic model under a claude-code setting', async () => {
+        cfg.settings['workspace.agentRunRuntime'] = 'claude-code';
+        s.agents = [{ runtime: 'mastra', scope: 'GLOBAL', version: 3 }];
+        expect((await post({ model: FLASH })).statusCode).toBe(201);
+      });
+
+      it('accepts an Anthropic worker on claude-code, and anything on mastra', async () => {
+        cfg.settings['models.selectableAllowlist'] = ['anthropic/claude-sonnet-5-5', FLASH];
+        cfg.settings['workspace.agentRunRuntime'] = 'claude-code';
+        expect((await post({ model: 'anthropic/claude-sonnet-5-5' })).statusCode).toBe(201);
+        cfg.settings['workspace.agentRunRuntime'] = 'mastra';
+        expect((await post({ model: FLASH })).statusCode).toBe(201);
+      });
+
+      it('does not hold the adversary model to the loop (it runs no harness)', async () => {
+        cfg.settings['models.selectableAllowlist'] = ['anthropic/claude-sonnet-5-5', FLASH];
+        cfg.settings['workspace.agentRunRuntime'] = 'claude-code';
+        s.agents = [{ modelSpec: 'anthropic/claude-opus-5-5', scope: 'GLOBAL', version: 3 }];
+        expect((await post({ adversary: { model: FLASH } })).statusCode).toBe(201);
+      });
+    });
+  });
+
   describe('bounds', () => {
     it('rejects a cap above the platform ceiling, and echoes the ceiling', async () => {
       cfg.settings['workspace.agentRunMaxSteps'] = 30;
@@ -776,6 +1027,29 @@ describe('POST /api/v1/agent-runs', () => {
       }
     });
 
+    it('never carries a model or adversary into a child: it takes the Agent pairing', async () => {
+      cfg.settings['models.selectableAllowlist'] = ['openai/gpt-6-luna'];
+      s.agents = [
+        { adversaryKey: 'adversarialReviewer', adversaryRounds: 3, scope: 'GLOBAL', version: 3 },
+      ];
+      // Even a caller of the launcher that puts the fields on the seam input gets them dropped.
+      const res = await app.inject({
+        headers: { authorization: 'Bearer t' },
+        method: 'POST',
+        payload: {},
+        url: '/__orchestration-child-with-models',
+      });
+      expect(res.statusCode).toBe(201);
+      const req = started[0]?.input.request as {
+        payload: Record<string, unknown>;
+        requestPayload: string;
+      };
+      expect(req.payload).not.toHaveProperty('model');
+      expect(req.payload).not.toHaveProperty('adversary');
+      expect(JSON.parse(req.requestPayload)).not.toHaveProperty('model');
+      expect(JSON.parse(req.requestPayload)).not.toHaveProperty('adversary');
+    });
+
     it('refuses with the late refusal once the workflow has started, instead of a success', async () => {
       seamRefusal = {
         code: 'ORCHESTRATION_NOT_ACTIVE',
@@ -905,6 +1179,57 @@ describe('POST /api/v1/agent-runs/:id/rerun', () => {
     // The repeated run is looked up on the re-run's own work request.
     expect(runLookups).toContainEqual({ workRequestId: PREV_RUN });
     await app.close();
+  });
+
+  describe('stored models', () => {
+    const rerun = (app: Awaited<ReturnType<typeof build>>['app']) =>
+      app.inject({
+        headers: { authorization: 'Bearer t' },
+        method: 'POST',
+        url: `/api/v1/agent-runs/${PREV_RUN}/rerun`,
+      });
+    const withModels = {
+      ...prevRun,
+      payload: {
+        ...prevRun.payload,
+        adversary: { model: 'openai/gpt-6-luna', rounds: 1 },
+        model: 'deepseek/flash',
+      },
+    };
+
+    it('keeps the stored model and adversary when they are still allowed', async () => {
+      cfg.settings['models.selectableAllowlist'] = ['deepseek/flash', 'openai/gpt-6-luna'];
+      const { app, started } = await build(withModels);
+      const res = await rerun(app);
+      expect(res.statusCode).toBe(201);
+      expect(started[0]?.input.request).toMatchObject({
+        payload: { adversary: { model: 'openai/gpt-6-luna', rounds: 1 }, model: 'deepseek/flash' },
+      });
+      expect(res.json().data.effective).toMatchObject({
+        adversary: { key: 'adversarialReviewer', model: 'openai/gpt-6-luna', rounds: 1 },
+        model: 'deepseek/flash',
+      });
+      await app.close();
+    });
+
+    it('refuses MODEL_NOT_ALLOWED when a stored spec is no longer listed', async () => {
+      cfg.settings['models.selectableAllowlist'] = ['openai/gpt-6-luna'];
+      const { app, started } = await build(withModels);
+      const res = await rerun(app);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('MODEL_NOT_ALLOWED');
+      expect(res.json().error.message).toContain('deepseek/flash');
+      expect(started).toHaveLength(0);
+      await app.close();
+    });
+
+    it('refuses a stored adversary model that is no longer listed', async () => {
+      cfg.settings['models.selectableAllowlist'] = ['deepseek/flash'];
+      const { app, started } = await build(withModels);
+      expect((await rerun(app)).json().error.code).toBe('MODEL_NOT_ALLOWED');
+      expect(started).toHaveLength(0);
+      await app.close();
+    });
   });
 
   it('refuses to re-run a child of an orchestration (the rebuilt payload would drop its scopes)', async () => {

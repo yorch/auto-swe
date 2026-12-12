@@ -12,8 +12,10 @@ vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...(await import('../test/billingMock.js')),
 }));
+const models = vi.hoisted(() => ({ allowlist: [] as string[] }));
 vi.mock('@auto-swe/shared/config', () => ({
   resolveSettings: vi.fn(async () => ({
+    'models.selectableAllowlist': models.allowlist,
     'repoAccess.mode': 'off',
     'repoAccess.staleAfterHours': 24,
     'workspace.agentRunMaxConcurrentGlobal': 10,
@@ -214,11 +216,15 @@ describe('POST /api/v1/agent-runs with a service principal token', () => {
 
   afterEach(() => app.close());
 
-  const post = (headers: Record<string, string> = {}, token = 'ats_service') =>
+  const post = (
+    headers: Record<string, string> = {},
+    token = 'ats_service',
+    body: Record<string, unknown> = {}
+  ) =>
     app.inject({
       headers: { authorization: `Bearer ${token}`, ...headers },
       method: 'POST',
-      payload: { agent: 'contentWriter', prompt: 'bump the version', repoId: REPO },
+      payload: { agent: 'contentWriter', prompt: 'bump the version', repoId: REPO, ...body },
       url: '/api/v1/agent-runs',
     });
 
@@ -240,6 +246,46 @@ describe('POST /api/v1/agent-runs with a service principal token', () => {
     s.repoTeamId = OTHER_TEAM;
     s.sharedWith = [SP_TEAM];
     expect((await post()).statusCode).toBe(201);
+  });
+
+  describe('model overrides: the same rules as a person', () => {
+    afterEach(() => {
+      models.allowlist = [];
+    });
+
+    it('launches with a listed worker and adversary model, carried in the payload', async () => {
+      models.allowlist = ['deepseek/flash', 'openai/gpt-6-luna'];
+      const res = await post({}, 'ats_service', {
+        adversary: { model: 'openai/gpt-6-luna', rounds: 1 },
+        model: 'deepseek/flash',
+      });
+      expect(res.statusCode).toBe(201);
+      expect(started[0]?.input.request).toMatchObject({
+        payload: { adversary: { model: 'openai/gpt-6-luna', rounds: 1 }, model: 'deepseek/flash' },
+      });
+      expect(res.json().data.effective).toMatchObject({
+        adversary: { key: 'adversarialReviewer', model: 'openai/gpt-6-luna', rounds: 1 },
+        model: 'deepseek/flash',
+      });
+    });
+
+    it('refuses an unlisted model with MODEL_NOT_ALLOWED, nothing written', async () => {
+      models.allowlist = ['openai/gpt-6-luna'];
+      const res = await post({}, 'ats_service', { model: 'deepseek/flash' });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('MODEL_NOT_ALLOWED');
+      expect(started).toEqual([]);
+      expect(runInputs).toEqual([]);
+    });
+
+    it('refuses rounds above the default with ROUNDS_EXCEED_DEFAULT', async () => {
+      models.allowlist = ['openai/gpt-6-luna'];
+      const res = await post({}, 'ats_service', {
+        adversary: { model: 'openai/gpt-6-luna', rounds: 3 },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('ROUNDS_EXCEED_DEFAULT');
+    });
   });
 
   describe('refusals', () => {
