@@ -722,6 +722,7 @@ describe('GET /api/v1/teams/:id for an organization admin who is not a member', 
     expect(state.connectionQueries?.[0]?.where).toMatchObject({
       OR: expect.any(Array),
       teamId: TEAM_ID,
+      type: 'git_repo',
     });
   });
 
@@ -731,6 +732,15 @@ describe('GET /api/v1/teams/:id for an organization admin who is not a member', 
     expect(res.statusCode).toBe(200);
     expect(res.json().data.repositories).toEqual(OWNED);
     expect(state.connectionQueries ?? []).toEqual([]);
+  });
+
+  // A team's Notion or Slack connection has no organization/repo name; listed as a
+  // repository it rendered as "null/null".
+  it('reads only git repositories as the owned repositories', async () => {
+    const state = stateFor(TEAM_ID, 'MEMBER', true);
+    state.detailIncludes = [];
+    await get(state);
+    expect(state.detailIncludes[0]?.repositories).toMatchObject({ where: { type: 'git_repo' } });
   });
 
   it('answers a plain org member and an admin of another organization with the same 403', async () => {
