@@ -420,6 +420,11 @@ async function cmdRun(args: string[], env: CliEnv): Promise<number> {
   process.stdout.write(
     `Started run for "${name}": workRequestId=${res.workRequestId} workflowId=${res.workflowId} temporalWorkflowId=${res.temporalWorkflowId}\n`
   );
+  // The run row is written once the worker picks the launch up, so no run id exists yet: the
+  // request id is what finds it, and `runs tail` follows it from there.
+  process.stdout.write(
+    `Follow it: auto-swe runs list --work-request-id=${res.workRequestId}, then auto-swe runs tail <runId>\n`
+  );
   return 0;
 }
 
