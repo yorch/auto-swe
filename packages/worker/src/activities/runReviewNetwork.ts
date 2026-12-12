@@ -1,5 +1,8 @@
+import { resolveSetting } from '@auto-swe/shared/config';
+import { prisma } from '@auto-swe/shared/db';
+import { isSelectableModel, MULTI_MODEL_ERROR_CODES } from '@auto-swe/shared/lib/agentRun';
 import type { AggregatedReviewResult, CodeResult } from '@auto-swe/shared/types/workflow';
-import { heartbeat } from '@temporalio/activity';
+import { ApplicationFailure, heartbeat } from '@temporalio/activity';
 import {
   DOMAIN_LOGIC_REVIEWER_PROMPT,
   PERFORMANCE_REVIEWER_PROMPT,
@@ -97,6 +100,46 @@ export function isStalled(
   );
 }
 
+/** The review step's options: the cross-repo tiers, and a review preset's reviewer model. */
+export interface ReviewNetworkStepOptions extends CrossRepoStepOptions {
+  /**
+   * Every persona runs on this `<provider>/<model-id>` instead of its own model. It came from a
+   * review preset and is re-checked here against `models.selectableAllowlist` at the reviewed
+   * repository's team and organization.
+   */
+  reviewerModelSpec?: string;
+}
+
+/**
+ * Refuses a reviewer model that is not on `models.selectableAllowlist` at the reviewed
+ * repository's team and organization now: the preset was checked when it was saved, and a model
+ * taken off the list since then fails the review rather than quietly reviewing on another model.
+ * A missing or unreadable repository is refused too, since its scope cannot be known.
+ */
+export async function assertReviewerModelAllowed(
+  repoId: string | undefined,
+  spec: string
+): Promise<void> {
+  const repo = repoId
+    ? await prisma.connection.findUnique({
+        select: { team: { select: { orgId: true } }, teamId: true },
+        where: { id: repoId },
+      })
+    : null;
+  const allowlist = repo
+    ? await resolveSetting('models.selectableAllowlist', {
+        ...(repo.team?.orgId ? { orgId: repo.team.orgId } : {}),
+        ...(repo.teamId ? { teamId: repo.teamId } : {}),
+      })
+    : [];
+  if (!isSelectableModel(spec, allowlist)) {
+    throw ApplicationFailure.nonRetryable(
+      `The review preset's reviewer model ${spec} is not on the selectable model list for this repository`,
+      MULTI_MODEL_ERROR_CODES.REVIEW_MODEL_NOT_ALLOWED
+    );
+  }
+}
+
 /**
  * Runs the review network (Security Auditor, Domain Logic, Performance Reviewer)
  * in parallel and aggregates their verdicts.
@@ -105,7 +148,7 @@ export async function runReviewNetwork(
   codeResult: CodeResult,
   successCriteria?: string[],
   systemPromptOverride?: string,
-  options?: CrossRepoStepOptions,
+  options?: ReviewNetworkStepOptions,
   previousFingerprint?: string
 ): Promise<AggregatedReviewResult> {
   // Heartbeats while the whole activity runs: its LLM call can outlast the
@@ -126,7 +169,7 @@ async function runReviewNetworkImpl(
   codeResult: CodeResult,
   successCriteria?: string[],
   systemPromptOverride?: string,
-  options?: CrossRepoStepOptions,
+  options?: ReviewNetworkStepOptions,
   previousFingerprint?: string
 ): Promise<AggregatedReviewResult> {
   heartbeat('starting review network');
@@ -137,6 +180,10 @@ async function runReviewNetworkImpl(
   // records (the cross-repo context event) persists even when agent
   // resolution or the review throws.
   try {
+    const reviewerModelSpec = options?.reviewerModelSpec || undefined;
+    if (reviewerModelSpec) {
+      await assertReviewerModelAllowed(codeResult.repoId, reviewerModelSpec);
+    }
     // Resolve each sub-reviewer Agent by its own key: its prompt and skills are
     // its own, and it inherits the reviewer model via inheritsModelFrom. The
     // parent `reviewer` row's prompt applies only when an admin customised it
@@ -202,6 +249,7 @@ async function runReviewNetworkImpl(
         parentPrompt
       ),
       securitySkillSuffix: skillsToPromptSuffix(securityAgent.skills),
+      ...(reviewerModelSpec ? { reviewerModelSpec } : {}),
       successCriteria,
       systemPromptOverride,
       tracer,

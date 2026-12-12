@@ -16,7 +16,7 @@ import { splitSuccessCriteria } from '../lib/contextAmbiguity.js';
 import { assertBudgetAvailable, type LlmAttribution, recordLlmUsage } from '../lib/costTracking.js';
 import { line as criterionLine } from '../lib/criteriaContext.js';
 import { failedCallAttribution } from '../lib/llmAttribution.js';
-import { getBoundModel } from '../lib/models.js';
+import { getBoundModel, getBoundModelWithOverride } from '../lib/models.js';
 import { assertRolePricedForUsdCap } from '../lib/usdCapGuard.js';
 import {
   DOMAIN_LOGIC_REVIEWER_PROMPT,
@@ -199,6 +199,12 @@ export interface ReviewNetworkOptions {
   domainLogicPrompt?: string;
   performancePrompt?: string;
   securityPrompt?: string;
+  /**
+   * A review preset's reviewer model, already checked against `models.selectableAllowlist` by
+   * the activity. Every persona runs on it with its own prompt and skills, and is priced at it.
+   * Unset: each persona binds its own model.
+   */
+  reviewerModelSpec?: string;
   successCriteria?: string[];
   /**
    * A step-level prompt set by the template author on the review node. It
@@ -218,6 +224,7 @@ export async function runReviewNetwork(
     lessonsContext,
     domainSkillSuffix,
     performanceSkillSuffix,
+    reviewerModelSpec,
     securitySkillSuffix,
     successCriteria,
     systemPromptOverride,
@@ -277,10 +284,13 @@ export async function runReviewNetwork(
   // under a USD cap once, not three times concurrently.
   // Each persona is resolved here, once, and that binding is what the reviewer
   // calls and what its cost is recorded against: the price checked is the model
-  // called even if the config is edited while the reviewers run.
+  // called even if the config is edited while the reviewers run. A preset's reviewer model
+  // replaces every persona's model here, so the price check covers the model that runs.
   const bound = new Map<string, BoundReviewer>();
   for (const agentKey of new Set(Object.values(REVIEWER_AGENT_KEYS))) {
-    const binding = await getBoundModel(agentKey);
+    const binding = reviewerModelSpec
+      ? await getBoundModelWithOverride(agentKey, reviewerModelSpec)
+      : await getBoundModel(agentKey);
     await assertRolePricedForUsdCap(agentKey, binding.spec);
     bound.set(agentKey, binding);
   }

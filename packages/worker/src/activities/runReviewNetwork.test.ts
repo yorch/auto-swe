@@ -11,8 +11,19 @@ const { loadMock, runReviewMock } = vi.hoisted(() => ({
   runReviewMock: vi.fn(),
 }));
 
-vi.mock('@auto-swe/shared/db', () => ({ prisma: {} }));
-vi.mock('@temporalio/activity', () => ({ heartbeat: vi.fn() }));
+const { connectionFindUnique, settingMock } = vi.hoisted(() => ({
+  connectionFindUnique: vi.fn(),
+  settingMock: vi.fn(),
+}));
+vi.mock('@auto-swe/shared/db', () => ({
+  prisma: { connection: { findUnique: connectionFindUnique } },
+}));
+vi.mock('@auto-swe/shared/config', () => ({ resolveSetting: settingMock }));
+vi.mock('@temporalio/activity', async (importOriginal) => ({
+  ApplicationFailure: (await importOriginal<typeof import('@temporalio/activity')>())
+    .ApplicationFailure,
+  heartbeat: vi.fn(),
+}));
 
 vi.mock('../agents/reviewNetwork.js', () => ({
   fingerprintRejections: () => 'merged',
@@ -91,6 +102,8 @@ beforeEach(() => {
     skills: [],
   }));
   loadMock.mockResolvedValue('');
+  connectionFindUnique.mockResolvedValue({ team: { orgId: 'org-9' }, teamId: 'team-9' });
+  settingMock.mockResolvedValue(['openai/gpt-6.1-sol']);
   runReviewMock.mockResolvedValue({ approved: true, codeResult: CODE_RESULT, verdicts: [] });
 });
 
@@ -273,5 +286,49 @@ describe('runReviewNetwork activity', () => {
   it('passes a step-level prompt through as the override', async () => {
     await runReviewNetwork(CODE_RESULT, undefined, 'STEP PROMPT');
     expect(runReviewMock.mock.calls[0][1].systemPromptOverride).toBe('STEP PROMPT');
+  });
+});
+
+describe("runReviewNetwork activity with a preset's reviewer model", () => {
+  it("re-checks the allowlist at the repository's team and org, then passes the model on", async () => {
+    await runReviewNetwork(CODE_RESULT, undefined, undefined, {
+      reviewerModelSpec: 'openai/gpt-6.1-sol',
+    });
+    expect(connectionFindUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'repo-1' } })
+    );
+    expect(settingMock).toHaveBeenCalledWith('models.selectableAllowlist', {
+      orgId: 'org-9',
+      teamId: 'team-9',
+    });
+    expect(runReviewMock.mock.calls[0][1].reviewerModelSpec).toBe('openai/gpt-6.1-sol');
+  });
+
+  it('refuses a model no longer on the list, non-retryably, before any review', async () => {
+    settingMock.mockResolvedValue(['anthropic/claude-opus-5-5']);
+    await expect(
+      runReviewNetwork(CODE_RESULT, undefined, undefined, {
+        reviewerModelSpec: 'openai/gpt-6.1-sol',
+      })
+    ).rejects.toMatchObject({ nonRetryable: true, type: 'REVIEW_MODEL_NOT_ALLOWED' });
+    expect(runReviewMock).not.toHaveBeenCalled();
+    expect(persistActivityTrace).toHaveBeenCalled();
+  });
+
+  it('refuses when the repository cannot be read', async () => {
+    connectionFindUnique.mockResolvedValue(null);
+    await expect(
+      runReviewNetwork(CODE_RESULT, undefined, undefined, {
+        reviewerModelSpec: 'openai/gpt-6.1-sol',
+      })
+    ).rejects.toMatchObject({ type: 'REVIEW_MODEL_NOT_ALLOWED' });
+    expect(runReviewMock).not.toHaveBeenCalled();
+  });
+
+  it('reads no allowlist and passes no model without one', async () => {
+    await runReviewNetwork(CODE_RESULT);
+    expect(settingMock).not.toHaveBeenCalled();
+    expect(connectionFindUnique).not.toHaveBeenCalled();
+    expect(runReviewMock.mock.calls[0][1]).not.toHaveProperty('reviewerModelSpec');
   });
 });

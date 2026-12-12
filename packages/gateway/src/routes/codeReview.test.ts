@@ -1,3 +1,4 @@
+import { resolveSetting } from '@auto-swe/shared/config';
 import { AGENT_RUN_TEMPLATE_ORIGIN } from '@auto-swe/shared/lib/agentRun';
 import { reviewFixRetryMetadata } from '@auto-swe/shared/lib/reviewLaunch';
 import Fastify from 'fastify';
@@ -225,6 +226,7 @@ async function fixture(role = 'ENGINEER') {
         return data;
       }),
     },
+    team: { findUnique: vi.fn().mockResolvedValue({ orgId: 'org' }) },
     workflowRun: {
       findFirst: vi.fn().mockResolvedValue(source),
       findUnique: vi.fn().mockResolvedValue(source),
@@ -272,6 +274,141 @@ async function fixture(role = 'ENGINEER') {
 beforeEach(() => {
   guard.allowed = true;
   guard.validate.mockClear();
+});
+
+describe('review preset reviewer model', () => {
+  const ALLOWED = 'openai/gpt-6.1-sol';
+  const OTHER = 'google/gemini-3.8-flash';
+  const setting = vi.mocked(resolveSetting);
+  /** The allowlist answers [ALLOWED] at `allowedCtx` and [] anywhere else. */
+  function allowAt(allowedCtx: object) {
+    setting.mockImplementation((async (key: string, ctx?: object) =>
+      key === 'models.selectableAllowlist'
+        ? JSON.stringify(ctx ?? {}) === JSON.stringify(allowedCtx)
+          ? [ALLOWED]
+          : []
+        : true) as never);
+  }
+  beforeEach(() => setting.mockReset());
+
+  it('creates, edits and clears a team preset model against the team and org allowlist', async () => {
+    allowAt({ orgId: 'org', teamId: TEAM });
+    const { app, db, preset } = await fixture('LEAD');
+    preset.teamId = TEAM;
+    const scope = `?teamId=${TEAM}`;
+    const created = await app.inject({
+      headers: AUTH,
+      method: 'POST',
+      payload: { name: 'Team review', reviewerModelSpec: ALLOWED, templateId: TEMPLATE },
+      url: `${adminUrl}${scope}`,
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().data.reviewerModelSpec).toBe(ALLOWED);
+    expect(db.team.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: TEAM } })
+    );
+    const refused = await app.inject({
+      headers: AUTH,
+      method: 'PATCH',
+      payload: { reviewerModelSpec: OTHER },
+      url: `${adminUrl}/${PRESET}${scope}`,
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error.code).toBe('REVIEW_MODEL_NOT_ALLOWED');
+    expect(db.reviewPreset.update).not.toHaveBeenCalled();
+    const cleared = await app.inject({
+      headers: AUTH,
+      method: 'PATCH',
+      payload: { reviewerModelSpec: null },
+      url: `${adminUrl}/${PRESET}${scope}`,
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect(db.reviewPreset.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { reviewerModelSpec: null } })
+    );
+    expect(cleared.json().data.reviewerModelSpec).toBeNull();
+    await app.close();
+  });
+
+  it('refuses a team preset model that only another scope allows', async () => {
+    allowAt({});
+    const { app, db } = await fixture('LEAD');
+    const res = await app.inject({
+      headers: AUTH,
+      method: 'POST',
+      payload: { name: 'Team review', reviewerModelSpec: ALLOWED, templateId: TEMPLATE },
+      url: `${adminUrl}?teamId=${TEAM}`,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('REVIEW_MODEL_NOT_ALLOWED');
+    expect(db.reviewPreset.create).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('validates a global preset model at GLOBAL only, and audits the change', async () => {
+    allowAt({});
+    const { app, db } = await fixture('ADMIN');
+    const created = await app.inject({
+      headers: AUTH,
+      method: 'POST',
+      payload: { name: 'Review', reviewerModelSpec: ALLOWED, templateId: TEMPLATE },
+      url: adminUrl,
+    });
+    expect(created.statusCode).toBe(201);
+    expect(setting).toHaveBeenCalledWith('models.selectableAllowlist', {});
+    expect(db.team.findUnique).not.toHaveBeenCalled();
+    expect(db.configAuditLog.create).toHaveBeenCalledOnce();
+    expect(JSON.stringify(db.configAuditLog.create.mock.calls[0])).toContain(ALLOWED);
+    allowAt({ orgId: 'org', teamId: TEAM });
+    const refused = await app.inject({
+      headers: AUTH,
+      method: 'PATCH',
+      payload: { reviewerModelSpec: ALLOWED },
+      url: `${adminUrl}/${PRESET}`,
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error.code).toBe('REVIEW_MODEL_NOT_ALLOWED');
+    const malformed = await app.inject({
+      headers: AUTH,
+      method: 'PATCH',
+      payload: { reviewerModelSpec: 'no-provider' },
+      url: `${adminUrl}/${PRESET}`,
+    });
+    expect(malformed.statusCode).toBe(400);
+    expect(db.reviewPreset.update).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('does not read the allowlist when a write leaves the model alone', async () => {
+    const { app } = await fixture('ADMIN');
+    setting.mockResolvedValue(true as never);
+    expect(
+      (
+        await app.inject({
+          headers: AUTH,
+          method: 'PATCH',
+          payload: { enabled: false },
+          url: `${adminUrl}/${PRESET}`,
+        })
+      ).statusCode
+    ).toBe(200);
+    expect(setting).not.toHaveBeenCalledWith('models.selectableAllowlist', expect.anything());
+    await app.close();
+  });
+
+  it('returns the reviewer model in the picker', async () => {
+    const { app, db, preset } = await fixture();
+    db.reviewPreset.findMany.mockResolvedValue([
+      { ...preset, reviewerModelSpec: ALLOWED },
+    ] as never);
+    const res = await app.inject({ headers: AUTH, url: '/api/v1/review-presets' });
+    expect(res.statusCode).toBe(200);
+    expect(db.reviewPreset.findMany.mock.calls[0]?.[0]).toMatchObject({
+      select: { reviewerModelSpec: true },
+    });
+    expect(res.json().data[0].reviewerModelSpec).toBe(ALLOWED);
+    await app.close();
+  });
 });
 
 describe('review fix retry route', () => {
