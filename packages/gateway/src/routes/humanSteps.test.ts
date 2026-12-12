@@ -233,7 +233,11 @@ describe('human step routes', () => {
       const { run } = JSON.parse(res.payload).data[0];
       expect(run.ownerTeam).toEqual(owner);
       expect(run.connection).toBeUndefined();
-      expect(run.workRequest).toEqual({ description: 'Add endpoint', externalTicketId: 'JIRA-1' });
+      expect(run.workRequest).toEqual({
+        description: 'Add endpoint',
+        externalTicketId: 'JIRA-1',
+        title: null,
+      });
     });
 
     it("falls back to the request's repository, and is null with none", async () => {

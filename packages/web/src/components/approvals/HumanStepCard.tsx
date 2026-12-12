@@ -120,10 +120,20 @@ function isOpaqueTicketId(id: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id) || /^agent-[0-9a-f]/i.test(id);
 }
 
-/** The name of the request a step belongs to: its ticket id, or its description when the id is opaque. */
+/**
+ * The name of the request a step belongs to: its title, else its ticket id, or its description
+ * when the id is opaque.
+ */
 function requestLabel(
-  request: { description?: string | null; externalTicketId?: string | null } | null | undefined
+  request:
+    | { description?: string | null; externalTicketId?: string | null; title?: string | null }
+    | null
+    | undefined
 ): string | null {
+  const title = request?.title?.trim();
+  if (title) {
+    return title.length > 80 ? `${title.slice(0, 79)}…` : title;
+  }
   const ticket = request?.externalTicketId?.trim();
   if (ticket && !isOpaqueTicketId(ticket)) {
     return ticket;

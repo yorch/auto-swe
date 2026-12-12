@@ -123,6 +123,8 @@ const HumanStepRunSchema = z.object({
     .object({
       description: z.string().nullable(),
       externalTicketId: z.string().nullable(),
+      /** The request's name: its label, else a generated title; null when it has neither. */
+      title: z.string().nullable().optional(),
     })
     .nullable(),
   workRequestId: z.string().uuid().nullable(),
@@ -243,6 +245,7 @@ function projectStepRun<
     workRequest: {
       description: string | null;
       externalTicketId: string | null;
+      title?: string | null;
       connection?: RepoRef | null;
     } | null;
     connection?: RepoRef | null;
@@ -261,6 +264,7 @@ function projectStepRun<
       ? {
           description: run.workRequest.description,
           externalTicketId: run.workRequest.externalTicketId,
+          title: run.workRequest.title ?? null,
         }
       : null,
     workRequestId: run.workRequestId,
@@ -483,6 +487,7 @@ export const humanStepRoutes: FastifyPluginAsync = async (fastify) => {
                     connection: STEP_REPO_SELECT,
                     description: true,
                     externalTicketId: true,
+                    title: true,
                   },
                 },
                 workRequestId: true,
@@ -725,6 +730,7 @@ export const humanStepRoutes: FastifyPluginAsync = async (fastify) => {
                   connection: STEP_REPO_SELECT,
                   description: true,
                   externalTicketId: true,
+                  title: true,
                 },
               },
               workRequestId: true,

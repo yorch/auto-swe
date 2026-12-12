@@ -1359,7 +1359,7 @@ export interface HumanStepSummary {
     workflowId: string;
     /** The request this run belongs to; the request panel is the first place a run opens. */
     workRequestId?: string | null;
-    workRequest?: { externalTicketId: string; description: string } | null;
+    workRequest?: { externalTicketId: string; description: string; title?: string | null } | null;
     /** The team that owns the run's repository; null when the run has none. */
     ownerTeam?: { id: string; name: string; slug: string } | null;
     /** The run's repository as `org/repo`; null when it has none. */

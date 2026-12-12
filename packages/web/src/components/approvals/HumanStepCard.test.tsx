@@ -212,6 +212,30 @@ describe('HumanStepCard approvals', () => {
     expect(screen.getByText('Add a health endpoint')).toBeTruthy();
     expect(screen.queryByText(/3f2b8c1a/)).toBeNull();
   });
+
+  // A template launched with no description or ticket (a PRD brief, say) has only its title.
+  it('names the request by its title when it has no description', () => {
+    render(
+      <HumanStepCard
+        showRunLink
+        step={approvalStep({
+          run: {
+            id: 'r1',
+            status: 'RUNNING',
+            workflowId: 'w1',
+            workRequest: {
+              description: '',
+              externalTicketId: '3f2b8c1a-1111-4222-8333-444455556666',
+              title: 'Dark mode for billing',
+            },
+            workRequestId: 'req-1',
+          },
+        })}
+      />
+    );
+    expect(screen.getByText('Dark mode for billing')).toBeTruthy();
+    expect(screen.queryByText(/3f2b8c1a/)).toBeNull();
+  });
 });
 
 describe('HumanStepCard dialog and responses', () => {
