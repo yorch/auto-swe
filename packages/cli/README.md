@@ -161,8 +161,9 @@ workflows export <name> [-o <path>]  Write the active spec to a file (or stdout)
 workflows import <path> [--name=N] [--team=<slug>]
                                      Create a template (or a new version if --name matches)
 workflows run <name> --payload=<json> [--label=<text>] [--acknowledge-unchanged]
-              [--egress-policy=open|restricted|blocked]
-                                     Start a run with a generic JSON payload
+              [--egress-policy=open|restricted|blocked] [--wait] [--timeout=<duration>]
+                                     Start a run with a generic JSON payload; --wait follows it
+                                     to the end (see "Waiting for a workflow run")
 workflows generate "<description>" [--name=N] [--team=<slug>]
                                      Generate a DRAFT template from plain language (AI)
 workflows explain <name>             Explain a template's active version in plain language (AI)
@@ -390,13 +391,32 @@ orchestration contract has a sentence, and so do the common gateway refusals, fo
 `ORCHESTRATION_DISABLED`, `TEAM_REPO_MISMATCH`, `NOT_LAUNCHER` and `APPROVAL_NOT_PENDING`. An
 unrecognised code prints the gateway's own message.
 
+## Waiting for a workflow run
+
+`workflows run <name> --wait` launches the run, then polls (a growing delay, 2 to 10 seconds) until
+the work request's run row exists and until that run reaches a terminal status, printing one line
+per status change. `--timeout=<duration>` bounds the wait: seconds, or `90s`, `15m`, `2h`; the
+default is 60 minutes. A timeout stops the CLI only, never the run, and the message names
+`runs tail <runId>` to resume. Exit codes for `--wait`:
+
+| Code | Meaning |
+| ---- | ------- |
+| `0`  | The run succeeded (a run that was skipped because there was nothing to do also exits 0) |
+| `1`  | The wait outlasted `--timeout`, or the run row never appeared |
+| `2`  | The run failed or hit its own time limit; the last step error is printed to stderr |
+| `3`  | The run was cancelled |
+| `4`  | The run succeeded but finished without writing: a policy-gated write was declined (the result is `{approved: false, written: false}`) and nothing was changed. Non-zero so a CI job does not read a discarded draft as a delivered one |
+
+Authentication and gateway refusals keep their usual codes, since they happen before or during
+polling and are reported by the same client as every other command.
+
 ## Exit codes
 
 | Code | Meaning                                   |
 | ---- | ----------------------------------------- |
 | `0`  | Success                                   |
 | `1`  | User error (missing arg, no token, etc.); `evals run` also exits 1 on a regression, and `connections test` and `repos test-access` when a connection or step fails |
-| `2`  | Remote error (HTTP non-2xx from gateway); `runs tail`, `agent run --wait` and `orchestrate start --wait` also exit 2 when the run or orchestration ends in a non-success status (`orchestrate` cancelled or failed), and `evals run` when the eval run fails without reaching a verdict, ends `INCONCLUSIVE` (no case had passed its flake screen, so none was scored), or passes over only the cases its budget reached (`summary.partial`; a partial run that regressed exits 1); `plan create --wait` and `plan run` exit 2 when generation fails. `plan approve` exits 1 when it is not confirmed, and `plan create --wait` exits 1 when generation outlasts `--timeout` |
+| `2`  | Remote error (HTTP non-2xx from gateway); `runs tail`, `agent run --wait` and `orchestrate start --wait` also exit 2 when the run or orchestration ends in a non-success status (`orchestrate` cancelled or failed), and `evals run` when the eval run fails without reaching a verdict, ends `INCONCLUSIVE` (no case had passed its flake screen, so none was scored), or passes over only the cases its budget reached (`summary.partial`; a partial run that regressed exits 1); `plan create --wait` and `plan run` exit 2 when generation fails. `plan approve` exits 1 when it is not confirmed, and `plan create --wait` exits 1 when generation outlasts `--timeout`; `workflows run --wait` has its own codes, listed under "Waiting for a workflow run" |
 
 
 ### `auto-swe plan`

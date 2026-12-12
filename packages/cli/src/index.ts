@@ -76,8 +76,10 @@ COMMANDS
   workflows export <name> [-o <path>]  Write the active spec to a file (or stdout)
   workflows import <path> [--name=N] [--team=<slug>]
                                        Create a template (or new version if --name matches an existing template)
-  workflows run <name> --payload=<json> [--label=<text>]
-                                       Start a run with a generic JSON payload
+  workflows run <name> --payload=<json> [--label=<text>] [--wait] [--timeout=<duration>]
+                                       Start a run with a generic JSON payload; --wait follows it
+                                       (exit 0 success, 1 timed out, 2 failed, 3 cancelled,
+                                       4 finished without writing)
   workflows generate "<description>" [--name=N] [--team=<slug>]
                                        Generate a DRAFT template from plain language (AI)
   workflows explain <name>             Explain a template's active version in plain language (AI)

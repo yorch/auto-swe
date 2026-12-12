@@ -3,6 +3,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseFlags } from '../lib/flags.js';
+import { parseDuration } from '../lib/waitForRun.js';
+
+// Real sleep by default (the generate tests drive fake timers); the --wait suite makes it instant.
+const sleepState = vi.hoisted(() => ({ instant: false }));
+vi.mock('../lib/time.js', async (orig) => {
+  const actual = await orig<typeof import('../lib/time.js')>();
+  return {
+    sleep: vi.fn((ms: number, signal?: AbortSignal) =>
+      sleepState.instant ? Promise.resolve() : actual.sleep(ms, signal)
+    ),
+  };
+});
+
 import { findTemplateByName, GENERATE_POLL_MS, runWorkflowsCommand } from './workflows.js';
 
 const ENV = { apiUrl: 'http://gw', token: 't' };
@@ -517,5 +530,147 @@ describe('runWorkflowsCommand run', () => {
     expect(code).toBe(0);
     expect(stderrWrites.join('')).toContain('Warning: Looks odd.');
     expect(stdoutWrites.join('')).toContain('workRequestId=wr-1');
+  });
+});
+
+describe('parseDuration', () => {
+  it('reads seconds, s, m and h and refuses the rest', () => {
+    expect(parseDuration('90')).toBe(90_000);
+    expect(parseDuration('90s')).toBe(90_000);
+    expect(parseDuration('15m')).toBe(900_000);
+    expect(parseDuration('2h')).toBe(7_200_000);
+    for (const bad of ['0', '-1', '1d', 'abc', '1.5m', '', 'true']) {
+      expect(parseDuration(bad)).toBe('invalid');
+    }
+  });
+});
+
+describe('runWorkflowsCommand run --wait', () => {
+  let out: string[];
+  let err: string[];
+  let originalStdout: typeof process.stdout.write;
+  let originalStderr: typeof process.stderr.write;
+  let originalFetch: typeof globalThis.fetch;
+  let runBodies: Array<Record<string, unknown>>;
+  /** Successive `GET /workflow-runs/:id` answers; the last one repeats. */
+  let detailSeq: Array<Record<string, unknown>>;
+  /** How many list polls return no row before the run appears. */
+  let emptyListPolls: number;
+  let listCalls: number;
+
+  const ok = (data: unknown, status = 200) =>
+    ({ ok: true, status, text: async () => JSON.stringify({ data }) }) as unknown as Response;
+
+  beforeEach(() => {
+    out = [];
+    err = [];
+    runBodies = [];
+    detailSeq = [{ status: 'SUCCESS', steps: [] }];
+    emptyListPolls = 0;
+    listCalls = 0;
+    sleepState.instant = true;
+    originalStdout = process.stdout.write;
+    originalStderr = process.stderr.write;
+    originalFetch = globalThis.fetch;
+    process.stdout.write = ((s: string | Uint8Array) => {
+      out.push(String(s));
+      return true;
+    }) as typeof process.stdout.write;
+    process.stderr.write = ((s: string | Uint8Array) => {
+      err.push(String(s));
+      return true;
+    }) as typeof process.stderr.write;
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === 'http://gw/api/v1/workflow-templates') {
+        return ok([{ activeVersion: 1, id: 'tpl-9', name: 'My Flow', status: 'ACTIVE' }]);
+      }
+      if (url.endsWith('/runs') && init?.method === 'POST') {
+        runBodies.push(JSON.parse(String(init.body)));
+        return ok({ temporalWorkflowId: 'twf-1', workflowId: 'wf-1', workRequestId: 'wr-1' }, 201);
+      }
+      if (url.includes('/workflow-runs?')) {
+        listCalls++;
+        if (listCalls <= emptyListPolls) {
+          // An earlier run of the same request is not ours.
+          return ok([{ id: 'old', workflowId: 'twf-0' }]);
+        }
+        return ok([{ id: 'run-1', workflowId: 'twf-1' }]);
+      }
+      if (url.endsWith('/workflow-runs/run-1')) {
+        const next = detailSeq.length > 1 ? detailSeq.shift() : detailSeq[0];
+        return ok(next);
+      }
+      throw new Error(`unexpected ${url}`);
+    }) as typeof fetch;
+  });
+
+  afterEach(() => {
+    sleepState.instant = false;
+    process.stdout.write = originalStdout;
+    process.stderr.write = originalStderr;
+    globalThis.fetch = originalFetch;
+  });
+
+  const run = (...extra: string[]) =>
+    runWorkflowsCommand(['run', 'My Flow', '--payload={}', ...extra], ENV);
+
+  it('does not poll without --wait', async () => {
+    expect(await run()).toBe(0);
+    expect(listCalls).toBe(0);
+  });
+
+  it('waits for the run row, prints status changes and exits 0 on success', async () => {
+    emptyListPolls = 2;
+    detailSeq = [
+      { status: 'RUNNING', steps: [] },
+      { status: 'RUNNING', steps: [] },
+      { result: { approved: true, written: true }, status: 'SUCCESS', steps: [] },
+    ];
+    expect(await run('--wait')).toBe(0);
+    expect(listCalls).toBe(3);
+    const text = out.join('');
+    expect(text).toContain('Run run-1 started.');
+    expect(text.match(/\[RUNNING\]/g)).toHaveLength(1);
+    expect(text).toContain('[SUCCESS]');
+  });
+
+  it('exits 2 on failure and prints the last step error', async () => {
+    detailSeq = [{ status: 'FAILED', steps: [{ error: 'boom', nodeId: 'a', status: 'FAILED' }] }];
+    expect(await run('--wait')).toBe(2);
+    expect(err.join('')).toContain('boom');
+  });
+
+  it('exits 3 when cancelled', async () => {
+    detailSeq = [{ status: 'CANCELLED', steps: [] }];
+    expect(await run('--wait')).toBe(3);
+  });
+
+  it('exits 4 when the run succeeded but its write was declined', async () => {
+    detailSeq = [{ result: { approved: false, written: false }, status: 'SUCCESS', steps: [] }];
+    expect(await run('--wait')).toBe(4);
+    expect(out.join('')).toContain('Finished without writing');
+  });
+
+  it('exits 0 for a result that is not a declined write', async () => {
+    detailSeq = [{ result: { text: 'x' }, status: 'SUCCESS', steps: [] }];
+    expect(await run('--wait')).toBe(0);
+  });
+
+  it('exits 1 on timeout and names runs tail', async () => {
+    detailSeq = [{ status: 'RUNNING', steps: [] }];
+    let t = 0;
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => (t += 30_000));
+    try {
+      expect(await run('--wait', '--timeout=1m')).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(err.join('')).toContain('runs tail run-1');
+  });
+
+  it('rejects a bad --timeout and --timeout without --wait before launching', async () => {
+    expect(await run('--wait', '--timeout=soon')).toBe(1);
+    expect(await run('--timeout=5m')).toBe(1);
+    expect(runBodies).toHaveLength(0);
   });
 });
