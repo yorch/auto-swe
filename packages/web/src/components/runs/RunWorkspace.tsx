@@ -116,6 +116,21 @@ export function RunWorkspace({
     () => (cutoff === null ? run.steps : stepsAtTime(run.steps, cutoff)),
     [run.steps, cutoff]
   );
+  // Template steps with no recording. A finished run that did not succeed stopped partway, so
+  // these are folded into one row instead of listing every step it never got to; a succeeded run
+  // keeps them listed, because a step with no recording there (a `set` node, say) did run.
+  const unrecorded = useMemo(
+    () =>
+      spec
+        ? Object.entries(spec.nodes).filter(
+            ([id]) => !steps.some((s) => specNodeIdOfRecording(s.nodeId, linker) === id)
+          )
+        : [],
+    [spec, steps, linker]
+  );
+  const collapseUnreached =
+    steps.length > 0 && isTerminalWorkflowRunStatus(run.status) && run.status !== 'SUCCESS';
+  const [showUnreached, setShowUnreached] = useState(false);
   const visibleTraces = useMemo(
     () => (cutoff === null ? traces : traces.filter((t) => Date.parse(t.createdAt) <= cutoff)),
     [traces, cutoff]
@@ -324,10 +339,26 @@ export function RunWorkspace({
             </span>
           </button>
         ))}
-        {spec &&
-          Object.entries(spec.nodes)
-            .filter(([id]) => !steps.some((s) => specNodeIdOfRecording(s.nodeId, linker) === id))
-            .map(([id, node]) => (
+        {unrecorded.length > 0 && collapseUnreached && (
+          <button
+            aria-controls={`run-${run.id}-unreached`}
+            aria-expanded={showUnreached}
+            className={cn(
+              'flex w-full items-center justify-between gap-2 border-b border-ink-600/40 px-4 py-3 text-left text-xs text-paper-400 hover:bg-ink-700',
+              FOCUS_RING
+            )}
+            onClick={() => setShowUnreached((open) => !open)}
+            type="button"
+          >
+            <span>
+              {unrecorded.length} {unrecorded.length === 1 ? 'step' : 'steps'} not reached
+            </span>
+            <Icon name={showUnreached ? 'chevronDown' : 'chevronRight'} size={12} />
+          </button>
+        )}
+        <div id={`run-${run.id}-unreached`}>
+          {(!collapseUnreached || showUnreached) &&
+            unrecorded.map(([id, node]) => (
               <button
                 className={cn(
                   'flex w-full flex-col border-b border-ink-600/40 px-4 text-left hover:bg-ink-700',
@@ -344,6 +375,7 @@ export function RunWorkspace({
                 )}
               </button>
             ))}
+        </div>
       </aside>
       <section
         aria-label="Run evidence workspace"

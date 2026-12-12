@@ -1332,9 +1332,10 @@ describe('workflow-templates routes', () => {
       expect(card.lastRun).toMatchObject({ declinedWrite: true, id: 'run-declined' });
 
       // A written result is a plain success.
-      state.runs[state.runs.length - 1]!.contextSnapshot = {
-        result: { approved: true, written: true },
-      };
+      const pushed = state.runs.find((r) => r.id === 'run-declined');
+      if (pushed) {
+        pushed.contextSnapshot = { result: { approved: true, written: true } };
+      }
       const written = await app.inject({
         headers: { authorization: 'Bearer x' },
         method: 'GET',
