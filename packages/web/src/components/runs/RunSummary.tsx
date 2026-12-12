@@ -11,6 +11,7 @@ import { ExpandablePre } from '@/components/ui/ExpandablePre';
 import { Icon } from '@/components/ui/Icon';
 import type { useApprovals } from '@/hooks/useApprovals';
 import { classifyAgentRunFailure } from '@/lib/agentRun';
+import { isDeclinedWrite } from '@/lib/declinedWrite';
 import { NEEDS_RESPONSE_ANCHOR } from '@/lib/runVerdict';
 import { runRepositoryId } from '@/lib/setupBlockers';
 import { cn, FOCUS_RING } from '@/lib/utils';
@@ -156,7 +157,7 @@ export function RunSummary({
           {folded ? (failedStep ? 'Show failure details' : 'Show result') : 'Hide details'}
         </Button>
       )}
-      {!full && run.status === 'SUCCESS' && (
+      {!full && run.status === 'SUCCESS' && !isDeclinedWrite(run.result) && (
         <Alert variant="success">
           Execution finished. Review the output before accepting the work.
         </Alert>

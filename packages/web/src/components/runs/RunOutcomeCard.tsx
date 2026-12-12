@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { Badge } from '@/components/ui/Badge';
 import { Card } from '@/components/ui/Card';
 import { Icon, type IconName } from '@/components/ui/Icon';
+import { DECLINED_WRITE_TEXT, isDeclinedWrite } from '@/lib/declinedWrite';
 import { cn, FOCUS_RING, isRecord } from '@/lib/utils';
 import { AgentRunOutcomeCard } from './AgentRunOutcomeCard';
 import { ArtifactAwareText } from './ArtifactAwareText';
@@ -199,6 +200,14 @@ export function RunOutcomeCard({
 }: RunOutcomeCardProps) {
   if (!isRecord(result)) {
     return null;
+  }
+
+  if (isDeclinedWrite(result)) {
+    return (
+      <OutcomeShell icon="warning" title="Not written" tone="warning">
+        <p className="text-sm leading-relaxed text-paper-300">{DECLINED_WRITE_TEXT}</p>
+      </OutcomeShell>
+    );
   }
 
   if (isAgentRun) {

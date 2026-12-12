@@ -4,6 +4,7 @@ import { NO_CRITERIA_REASON } from '@auto-swe/shared/lib/agentPrompts';
 import { TICKET_FAILURE_CLASSES } from '@auto-swe/shared/lib/integrations/ticketFailure';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { DECLINED_WRITE_TEXT } from '@/lib/declinedWrite';
 import {
   RunOutcomeCard,
   TICKET_UNAVAILABLE_HINTS,
@@ -41,6 +42,21 @@ describe('RunOutcomeCard', () => {
       />
     );
     expect(screen.getByText(/PRD body text/)).toBeTruthy();
+  });
+
+  // The rejection path of a policy-gated write ends the run as a success; its result still
+  // names the target page, which must not read as a page that was written.
+  it('says nothing was written when the approval was rejected, with no page link', () => {
+    render(
+      <RunOutcomeCard
+        result={{ approved: false, targetPageId: 'page-456', written: false }}
+        runId="run-1"
+        templateName="product-prd-draft"
+      />
+    );
+    expect(screen.getByText('Not written')).toBeTruthy();
+    expect(screen.getByText(DECLINED_WRITE_TEXT)).toBeTruthy();
+    expect(screen.queryByRole('link')).toBeNull();
   });
 
   it('renders a Slack outcome with channel and posted status', () => {

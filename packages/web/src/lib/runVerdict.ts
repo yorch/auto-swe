@@ -4,6 +4,7 @@ import type {
   WorkflowStepRecord,
 } from '@auto-swe/shared/types/api';
 import { classifyAgentRunFailure } from '@/lib/agentRun';
+import { isDeclinedWrite } from '@/lib/declinedWrite';
 import { whoCanAnswer } from '@/lib/gateAnswerers';
 import { findFailedStep } from '@/lib/runFailure';
 import { safeHttpUrl } from '@/lib/safeUrl';
@@ -216,6 +217,16 @@ function failedVerdict(run: VerdictRun, failed: WorkflowStepRecord | null): RunV
       tone: 'error',
     };
   }
+  // Missing platform configuration also reads the same for every template, and the person
+  // looking needs to know a retry cannot help until someone fixes it.
+  if (view?.code === 'CONFIG_MISSING') {
+    return {
+      detail: `${view.explanation}${cost}`,
+      headline: view.title,
+      nextAction: failed ? jump : undefined,
+      tone: 'error',
+    };
+  }
   // The other classified failures are agent-run refusals; a workflow's own step error is not
   // explained as one.
   if (view && run.isAgentRun === true) {
@@ -268,6 +279,13 @@ function failedVerdict(run: VerdictRun, failed: WorkflowStepRecord | null): RunV
 
 function successVerdict(run: VerdictRun): RunVerdict {
   const cost = costSentence(run.costUsdAccrued);
+  if (isDeclinedWrite(run.result)) {
+    return {
+      detail: `The run ended at an approval that was rejected, so it wrote nothing. The approval records who rejected it and why.${cost}`,
+      headline: 'Finished without writing',
+      tone: 'warning',
+    };
+  }
   const raw = isRecord(run.result) ? run.result.prUrl : undefined;
   const prUrl = recordedPrUrl(run.result);
   if (prUrl) {

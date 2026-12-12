@@ -55,6 +55,11 @@ const FAILURES: Record<string, Omit<AgentRunFailureView, 'code'>> = {
       'The run reached its budget and stopped. Use a larger budget tier or a narrower task.',
     title: 'Budget exhausted',
   },
+  CONFIG_MISSING: {
+    explanation:
+      'The platform is missing configuration this run needs, such as a GitHub credential for the repository; the failed-step card names what is missing. A platform admin adds it (or, where per-user credentials are on, you save your own token for the repository on the Connections page). A re-run fails the same way until then.',
+    title: 'Platform configuration missing',
+  },
   DRAFT_PR_UNSUPPORTED: {
     explanation:
       'The branch was pushed, but this repository cannot hold draft pull requests, so none was opened (a ready-for-review one is never opened instead). Open a pull request from the branch yourself, or re-run with "Push a branch".',
