@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { AGENT_RUN_MAX_WALL_CLOCK_SECONDS, isLaunchableAgentKey } from '../lib/agentRun.js';
+import {
+  AGENT_RUN_MAX_WALL_CLOCK_SECONDS,
+  isLaunchableAgentKey,
+  ModelSpecSchema,
+} from '../lib/agentRun.js';
 import { GlobListSchema } from '../lib/ciTrigger.js';
 import { DOCKER_MEMORY_RE, parseDockerMemoryBytes } from '../lib/dockerMemory.js';
 import {
@@ -887,6 +891,25 @@ export const SETTING_DEFINITIONS = {
     runPinned: false,
     schema: hostList,
     sensitive: true,
+    writeAccess: 'admin',
+  }),
+  'models.selectableAllowlist': defineSetting({
+    defaultValue: [],
+    description:
+      "The <provider>/<model-id> specs a launch may choose for an agent run's worker model and adversary model, and for a review preset's reviewer model. Empty means no launch-time choice. Every listed model receives repository code. A listed model still needs a usable credential and, under a USD cap, a catalog price.",
+    group: 'models',
+    label: 'Models: selectable at launch',
+    overridableAt: ['TEAM', 'ORGANIZATION'],
+    restartRequired: false,
+    runPinned: false,
+    schema: z
+      .array(ModelSpecSchema)
+      .max(50)
+      .superRefine((specs, ctx) => {
+        if (new Set(specs).size !== specs.length) {
+          ctx.addIssue({ code: 'custom', message: 'duplicate model spec' });
+        }
+      }),
     writeAccess: 'admin',
   }),
   'onboarding.autoRunOnConnect': defineSetting({

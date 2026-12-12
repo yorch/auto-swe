@@ -135,6 +135,12 @@ It defaults to LiteLLM's file on GitHub; an empty value turns the lookup
 off, and a mirror on a private network needs its host in `models.privateNetworkHosts`. See
 [model-configuration.md](./model-configuration.md#model-catalog).
 
+It also holds `models.selectableAllowlist` (ADMIN-only, overridable at TEAM and ORGANIZATION, default
+empty): the `<provider>/<model-id>` specs a launch may choose for an agent run's worker model and
+adversary model, and for a review preset's reviewer model. Empty means no launch-time choice. The list
+refuses duplicates and holds at most 50 specs. Every listed model receives repository code, and a listed
+model still needs a usable credential and, under a USD cap, a catalog price.
+
 The `skills` group holds two settings, both ADMIN-only and GLOBAL only. `skills.import.privateNetworkHosts`
 (default empty) names hosts a skill source may live on even though they are, or are spelled as, a private
 address; a host qualifies only if it is also an approved repository host, and cloud metadata and loopback
