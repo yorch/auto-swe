@@ -47,6 +47,7 @@ import { pickSampleField, WORKFLOW_SAMPLE } from '@/lib/sampleTasks';
 import {
   applyTicketErrors,
   DESCRIPTION_HINT_WITH_TICKET,
+  defaultTaskName,
   submitPayload,
   TASK_NAME_HINT,
   TRACKER_UNREACHABLE,
@@ -217,6 +218,7 @@ export function WorkflowLaunchForm({
       setReview(true);
     }
   }
+  const taskName = label.trim() || defaultTaskName(schema, payload);
   async function submit(acknowledgeUnchanged?: true) {
     if (lock.current || launch.isSuccess) {
       return;
@@ -224,7 +226,7 @@ export function WorkflowLaunchForm({
     lock.current = true;
     try {
       const result = await launch.mutateAsync({
-        ...(label.trim() ? { label: label.trim() } : {}),
+        ...(taskName ? { label: taskName } : {}),
         payload: submitPayload(schema, payload),
         ...knowledgeBaseOverrideBody(references),
         ...egressPolicyFor(networkAccess),
@@ -296,7 +298,7 @@ export function WorkflowLaunchForm({
         <>
           <ReviewList
             items={[
-              ...(label.trim() ? [{ label: 'Task', value: label.trim() }] : []),
+              ...(taskName ? [{ label: 'Task', value: taskName }] : []),
               ...(references.add?.length || references.exclude?.length
                 ? [
                     {
