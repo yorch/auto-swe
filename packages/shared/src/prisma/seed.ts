@@ -42,12 +42,12 @@ async function main() {
     update: { emailVerified: true },
     where: { email: adminEmail },
   });
-  console.log(`Seed: admin user created (${admin.id})`);
+  console.log(`Seed: admin user ready (${admin.id})`);
   console.log(
-    '  Sign in with email+password via the legacy bcrypt path, or use magic link / GitHub / Google.'
+    '  Sign in with a magic link or GitHub / Google, or with the email+password tab on /login.'
   );
   console.log(
-    '  Run `yarn db:seed:auth` next to also provision a better-auth credential (enables the new email+password tab on /login).'
+    '  The password tab needs a better-auth credential, which `yarn db:seed` provisions after this step (`yarn db:seed:auth`).'
   );
 
   // Seed default organization (P5 multi-org foundation). Every team nests
@@ -109,7 +109,9 @@ async function main() {
         type: 'git_repo',
       },
     }));
-  console.log(`Seed: sample repository created (${repo.id})`);
+  console.log(
+    `Seed: placeholder repository ready (${repo.id}): it is ${SEED_PLACEHOLDER_REPO.organizationName}/${SEED_PLACEHOLDER_REPO.repoName}, not a repository to clone`
+  );
 
   // Sync built-in reference data (templates, skills, scanner patterns, tool config).
   // This mirrors what the gateway does at startup so local dev seeding stays consistent.
@@ -118,7 +120,12 @@ async function main() {
     'Seed: built-in reference data synced (templates, skills, scanner patterns, tool config)'
   );
   console.log('');
-  console.log('  To submit a work request, use this repo ID:');
+  console.log(
+    '  To submit a work request, connect a real repository first and use its ID in place'
+  );
+  console.log(
+    '  of the placeholder below; the placeholder cannot clone, so a run on it is refused:'
+  );
   console.log(`    curl -X POST http://localhost:8080/api/v1/work-requests \\`);
   console.log(`      -H 'Content-Type: application/json' \\`);
   console.log(
