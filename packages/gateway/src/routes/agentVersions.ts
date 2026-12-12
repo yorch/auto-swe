@@ -9,6 +9,7 @@ import {
   AgentInactiveError,
   type AgentScope,
   AgentVersionConflictError,
+  adversarySaveError,
   inheritingHarnessWarnings,
   modelRequiredError,
   profileSaveError,
@@ -420,6 +421,23 @@ export const agentVersionRoutes: FastifyPluginAsync = async (fastify) => {
       if (profileError) {
         return sendError(reply, 400, profileError.code, profileError.message);
       }
+      // The pairing is restored with its version, and must still name an agent the API would accept.
+      const adversaryError = await adversarySaveError(
+        fastify.prisma,
+        { adversaryKey: source.adversaryKey, adversaryRounds: source.adversaryRounds },
+        {
+          channelId: anchor.channelId,
+          key: anchor.key,
+          orgId: anchor.orgId,
+          scope: anchor.scope as AgentScope,
+          teamId: anchor.teamId,
+          workflowTemplateId: anchor.workflowTemplateId,
+        },
+        source.adversaryKey !== latest.adversaryKey
+      );
+      if (adversaryError) {
+        return sendError(reply, 400, adversaryError.code, adversaryError.message);
+      }
       const skillError = await skillAttachError(fastify.prisma, source.skillRefs, {
         currentAgentId: latest.id,
         scope: anchor.scope,
@@ -466,6 +484,8 @@ export const agentVersionRoutes: FastifyPluginAsync = async (fastify) => {
           fastify.prisma,
           latest,
           {
+            adversaryKey: source.adversaryKey,
+            adversaryRounds: source.adversaryRounds,
             credentialId: source.credentialId,
             description: source.description,
             harnessProfiles: source.harnessProfiles,

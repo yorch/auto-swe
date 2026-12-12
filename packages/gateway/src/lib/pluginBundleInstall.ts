@@ -514,6 +514,8 @@ async function bindPlugin(
     }
     const next = await tx.agent.create({
       data: {
+        adversaryKey: head.adversaryKey,
+        adversaryRounds: head.adversaryRounds,
         channelId: head.channelId,
         createdById: installedById,
         credentialId: head.credentialId,

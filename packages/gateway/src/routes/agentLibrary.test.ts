@@ -2280,3 +2280,191 @@ describe('agent harness profile', () => {
     await app.close();
   });
 });
+
+describe('agent adversary pairing', () => {
+  const GLOBAL_URL = '/api/v1/platform/agent-library';
+
+  function create(
+    app: Awaited<ReturnType<typeof buildAdminApp>>['app'],
+    body: Record<string, unknown>
+  ) {
+    return app.inject({
+      body: {
+        key: 'writer',
+        modelSpec: 'anthropic/claude-opus-5-5',
+        name: 'Writer',
+        scope: 'GLOBAL',
+        ...body,
+      },
+      headers: AUTH,
+      method: 'POST',
+      url: GLOBAL_URL,
+    });
+  }
+
+  it('stores the key and rounds on create when the adversary is an active launchable agent', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    // maxVersion = 0, then the adversary lookup finds a row.
+    mockPrisma.agent.findFirst.mockImplementation(async ({ where }: { where: { key?: string } }) =>
+      where.key === 'reviewer' ? { id: 'adv' } : null
+    );
+    mockPrisma.agent.create.mockResolvedValue({ id: 'new-1', version: 1 });
+    const res = await create(app, { adversaryKey: 'reviewer', adversaryRounds: 3 });
+    expect(res.statusCode).toBe(201);
+    expect(mockPrisma.agent.create.mock.calls[0]?.[0].data).toMatchObject({
+      adversaryKey: 'reviewer',
+      adversaryRounds: 3,
+    });
+    expect(mockPrisma.agent.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ isActive: true, key: 'reviewer' }),
+      })
+    );
+    await app.close();
+  });
+
+  it('stores null for both when the pairing is left out', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findFirst.mockResolvedValue(null);
+    mockPrisma.agent.create.mockResolvedValue({ id: 'new-1', version: 1 });
+    expect((await create(app, {})).statusCode).toBe(201);
+    expect(mockPrisma.agent.create.mock.calls[0]?.[0].data).toMatchObject({
+      adversaryKey: null,
+      adversaryRounds: null,
+    });
+    await app.close();
+  });
+
+  it('refuses rounds without a key', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findFirst.mockResolvedValue(null);
+    const res = await create(app, { adversaryRounds: 2 });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('ADVERSARY_ROUNDS_WITHOUT_KEY');
+    expect(mockPrisma.agent.create).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('refuses rounds outside the allowed range and keys outside the grammar', async () => {
+    const { app } = await buildAdminApp();
+    expect((await create(app, { adversaryKey: 'reviewer', adversaryRounds: 0 })).statusCode).toBe(
+      400
+    );
+    expect((await create(app, { adversaryKey: 'reviewer', adversaryRounds: 6 })).statusCode).toBe(
+      400
+    );
+    expect((await create(app, { adversaryKey: 'bad key!' })).statusCode).toBe(400);
+    await app.close();
+  });
+
+  it('refuses an adversary that is not launchable', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findFirst.mockResolvedValue(null);
+    const res = await create(app, { adversaryKey: 'securityReview' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('ADVERSARY_NOT_LAUNCHABLE');
+    await app.close();
+  });
+
+  it('refuses an adversary that names no active agent', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findFirst.mockResolvedValue(null);
+    const res = await create(app, { adversaryKey: 'nobody' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('ADVERSARY_NOT_FOUND');
+    expect(mockPrisma.agent.create).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('carries the pairing onto the next version and sets it on edit', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findUnique.mockResolvedValue(
+      teamAgentRow({ adversaryKey: 'reviewer', adversaryRounds: 2, scope: 'GLOBAL', teamId: null })
+    );
+    mockPrisma.agent.findFirst.mockResolvedValue({ isActive: true, version: 1 });
+    mockPrisma.agent.create.mockResolvedValue({ id: 'v2', version: 2 });
+    mockPrisma.agent.findUniqueOrThrow.mockResolvedValue({
+      adversaryKey: 'reviewer',
+      adversaryRounds: 2,
+      id: 'v2',
+      modelSpec: 'anthropic/claude-opus-5-5',
+      skillRefs: [],
+      version: 2,
+    });
+    const url = `${GLOBAL_URL}/${AGENT_ID}`;
+    const edit = (body: Record<string, unknown>) =>
+      app.inject({ body, headers: AUTH, method: 'PUT', url });
+
+    expect((await edit({ description: 'edited' })).statusCode).toBe(200);
+    expect(mockPrisma.agent.create.mock.calls[0]?.[0].data).toMatchObject({
+      adversaryKey: 'reviewer',
+      adversaryRounds: 2,
+    });
+    const { data } = mockPrisma.configAuditLog.create.mock.calls[0]?.[0] ?? {};
+    expect(data).toMatchObject({
+      afterJson: { adversaryKey: 'reviewer', adversaryRounds: 2 },
+      beforeJson: { adversaryKey: 'reviewer', adversaryRounds: 2 },
+    });
+
+    expect((await edit({ adversaryKey: 'planner', adversaryRounds: 4 })).statusCode).toBe(200);
+    expect(mockPrisma.agent.create.mock.calls[1]?.[0].data).toMatchObject({
+      adversaryKey: 'planner',
+      adversaryRounds: 4,
+    });
+
+    // Clearing the key while rounds remain is refused; clearing both is allowed.
+    const orphan = await edit({ adversaryKey: null });
+    expect(orphan.statusCode).toBe(400);
+    expect(orphan.json().error.code).toBe('ADVERSARY_ROUNDS_WITHOUT_KEY');
+    expect((await edit({ adversaryKey: null, adversaryRounds: null })).statusCode).toBe(200);
+    expect(mockPrisma.agent.create.mock.calls[2]?.[0].data).toMatchObject({
+      adversaryKey: null,
+      adversaryRounds: null,
+    });
+    await app.close();
+  });
+
+  it('does not re-check an adversary an edit leaves alone', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findUnique.mockResolvedValue(
+      teamAgentRow({ adversaryKey: 'gone', scope: 'GLOBAL', teamId: null })
+    );
+    mockPrisma.agent.findFirst.mockResolvedValue({ isActive: true, version: 1 });
+    mockPrisma.agent.create.mockResolvedValue({ id: 'v2', version: 2 });
+    const res = await app.inject({
+      body: { description: 'edited' },
+      headers: AUTH,
+      method: 'PUT',
+      url: `${GLOBAL_URL}/${AGENT_ID}`,
+    });
+    expect(res.statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('lets a team admin restate the pairing but not change it', async () => {
+    const { app, mockPrisma } = await buildTeamApp('ADMIN');
+    mockPrisma.agent.findUnique.mockResolvedValue(
+      teamAgentRow({ adversaryKey: 'reviewer', adversaryRounds: 2 })
+    );
+    mockPrisma.agent.findFirst.mockResolvedValue({ isActive: true, version: 1 });
+    mockPrisma.agent.create.mockResolvedValue({ id: 'v2', version: 2 });
+    const url = `/api/v1/teams/${TEAM}/agent-library/${AGENT_ID}`;
+    const edit = (body: Record<string, unknown>) =>
+      app.inject({ body, headers: AUTH, method: 'PUT', url });
+    expect((await edit({ adversaryKey: 'reviewer', adversaryRounds: 2 })).statusCode).toBe(200);
+    expect((await edit({ adversaryRounds: 3 })).statusCode).toBe(403);
+    const created = await app.inject({
+      body: {
+        adversaryKey: 'reviewer',
+        key: 'x',
+        modelSpec: 'anthropic/claude-opus-5-5',
+        name: 'X',
+      },
+      headers: AUTH,
+      method: 'POST',
+      url: `/api/v1/teams/${TEAM}/agent-library`,
+    });
+    expect(created.statusCode).toBe(403);
+    await app.close();
+  });
+});

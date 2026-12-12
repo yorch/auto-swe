@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@auto-swe/shared';
+import { ADVERSARY_MAX_ROUNDS, ADVERSARY_MIN_ROUNDS } from '@auto-swe/shared/lib/agentRun';
 import { normalizeModelSpec } from '@auto-swe/shared/lib/modelSpec';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import { isPlatformAdmin, userActor } from '@auto-swe/shared/permissions';
@@ -11,9 +12,11 @@ import { advisoryWarnings } from '../lib/advisoryWarnings.js';
 import {
   AgentInactiveError,
   AgentLineageExistsError,
+  type AgentRow,
   type AgentScope,
   type AgentScopeKey,
   AgentVersionConflictError,
+  adversarySaveError,
   bulkUpdateAgentModels,
   createAgent,
   deactivateAgentLineage,
@@ -86,6 +89,21 @@ const ListQuery = z.object({
 });
 
 const AgentBaseFields = {
+  // The adversary paired with this version and its round count; ADMIN-only, see adversarySaveError.
+  adversaryKey: z
+    .string()
+    .min(1)
+    .max(100)
+    .regex(/^[A-Za-z0-9_.-]+$/, 'invalid key')
+    .nullable()
+    .optional(),
+  adversaryRounds: z
+    .number()
+    .int()
+    .min(ADVERSARY_MIN_ROUNDS)
+    .max(ADVERSARY_MAX_ROUNDS)
+    .nullable()
+    .optional(),
   credentialId: z.string().uuid().nullable().optional(),
   description: z.string().max(2_000).nullable().optional(),
   // The NAME of an approved harness profile; ADMIN-only, claude-code runtime only.
@@ -135,6 +153,30 @@ async function runtimeChangeForbidden(
   return !(await can(request, 'platform.agents.runtime.set')).allowed;
 }
 
+/**
+ * Pairing an adversary decides who critiques an agent's output, so it takes a platform ADMIN, the
+ * same floor as the runtime. A team admin's write that leaves it out (or restates it) keeps it.
+ */
+async function adversaryChangeForbidden(
+  request: FastifyRequest,
+  requested: { adversaryKey?: string | null; adversaryRounds?: number | null },
+  current: { adversaryKey: string | null; adversaryRounds: number | null } | null
+): Promise<boolean> {
+  const changes =
+    (requested.adversaryKey !== undefined &&
+      requested.adversaryKey !== (current?.adversaryKey ?? null)) ||
+    (requested.adversaryRounds !== undefined &&
+      requested.adversaryRounds !== (current?.adversaryRounds ?? null));
+  return changes && !(await can(request, 'platform.agents.runtime.set')).allowed;
+}
+
+const ADVERSARY_ADMIN_ONLY = {
+  error: {
+    code: 'FORBIDDEN',
+    message: "Only a platform admin can change an agent's adversary.",
+  },
+} as const;
+
 /** Whether `requested` names a different ordered list than `current` (undefined = keep). */
 function profilesChanged(requested: string[] | undefined, current: string[]): boolean {
   return (
@@ -151,6 +193,31 @@ function agentChanged(err: AgentVersionConflictError) {
 /** A deactivated lineage: switching it on is a separate, deliberate act. */
 function agentInactive(err: AgentInactiveError) {
   return { error: { code: 'AGENT_INACTIVE', message: err.message } };
+}
+
+/** The adversary check for an edit: the pairing the new version would carry, merged over `current`. */
+function adversaryEditError(
+  prisma: PrismaClient,
+  current: AgentRow,
+  body: { adversaryKey?: string | null; adversaryRounds?: number | null }
+) {
+  return adversarySaveError(
+    prisma,
+    {
+      adversaryKey: body.adversaryKey === undefined ? current.adversaryKey : body.adversaryKey,
+      adversaryRounds:
+        body.adversaryRounds === undefined ? current.adversaryRounds : body.adversaryRounds,
+    },
+    {
+      channelId: current.channelId,
+      key: current.key,
+      orgId: current.orgId,
+      scope: current.scope as AgentScope,
+      teamId: current.teamId,
+      workflowTemplateId: current.workflowTemplateId,
+    },
+    body.adversaryKey !== undefined && body.adversaryKey !== current.adversaryKey
+  );
 }
 
 const RUNTIME_ADMIN_ONLY = {
@@ -386,6 +453,22 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
       if (modelError) {
         return sendError(reply, 400, 'MODEL_REQUIRED', modelError);
       }
+      const adversaryError = await adversarySaveError(
+        fastify.prisma,
+        { adversaryKey: body.adversaryKey ?? null, adversaryRounds: body.adversaryRounds ?? null },
+        {
+          channelId: body.channelId,
+          key: body.key,
+          orgId: body.orgId,
+          scope: body.scope,
+          teamId: body.teamId,
+          workflowTemplateId: body.workflowTemplateId,
+        },
+        body.adversaryKey !== undefined
+      );
+      if (adversaryError) {
+        return sendError(reply, 400, adversaryError.code, adversaryError.message);
+      }
       const runtime =
         body.runtime !== undefined
           ? body.runtime
@@ -479,6 +562,10 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
       if (modelError) {
         return sendError(reply, 400, 'MODEL_REQUIRED', modelError);
       }
+      const adversaryError = await adversaryEditError(fastify.prisma, current, request.body);
+      if (adversaryError) {
+        return sendError(reply, 400, adversaryError.code, adversaryError.message);
+      }
       const runtimeError = await runtimeSaveError(fastify.prisma, merged);
       if (runtimeError) {
         return reply.status(400).send(runtimeModelMismatch(runtimeError));
@@ -542,6 +629,8 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         action: 'UPDATE',
         actor,
         after: {
+          adversaryKey: agent.adversaryKey ?? null,
+          adversaryRounds: agent.adversaryRounds ?? null,
           harnessProfiles: agent.harnessProfiles,
           isActive: agent.isActive,
           modelSpec: agent.modelSpec,
@@ -550,6 +639,8 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           version: agent.version,
         },
         before: {
+          adversaryKey: current.adversaryKey ?? null,
+          adversaryRounds: current.adversaryRounds ?? null,
           harnessProfiles: current.harnessProfiles,
           isActive: wasActive,
           modelSpec: current.modelSpec,
@@ -692,6 +783,21 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
       if (await runtimeChangeForbidden(request, request.body.runtime, inherited)) {
         return reply.status(403).send(RUNTIME_ADMIN_ONLY);
       }
+      if (await adversaryChangeForbidden(request, request.body, null)) {
+        return reply.status(403).send(ADVERSARY_ADMIN_ONLY);
+      }
+      const adversaryError = await adversarySaveError(
+        fastify.prisma,
+        {
+          adversaryKey: request.body.adversaryKey ?? null,
+          adversaryRounds: request.body.adversaryRounds ?? null,
+        },
+        { key: request.body.key, scope: 'TEAM', teamId: request.params.id },
+        request.body.adversaryKey !== undefined
+      );
+      if (adversaryError) {
+        return sendError(reply, 400, adversaryError.code, adversaryError.message);
+      }
       const modelError = modelRequiredError(named, true);
       if (modelError) {
         return sendError(reply, 400, 'MODEL_REQUIRED', modelError);
@@ -799,6 +905,9 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
       if (current?.scope !== 'TEAM' || current.teamId !== request.params.id) {
         return sendError(reply, 404, 'NOT_FOUND', 'Agent not found');
       }
+      if (await adversaryChangeForbidden(request, request.body, current)) {
+        return reply.status(403).send(ADVERSARY_ADMIN_ONLY);
+      }
       if (await runtimeChangeForbidden(request, request.body.runtime, current.runtime)) {
         return reply.status(403).send(RUNTIME_ADMIN_ONLY);
       }
@@ -806,6 +915,10 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
       const modelError = modelRequiredError(merged, writesModel(request.body));
       if (modelError) {
         return sendError(reply, 400, 'MODEL_REQUIRED', modelError);
+      }
+      const adversaryError = await adversaryEditError(fastify.prisma, current, request.body);
+      if (adversaryError) {
+        return sendError(reply, 400, adversaryError.code, adversaryError.message);
       }
       const runtimeError = await runtimeSaveError(fastify.prisma, merged);
       if (runtimeError) {
@@ -888,6 +1001,8 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         action: 'UPDATE',
         actor,
         after: {
+          adversaryKey: agent.adversaryKey ?? null,
+          adversaryRounds: agent.adversaryRounds ?? null,
           harnessProfiles: agent.harnessProfiles,
           isActive: agent.isActive,
           modelSpec: agent.modelSpec,
@@ -896,6 +1011,8 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           version: agent.version,
         },
         before: {
+          adversaryKey: current.adversaryKey ?? null,
+          adversaryRounds: current.adversaryRounds ?? null,
           harnessProfiles: current.harnessProfiles,
           isActive: wasActive,
           key: current.key,

@@ -1228,6 +1228,8 @@ async function migrateSeededDefaults(
     }
     const next = await tx.agent.create({
       data: {
+        adversaryKey: current.adversaryKey,
+        adversaryRounds: current.adversaryRounds,
         channelId: current.channelId,
         credentialId: current.credentialId,
         description: current.description,
