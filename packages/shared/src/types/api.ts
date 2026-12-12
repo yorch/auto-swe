@@ -852,6 +852,20 @@ export function isTerminalWorkflowRunStatus(status: string): boolean {
 }
 
 /**
+ * A run that ended at a rejected approval with nothing written: the `approved: false` result every
+ * policy-gated write template returns from its rejection path. The run itself succeeded (the
+ * rejection path is a normal ending), so its status alone reads as if the work landed. The one
+ * definition the gateway's list projections and the dashboard share.
+ */
+export function isDeclinedWriteResult(result: unknown): boolean {
+  if (typeof result !== 'object' || result === null || Array.isArray(result)) {
+    return false;
+  }
+  const r = result as { approved?: unknown; written?: unknown };
+  return r.approved === false && r.written !== true;
+}
+
+/**
  * `ActiveWorkflow.currentStatus` values that mean "this execution is over" —
  * the ledger row's vocabulary (`COMPLETED`), not the run's (`SUCCESS`).
  */
@@ -902,6 +916,8 @@ export interface WorkflowTemplateSummary {
     status: WorkflowRunStatus;
     startedAt: string;
     endedAt: string | null;
+    /** The run succeeded but ended at a rejected approval, so nothing was written. */
+    declinedWrite?: boolean;
     /** The request the run belongs to; open it first, diagnostics second. */
     workRequestId: string | null;
   } | null;
@@ -1134,6 +1150,11 @@ export interface WorkflowRunSummary {
   costUsdAccrued: number;
   /** Whether the viewer launched the run; present only on caller-relative lists. */
   isMine?: boolean;
+  /**
+   * The run succeeded but ended at a rejected approval, so nothing was written. Present only on
+   * lists that read the run's result; absent means unknown, not false.
+   */
+  declinedWrite?: boolean;
   /** What started the run; null for a run that predates provenance. */
   trigger: RunTrigger | null;
   /** Opaque id of the automation, schedule or parent named by `trigger`. */

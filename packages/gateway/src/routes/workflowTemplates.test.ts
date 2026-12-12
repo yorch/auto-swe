@@ -71,6 +71,7 @@ function buildApp(state: {
     workflowId?: string;
     templateVersion?: number;
     workRequestId?: string | null;
+    contextSnapshot?: unknown;
     /** Non-admin viewers who pass run visibility; unset = everyone. */
     visibleTo?: string[];
   }>;
@@ -295,6 +296,10 @@ function buildApp(state: {
             orClauses?.length && orClauses.every((k) => 'templateId' in k && 'startedAt' in k)
               ? (orClauses as Array<{ templateId: string; startedAt: Date }>)
               : undefined;
+          const idIn = (where?.id as { in?: string[] } | undefined)?.in;
+          if (idIn) {
+            return state.runs.filter((r) => idIn.includes(r.id));
+          }
           if (keys) {
             return state.runs.filter(
               (r) =>
@@ -1299,6 +1304,45 @@ describe('workflow-templates routes', () => {
     } finally {
       state.userRole = undefined;
       state.runVisibilityTerms = undefined;
+      state.runs.splice(before);
+    }
+  });
+
+  it('marks a last run that succeeded at a rejected approval as a declined write', async () => {
+    const tpl = state.templates[0];
+    if (!tpl) {
+      throw new Error('expected template');
+    }
+    const before = state.runs.length;
+    state.runs.push({
+      contextSnapshot: { result: { approved: false, written: false } },
+      endedAt: null,
+      id: 'run-declined',
+      startedAt: new Date('2031-01-01T00:00:00Z'),
+      status: 'SUCCESS',
+      templateId: tpl.id,
+    });
+    try {
+      const declined = await app.inject({
+        headers: { authorization: 'Bearer x' },
+        method: 'GET',
+        url: '/api/v1/workflow-templates',
+      });
+      const card = declined.json().data.find((t: { id: string }) => t.id === tpl.id);
+      expect(card.lastRun).toMatchObject({ declinedWrite: true, id: 'run-declined' });
+
+      // A written result is a plain success.
+      state.runs[state.runs.length - 1]!.contextSnapshot = {
+        result: { approved: true, written: true },
+      };
+      const written = await app.inject({
+        headers: { authorization: 'Bearer x' },
+        method: 'GET',
+        url: '/api/v1/workflow-templates',
+      });
+      const writtenCard = written.json().data.find((t: { id: string }) => t.id === tpl.id);
+      expect(writtenCard.lastRun).toMatchObject({ declinedWrite: false, id: 'run-declined' });
+    } finally {
       state.runs.splice(before);
     }
   });

@@ -170,6 +170,7 @@ import {
   projectRunSummary,
   RUN_INITIATOR_INCLUDE,
   RunListPaginationQuery,
+  runDeclinedWrite,
 } from './workflowProjections.js';
 
 /**
@@ -554,6 +555,8 @@ interface LastRunRow {
   startedAt: Date;
   endedAt: Date | null;
   workRequestId: string | null;
+  /** The run succeeded but ended at a rejected approval, so nothing was written. */
+  declinedWrite: boolean;
 }
 
 /**
@@ -602,12 +605,25 @@ async function loadLastRuns(
       workRequestId: true,
     },
     where: { AND: [visibility], OR: keys },
-  })) as unknown as LastRunRow[];
+  })) as unknown as Omit<LastRunRow, 'declinedWrite'>[];
+  // A run's result lives in its context snapshot, which can be large: read it only for the
+  // newest run of each template, and only when that run succeeded (only a SUCCESS run can have
+  // ended at a rejected approval).
+  const succeededIds = rows.filter((r) => r.status === 'SUCCESS').map((r) => r.id);
+  const snapshots = succeededIds.length
+    ? await fastify.prisma.workflowRun.findMany({
+        select: { contextSnapshot: true, id: true },
+        where: { id: { in: succeededIds } },
+      })
+    : [];
+  const declined = new Set(
+    snapshots.filter((r) => runDeclinedWrite('SUCCESS', r.contextSnapshot)).map((r) => r.id)
+  );
   // Newest first; a tie on startedAt keeps the first one seen.
   const map = new Map<string, LastRunRow>();
   for (const r of rows) {
     if (!map.has(r.templateId)) {
-      map.set(r.templateId, r);
+      map.set(r.templateId, { ...r, declinedWrite: declined.has(r.id) });
     }
   }
   return map;
@@ -627,6 +643,7 @@ function projectTemplate(tpl: TemplateWithIncludes, lastRun: LastRunRow | undefi
     kind: tpl.kind,
     lastRun: lastRun
       ? {
+          declinedWrite: lastRun.declinedWrite,
           endedAt: lastRun.endedAt,
           id: lastRun.id,
           startedAt: lastRun.startedAt,

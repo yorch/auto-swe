@@ -75,6 +75,37 @@ describe('projectRunSummary provenance', () => {
   });
 });
 
+describe('projectRunSummary declinedWrite', () => {
+  const declined = { result: { approved: false, written: false } };
+
+  it('is true only for a SUCCESS run whose result was rejected at approval', () => {
+    expect(
+      projectRunSummary({ ...BASE, contextSnapshot: declined, status: 'SUCCESS' }).declinedWrite
+    ).toBe(true);
+    expect(
+      projectRunSummary({ ...BASE, contextSnapshot: declined, status: 'FAILED' }).declinedWrite
+    ).toBe(false);
+    expect(
+      projectRunSummary({
+        ...BASE,
+        contextSnapshot: { result: { approved: false, written: true } },
+        status: 'SUCCESS',
+      }).declinedWrite
+    ).toBe(false);
+    expect(
+      projectRunSummary({ ...BASE, contextSnapshot: { result: null }, status: 'SUCCESS' })
+        .declinedWrite
+    ).toBe(false);
+  });
+
+  it('is absent when the query did not read the snapshot, and never carries the result', () => {
+    expect(projectRunSummary({ ...BASE, status: 'SUCCESS' })).not.toHaveProperty('declinedWrite');
+    expect(
+      projectRunSummary({ ...BASE, contextSnapshot: declined, status: 'SUCCESS' })
+    ).not.toHaveProperty('contextSnapshot');
+  });
+});
+
 describe('projectWorkRequest title', () => {
   const WR = { description: '', externalTicketId: 'T-1', id: 'wr-1' };
 
