@@ -17,6 +17,16 @@ describe('describeAgentSaveError', () => {
     expect(describeAgentSaveError(err, 'x')).toContain('server sentence');
   });
 
+  it.each([
+    ['ADVERSARY_ROUNDS_INVALID', /1 to 5/],
+    ['ADVERSARY_ROUNDS_WITHOUT_KEY', /needs an adversary agent/],
+    ['ADVERSARY_KEY_INVALID', /not valid/],
+    ['ADVERSARY_NOT_LAUNCHABLE', /cannot act as an adversary/],
+    ['ADVERSARY_NOT_FOUND', /No agent has that adversary key/],
+  ])('explains %s', (code, text) => {
+    expect(describeAgentSaveError(new ApiError('raw', 400, code), 'x')).toMatch(text);
+  });
+
   it('keeps the missing plugins the server named and says who enables them', () => {
     const err = new ApiError(
       "Not enabled for this team: 'kit-a', 'kit-b'.",

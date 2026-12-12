@@ -31,6 +31,10 @@ export interface AgentFormValue {
   /** The bound plugins (by name, in order). Editable only where the form is given plugin options. */
   harnessProfiles?: string[];
   reasoning?: ReasoningLevel | null;
+  /** The agent that reviews this one's runs; blank or null = none. */
+  adversaryKey?: string | null;
+  /** Reviews per run, 1-5; null = none set. */
+  adversaryRounds?: number | null;
 }
 
 const REASONING_OPTIONS: { label: string; value: '' | ReasoningLevel }[] = [
@@ -104,6 +108,7 @@ export function AgentFormFields({
   onChange,
   parentAgents,
   scopeFields,
+  showAdversary = false,
   showRuntime = false,
   skillEditorLabel,
   skillEmptyHint,
@@ -135,6 +140,8 @@ export function AgentFormFields({
   parentAgents?: ParentAgentOption[];
   /** Create only: scope pickers rendered under the key / name row. */
   scopeFields?: ReactNode;
+  /** Render the adversary fieldset. Only the platform-admin library may change the pairing. */
+  showAdversary?: boolean;
   /** Render the runtime picker. Only the platform-admin library may change it. */
   showRuntime?: boolean;
   /** Label on the add-skill Combobox while no skill is attached. */
@@ -357,6 +364,44 @@ export function AgentFormFields({
           options={RUNTIME_OPTIONS}
           value={value.runtime ?? ''}
         />
+      )}
+      {showAdversary && (
+        <fieldset className="m-0 min-w-0 space-y-3 rounded-lg border border-ink-500/60 p-3">
+          <legend className="px-1 text-sm font-medium text-paper-200">Adversary</legend>
+          <p className="text-sm text-paper-400">
+            An agent that reviews this agent&rsquo;s agent runs. The adversary runs on its own
+            model. A launch can swap that model for an allowlisted one and lower the number of
+            reviews, but never switch the adversary off.
+          </p>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Input
+              hint="Leave blank for None."
+              label="Adversary agent key"
+              list="adversary-agent-keys"
+              onChange={(e) => onChange({ adversaryKey: e.target.value })}
+              placeholder="None"
+              value={value.adversaryKey ?? ''}
+            />
+            <datalist id="adversary-agent-keys">
+              {(parentAgents ?? []).map((a) => (
+                <option key={a.key} value={a.key} />
+              ))}
+            </datalist>
+            <Input
+              hint="Whole number, 1 to 5. Needs an adversary agent."
+              inputMode="numeric"
+              label="Reviews per run (1–5)"
+              max={5}
+              min={1}
+              onChange={(e) => {
+                const n = Number.parseInt(e.target.value, 10);
+                onChange({ adversaryRounds: Number.isNaN(n) ? null : n });
+              }}
+              type="number"
+              value={value.adversaryRounds ?? ''}
+            />
+          </div>
+        </fieldset>
       )}
       {(harnessProfiles || (value.harnessProfiles?.length ?? 0) > 0) && (
         <FieldWrapper

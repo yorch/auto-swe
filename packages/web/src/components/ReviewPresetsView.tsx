@@ -14,6 +14,7 @@ import { QueryBoundary } from '@/components/ui/QueryBoundary';
 import { Select } from '@/components/ui/Select';
 import { Textarea } from '@/components/ui/Textarea';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
+import { useAgentRunLimits } from '@/hooks/useAgentRuns';
 import {
   type ReviewPreset,
   useDeleteReviewPreset,
@@ -24,7 +25,18 @@ import {
   useSaveReviewPreset,
 } from '@/hooks/useCodeReview';
 import { useWorkflowTemplates } from '@/hooks/useTemplates';
+import { ApiError } from '@/lib/api';
 import { errMsg } from '@/lib/errors';
+
+const REVIEW_MODEL_DEFAULT = 'default';
+
+/** The text for a failed preset save; a refused reviewer model gets its own wording. */
+function describePresetSaveError(err: unknown): string {
+  if (err instanceof ApiError && err.code === 'REVIEW_MODEL_NOT_ALLOWED') {
+    return 'That reviewer model is not on the allowlist. Choose a model from the list, or Default. An administrator manages the list in Platform settings (models.selectableAllowlist).';
+  }
+  return errMsg(err);
+}
 
 function PresetForm({
   preset,
@@ -44,6 +56,15 @@ function PresetForm({
   const [onBlocking, setBlocking] = useState<'report' | 'fix'>(preset?.onBlocking ?? 'report');
   const [enabled, setEnabled] = useState(preset?.enabled ?? true);
   const [runTests, setRunTests] = useState(preset?.runTests ?? false);
+  const limits = useAgentRunLimits(null);
+  const [reviewerModel, setReviewerModel] = useState(
+    preset?.reviewerModelSpec ?? REVIEW_MODEL_DEFAULT
+  );
+  // A stored model that has left the allowlist stays visible, so saving does not drop it silently.
+  const modelSpecs = [...(limits.data?.selectableModels ?? [])];
+  if (reviewerModel !== REVIEW_MODEL_DEFAULT && !modelSpecs.includes(reviewerModel)) {
+    modelSpecs.push(reviewerModel);
+  }
   const templates = [...(choices.data?.templates ?? [])];
   if (preset && !templates.some((t) => t.id === preset.templateId)) {
     templates.push(preset.template);
@@ -73,6 +94,12 @@ function PresetForm({
                 enabled,
                 name: name.trim(),
                 onBlocking,
+                // An edit sends null to clear a stored model; a new preset just leaves it out.
+                ...(reviewerModel !== REVIEW_MODEL_DEFAULT
+                  ? { reviewerModelSpec: reviewerModel }
+                  : preset
+                    ? { reviewerModelSpec: null }
+                    : {}),
                 runTests,
                 systemPrompt: prompt.trim() ? prompt : null,
                 templateId: selected,
@@ -118,6 +145,18 @@ function PresetForm({
           rows={5}
           value={prompt}
         />
+        {modelSpecs.length > 0 && (
+          <Select
+            hint="All three reviewer personas run on this model. Default uses the reviewer agent's own."
+            label="Reviewer model"
+            onChange={setReviewerModel}
+            options={[
+              { label: "Default (reviewer's model)", value: REVIEW_MODEL_DEFAULT },
+              ...modelSpecs.map((spec) => ({ label: spec, value: spec })),
+            ]}
+            value={reviewerModel}
+          />
+        )}
         <Select
           label="On blocking findings"
           onChange={(v) => setBlocking(v as 'report' | 'fix')}
@@ -139,7 +178,7 @@ function PresetForm({
           label="Run repository tests before review"
           onChange={(e) => setRunTests(e.target.checked)}
         />
-        {save.error && <Alert>{errMsg(save.error)}</Alert>}
+        {save.error && <Alert>{describePresetSaveError(save.error)}</Alert>}
         <ModalFooter
           disabled={!name.trim() || !selected || choices.isError || choices.isLoading}
           isPending={save.isPending}

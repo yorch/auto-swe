@@ -34,6 +34,10 @@ export interface AgentRow {
   harnessProfiles?: string[];
   /** How hard the model reasons; null = no opinion (provider default, or the parent's). */
   reasoning?: ReasoningLevel | null;
+  /** The agent that reviews this one's runs; null = none. */
+  adversaryKey?: string | null;
+  /** Reviews per run, 1-5; null when there is no adversary. */
+  adversaryRounds?: number | null;
   origin: string | null;
   isBuiltIn: boolean;
   isVerified: boolean;
@@ -131,6 +135,9 @@ export interface CreateAgentBody {
   /** The plugins to bind, in order. Platform admins: any enabled plugin; team admins: those their team enabled, on a team override. */
   harnessProfiles?: string[];
   reasoning?: ReasoningLevel | null;
+  /** Platform-admin only. */
+  adversaryKey?: string | null;
+  adversaryRounds?: number | null;
 }
 
 // Activation is an update-only operation; creating an agent always starts it active.

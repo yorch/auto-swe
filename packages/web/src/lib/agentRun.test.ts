@@ -82,6 +82,40 @@ describe('validateAgentRunForm', () => {
   });
 });
 
+describe('buildLaunchBody model overrides', () => {
+  it('omits model and adversary unless something was changed', () => {
+    const body = buildLaunchBody({ ...OK, adversaryModel: 'default', workerModel: 'default' });
+    expect(body).not.toHaveProperty('model');
+    expect(body).not.toHaveProperty('adversary');
+    expect(buildLaunchBody({ ...OK, adversaryRounds: '' })).not.toHaveProperty('adversary');
+  });
+
+  it('sends only the changed fields', () => {
+    expect(buildLaunchBody({ ...OK, workerModel: 'openai/gpt-6-astra' })).toMatchObject({
+      model: 'openai/gpt-6-astra',
+    });
+    expect(buildLaunchBody({ ...OK, adversaryRounds: '1' }).adversary).toEqual({ rounds: 1 });
+    expect(
+      buildLaunchBody({ ...OK, adversaryModel: 'google/gemini-3.1-pro-preview' }).adversary
+    ).toEqual({ model: 'google/gemini-3.1-pro-preview' });
+  });
+});
+
+describe('parseAgentRunOutcome adversary', () => {
+  it('reads a known status tolerantly and ignores an unknown one', () => {
+    expect(parseAgentRunOutcome({ adversary: { status: 'bogus' } })?.adversary).toBeNull();
+    const a = parseAgentRunOutcome({
+      adversary: {
+        findings: [{ severity: 'nope', title: 't' }, 3],
+        roundsRun: 1,
+        status: 'skipped',
+      },
+    })?.adversary;
+    expect(a?.status).toBe('skipped');
+    expect(a?.findings).toEqual([{ detail: '', severity: 'LOW', title: 't' }]);
+  });
+});
+
 describe('buildLaunchBody', () => {
   it('omits blank caps and builds the ref', () => {
     expect(buildLaunchBody({ ...OK, pinnedVersion: 2 })).toEqual({
@@ -132,6 +166,10 @@ describe('describeLaunchError', () => {
     ['AGENT_NOT_FOUND', 404, /not found/i, false],
     ['REPO_HOST_NOT_ALLOWED', 422, /host/i, false],
     ['EGRESS_POLICY_WIDENS', 400, /looser/, false],
+    ['MODEL_NOT_ALLOWED', 400, /model is not allowed/, false],
+    ['MODEL_RUNTIME_UNSUPPORTED', 400, /runtime cannot use that model/, false],
+    ['ADVERSARY_NOT_LAUNCHABLE', 400, /adversary agent cannot be launched/, false],
+    ['ROUNDS_EXCEED_DEFAULT', 400, /More reviews than the agent allows/, false],
   ])('explains %s', (code, status, title, retryable) => {
     const v = describeLaunchError(e(status, code));
     expect(v.title).toMatch(title);

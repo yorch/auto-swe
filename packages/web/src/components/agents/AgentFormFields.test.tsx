@@ -33,6 +33,42 @@ describe('AgentFormFields', () => {
     expect(screen.getByRole('combobox', { name: 'Model spec' })).toBeTruthy();
   });
 
+  it('renders the adversary fieldset only for an admin and emits the key and rounds', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <AgentFormFields
+        mcpConnections={[]}
+        mode="edit"
+        onChange={onChange}
+        skills={[]}
+        value={VALUE}
+      />
+    );
+    expect(screen.queryByLabelText('Adversary agent key')).toBeNull();
+
+    rerender(
+      <AgentFormFields
+        mcpConnections={[]}
+        mode="edit"
+        onChange={onChange}
+        showAdversary
+        skills={[]}
+        value={{ ...VALUE, adversaryKey: 'adversarialReviewer', adversaryRounds: 2 }}
+      />
+    );
+    const key = screen.getByLabelText('Adversary agent key') as HTMLInputElement;
+    expect(key.value).toBe('adversarialReviewer');
+    expect((screen.getByLabelText(/Reviews per run/) as HTMLInputElement).value).toBe('2');
+    expect(screen.getByText(/never switch the adversary off/)).toBeTruthy();
+
+    fireEvent.change(key, { target: { value: '' } });
+    expect(onChange).toHaveBeenLastCalledWith({ adversaryKey: '' });
+    fireEvent.change(screen.getByLabelText(/Reviews per run/), { target: { value: '4' } });
+    expect(onChange).toHaveBeenLastCalledWith({ adversaryRounds: 4 });
+    fireEvent.change(screen.getByLabelText(/Reviews per run/), { target: { value: '' } });
+    expect(onChange).toHaveBeenLastCalledWith({ adversaryRounds: null });
+  });
+
   it('shows bound plugins read-only when the caller cannot change them', () => {
     render(
       <AgentFormFields

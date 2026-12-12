@@ -33,6 +33,20 @@ describe('buildAgentUpdate', () => {
     });
   });
 
+  it('sends the adversary pairing only when it changed, and clears it with null', () => {
+    const paired: AgentRow = { ...BASE, adversaryKey: 'adversarialReviewer', adversaryRounds: 3 };
+    expect(buildAgentUpdate(paired, { ...paired, name: 'R2' })).toEqual({ name: 'R2' });
+    expect(buildAgentUpdate(paired, { ...paired, adversaryRounds: 2 })).toEqual({
+      adversaryRounds: 2,
+    });
+    expect(
+      buildAgentUpdate(BASE, { ...BASE, adversaryKey: ' other ', adversaryRounds: 1 })
+    ).toEqual({ adversaryKey: 'other', adversaryRounds: 1 });
+    expect(
+      buildAgentUpdate(paired, { ...paired, adversaryKey: '', adversaryRounds: null })
+    ).toEqual({ adversaryKey: null, adversaryRounds: null });
+  });
+
   it('sends the harness profile only when it changed, and clears it with an empty list', () => {
     const bound: AgentRow = { ...BASE, harnessProfiles: ['review-kit'], runtime: 'claude-code' };
     expect(buildAgentUpdate(bound, { ...bound, name: 'R2' })).toEqual({ name: 'R2' });

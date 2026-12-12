@@ -1,12 +1,8 @@
 'use client';
 
-import type {
-  AgentRunAgent,
-  AgentRunLaunchResponse,
-  AgentRunLimits,
-} from '@auto-swe/shared/types/api';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ME_SUMMARY_KEY } from '@/hooks/useMeSummary';
+import type { AgentRunAgentView, AgentRunLaunchView, AgentRunLimitsView } from '@/lib/agentRun';
 import { api } from '@/lib/api';
 import { randomId } from '@/lib/randomId';
 
@@ -26,7 +22,7 @@ export function useAgentRunAgents(repoId: string | null) {
     enabled: repoId !== null,
     queryFn: () =>
       api
-        .get<{ data: AgentRunAgent[] }>(`/api/v1/agent-runs/agents${repoQuery(repoId)}`)
+        .get<{ data: AgentRunAgentView[] }>(`/api/v1/agent-runs/agents${repoQuery(repoId)}`)
         .then((r) => r.data),
     queryKey: ['agent-run-agents', repoId],
   });
@@ -36,7 +32,7 @@ export function useAgentRunLimits(repoId: string | null) {
   return useQuery({
     queryFn: () =>
       api
-        .get<{ data: AgentRunLimits }>(`/api/v1/agent-runs/limits${repoQuery(repoId)}`)
+        .get<{ data: AgentRunLimitsView }>(`/api/v1/agent-runs/limits${repoQuery(repoId)}`)
         .then((r) => r.data),
     queryKey: ['agent-run-limits', repoId],
   });
@@ -59,7 +55,7 @@ export function useLaunchAgentRun() {
       idempotencyKey: string;
     }) =>
       api
-        .fetch<{ data: AgentRunLaunchResponse }>('/api/v1/agent-runs', {
+        .fetch<{ data: AgentRunLaunchView }>('/api/v1/agent-runs', {
           body: JSON.stringify(body),
           headers: { 'Idempotency-Key': idempotencyKey },
           method: 'POST',
@@ -80,7 +76,7 @@ export function useRerunAgentRun() {
     mutationFn: (input: string | { workRequestId: string; instructions?: string }) => {
       const workRequestId = typeof input === 'string' ? input : input.workRequestId;
       return api
-        .fetch<{ data: AgentRunLaunchResponse }>(`/api/v1/agent-runs/${workRequestId}/rerun`, {
+        .fetch<{ data: AgentRunLaunchView }>(`/api/v1/agent-runs/${workRequestId}/rerun`, {
           body: JSON.stringify(
             typeof input === 'string' ? {} : { instructions: input.instructions }
           ),
