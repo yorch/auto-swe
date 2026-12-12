@@ -50,10 +50,13 @@ vi.mock('@auto-swe/shared/config/cache', () => ({
 }));
 
 vi.mock('@auto-swe/shared/lib/modelSpec', () => ({
-  parseProviderModelSpec: (spec: string) => ({
-    modelId: spec.split('/')[1] ?? '',
-    provider: spec.split('/')[0] ?? '',
-  }),
+  parseProviderModelSpec: (spec: string) => {
+    const [provider = '', modelId = ''] = spec.split('/');
+    if (!provider || !modelId) {
+      throw new Error(`Invalid model spec '${spec}'.`);
+    }
+    return { modelId, provider };
+  },
 }));
 
 vi.mock('./resolver.js', () => ({
@@ -76,6 +79,7 @@ import {
   resolveAgent,
   resolveAgentProfileBinding,
   resolveAgentRuntimeChoice,
+  withModelOverride,
 } from './agentResolver.js';
 import {
   ConfigMissingError,
@@ -919,5 +923,150 @@ describe('resolveAgent — plugin-projected skills follow the plugin', () => {
     expect(persistTrace).not.toHaveBeenCalled();
     persistTrace.mockRejectedValueOnce(new Error('db down'));
     await expect(resolveInActivity({})).resolves.toMatchObject({ skills: [] });
+  });
+});
+
+describe('withModelOverride', () => {
+  it('returns the resolved agent itself, with no credential lookup, for an unchanged spec', async () => {
+    agentFindFirst.mockResolvedValue(agentRow());
+    const resolved = await resolveAgent('reviewer');
+    vi.clearAllMocks();
+
+    const out = await withModelOverride(resolved, 'anthropic/claude-opus-4-8');
+
+    expect(out).toBe(resolved);
+    expect(mockedResolveCred).not.toHaveBeenCalled();
+    expect(mockedPinnedCred).not.toHaveBeenCalled();
+  });
+
+  it('binds another provider through the provider cascade and keeps reasoning, scope and prompt', async () => {
+    agentFindFirst.mockResolvedValue(
+      agentRow({ reasoning: 'high', scope: 'TEAM', systemPrompt: 'row prompt', teamId: 't-1' })
+    );
+    const ctx = { teamId: 't-1' };
+    const resolved = await resolveAgent('reviewer', ctx);
+    mockedResolveCred.mockResolvedValueOnce({
+      apiBase: 'https://api.openai.example',
+      apiKey: 'sk-openai',
+      fellThrough: true,
+      scope: 'GLOBAL',
+    });
+
+    const out = await withModelOverride(resolved, 'openai/gpt-6-luna', ctx);
+
+    expect(mockedResolveCred).toHaveBeenLastCalledWith('openai', ctx);
+    expect(out).not.toBe(resolved);
+    expect(out.model).toEqual({
+      apiBase: 'https://api.openai.example',
+      apiKey: 'sk-openai',
+      credentialFellThrough: true,
+      credentialScope: 'GLOBAL',
+      reasoning: 'high',
+      scope: 'TEAM',
+      spec: 'openai/gpt-6-luna',
+      systemPrompt: 'row prompt',
+    });
+    expect(out.id).toBe(resolved.id);
+    expect(out.skills).toBe(resolved.skills);
+  });
+
+  it('uses the agent’s pin when it is a credential of the override’s provider', async () => {
+    agentFindFirst.mockResolvedValue(agentRow({ credentialId: 'cred-pin' }));
+    mockedPinnedCred.mockResolvedValueOnce({ apiKey: 'sk-ant-pin', ok: true, scope: 'GLOBAL' });
+    const resolved = await resolveAgent('reviewer');
+    mockedPinnedCred.mockResolvedValueOnce({
+      apiBase: 'https://openrouter.example',
+      apiKey: 'sk-or-pin',
+      ok: true,
+      scope: 'TEAM',
+    });
+    mockedResolveCred.mockClear();
+
+    const out = await withModelOverride(resolved, 'openrouter/gpt-6-luna', { teamId: 't-1' });
+
+    expect(mockedPinnedCred).toHaveBeenLastCalledWith('cred-pin', 'openrouter', { teamId: 't-1' });
+    expect(out.model.apiKey).toBe('sk-or-pin');
+    expect(out.model.apiBase).toBe('https://openrouter.example');
+    expect(out.model.credentialScope).toBe('TEAM');
+    expect(out.model.credentialFellThrough).toBe(false);
+    expect(mockedResolveCred).not.toHaveBeenCalled();
+  });
+
+  it('uses the pin of the row the model was inherited from', async () => {
+    // biome-ignore lint/suspicious/noExplicitAny: arg inspection
+    agentFindFirst.mockImplementation(async (args: any) =>
+      args.where.key === 'securityReviewer'
+        ? agentRow({ inheritsModelFrom: 'reviewer', key: 'securityReviewer', modelSpec: null })
+        : agentRow({ credentialId: 'cred-parent', key: 'reviewer' })
+    );
+    mockedPinnedCred.mockResolvedValue({ apiKey: 'sk-parent', ok: true, scope: 'GLOBAL' });
+    const resolved = await resolveAgent('securityReviewer');
+
+    await withModelOverride(resolved, 'anthropic/claude-sonnet-5-5');
+
+    expect(mockedPinnedCred).toHaveBeenLastCalledWith('cred-parent', 'anthropic', undefined);
+  });
+
+  it('ignores a pin of another provider without a warning', async () => {
+    agentFindFirst.mockResolvedValue(agentRow({ credentialId: 'cred-pin' }));
+    mockedPinnedCred.mockResolvedValueOnce({ apiKey: 'sk-ant-pin', ok: true, scope: 'GLOBAL' });
+    const resolved = await resolveAgent('reviewer');
+    mockedPinnedCred.mockResolvedValueOnce({ ok: false, reason: 'provider-mismatch' });
+    warn.mockClear();
+
+    const out = await withModelOverride(resolved, 'openai/gpt-6-luna');
+
+    expect(out.model.apiKey).toBe('sk-cred');
+    expect(mockedResolveCred).toHaveBeenLastCalledWith('openai', undefined);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('warns, as resolution does, when the pin is missing', async () => {
+    agentFindFirst.mockResolvedValue(agentRow({ credentialId: 'cred-pin' }));
+    mockedPinnedCred.mockResolvedValue({ ok: false, reason: 'missing' });
+    const resolved = await resolveAgent('reviewer');
+    warn.mockClear();
+
+    await withModelOverride(resolved, 'openai/gpt-6-luna');
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('credential pin not usable'),
+      expect.objectContaining({ credentialId: 'cred-pin', provider: 'openai', reason: 'missing' })
+    );
+  });
+
+  it('never mutates the resolved (cached) agent', async () => {
+    agentFindFirst.mockResolvedValue(agentRow());
+    const resolved = await resolveAgent('reviewer');
+    const before = structuredClone(resolved);
+
+    await withModelOverride(resolved, 'openai/gpt-6-luna');
+
+    expect(resolved).toEqual(before);
+    const again = await resolveAgent('reviewer');
+    expect(again.model.spec).toBe('anthropic/claude-opus-4-8');
+    expect(again).toEqual(before);
+  });
+
+  it.each(['gpt-6-luna', 'openai/', '/gpt-6-luna', 'ab'])(
+    'throws on the malformed spec %s',
+    async (spec) => {
+      agentFindFirst.mockResolvedValue(agentRow());
+      const resolved = await resolveAgent('reviewer');
+      mockedResolveCred.mockClear();
+
+      await expect(withModelOverride(resolved, spec)).rejects.toThrow(/Invalid model override/);
+      expect(mockedResolveCred).not.toHaveBeenCalled();
+    }
+  );
+
+  it('throws ConfigMissingError when the override’s provider has no credential', async () => {
+    agentFindFirst.mockResolvedValue(agentRow());
+    const resolved = await resolveAgent('reviewer');
+    mockedResolveCred.mockRejectedValueOnce(new ConfigMissingError('no openai credential'));
+
+    await expect(withModelOverride(resolved, 'openai/gpt-6-luna')).rejects.toBeInstanceOf(
+      ConfigMissingError
+    );
   });
 });

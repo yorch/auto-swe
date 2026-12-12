@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { configCacheTtlMs, fallThroughCacheTtlMs, withCache } from '@auto-swe/shared/config/cache';
 import { prisma } from '@auto-swe/shared/db';
+import { ModelSpecSchema } from '@auto-swe/shared/lib/agentRun';
 import { parseProviderModelSpec } from '@auto-swe/shared/lib/modelSpec';
 import {
   type ImplementerRuntimeKind,
@@ -61,6 +62,13 @@ export interface ResolvedAgent {
   scope: ResolvedModelConfig['scope'];
   /** The owning team of a TEAM-scoped row; null otherwise. */
   teamId: string | null;
+  /**
+   * The credential pin the model chain carries (`Agent.credentialId` on the agent, else on the
+   * row its model was inherited from), whether or not it was usable for the resolved model; null
+   * when neither row pins one. {@link withModelOverride} reads it to keep a pin whose provider
+   * matches the override. Optional so a hand-built value (tests, fixtures) need not name it.
+   */
+  credentialPinId?: string | null;
 }
 
 export type AgentRow = NonNullable<Awaited<ReturnType<typeof fetchActiveAgent>>>;
@@ -350,7 +358,11 @@ async function reportMissingPinnedRevisions(
 async function resolveModelForAgent(
   agent: AgentRow,
   ctx?: ResolveCtx
-): Promise<{ model: ResolvedModelConfig; runtime: ImplementerRuntimeKind | null }> {
+): Promise<{
+  credentialPinId: string | null;
+  model: ResolvedModelConfig;
+  runtime: ImplementerRuntimeKind | null;
+}> {
   const { reasoning, runtime, source } = await walkModelChain(agent, (key) =>
     fetchActiveAgent(key, ctx)
   );
@@ -363,6 +375,7 @@ async function resolveModelForAgent(
   const { provider } = parseProviderModelSpec(spec);
   const cred = await credentialForModel(agent, source, provider, ctx);
   return {
+    credentialPinId: agent.credentialId ?? source.credentialId ?? null,
     model: {
       apiBase: cred.apiBase,
       apiKey: cred.apiKey,
@@ -651,9 +664,10 @@ async function resolveAgentUncached(key: string, ctx?: ResolveCtx): Promise<Reso
     );
   }
 
-  const { model, runtime } = await resolveModelForAgent(agent, ctx);
+  const { credentialPinId, model, runtime } = await resolveModelForAgent(agent, ctx);
 
   return {
+    credentialPinId,
     harnessProfiles: agent.harnessProfiles,
     id: agent.id,
     isVerified: agent.isVerified,
@@ -668,4 +682,89 @@ async function resolveAgentUncached(key: string, ctx?: ResolveCtx): Promise<Reso
     toolKeys: parseToolKeys(agent.toolKeys),
     version: agent.version,
   };
+}
+
+/**
+ * `resolved` with its model replaced by `spec`: the spec, and the credential that model is
+ * called with, change; the reasoning level, the scope and the system prompt stay the agent's.
+ * Used where the launcher chooses a model for one run — the worker and adversary models of an
+ * agent run, the reviewer model of a review preset. Whether `spec` may be chosen at all
+ * (`models.selectableAllowlist`) is decided at the call site; this helper does not check it.
+ *
+ * It runs AFTER {@link resolveAgent} and is deliberately outside its cache: the override is not
+ * part of the cache key, and the returned value is a new object, so `resolved` (which may be the
+ * cached entry) is never mutated and another caller resolving the same key never sees an
+ * overridden model. The skills and tool keys are shared by reference and must not be mutated.
+ *
+ * The credential: the chain's pin (`credentialPinId`) when it is a credential of the override's
+ * provider and reachable from `ctx`, otherwise the provider-name cascade. A pin for another
+ * provider is the expected case for an override and falls through silently; a pin that is
+ * missing or out of scope is warned about, as resolution does. No reachable credential throws
+ * `ConfigMissingError`, as resolution does. An unchanged spec returns `resolved` itself, with no
+ * credential lookup. Throws a plain `Error` on a malformed spec.
+ */
+export async function withModelOverride(
+  resolved: ResolvedAgent,
+  spec: string,
+  ctx?: ResolveCtx
+): Promise<ResolvedAgent> {
+  if (spec === resolved.model.spec) {
+    return resolved;
+  }
+  const parsed = ModelSpecSchema.safeParse(spec);
+  if (!parsed.success) {
+    throw new Error(
+      `Invalid model override '${spec}' for agent '${resolved.key}': ${parsed.error.issues
+        .map((issue) => issue.message)
+        .join('; ')}`
+    );
+  }
+  const { provider } = parseProviderModelSpec(spec);
+  const cred = await overrideCredential(resolved, provider, ctx);
+  return {
+    ...resolved,
+    model: {
+      ...resolved.model,
+      apiBase: cred.apiBase,
+      apiKey: cred.apiKey,
+      credentialFellThrough: cred.fellThrough,
+      credentialScope: cred.scope,
+      spec,
+    },
+  };
+}
+
+/** The credential for an overridden model; see {@link withModelOverride}. */
+async function overrideCredential(
+  resolved: ResolvedAgent,
+  provider: string,
+  ctx?: ResolveCtx
+): Promise<{
+  apiBase?: string;
+  apiKey: string;
+  fellThrough: boolean;
+  scope: 'TEAM' | 'ORGANIZATION' | 'GLOBAL';
+}> {
+  const pinned = resolved.credentialPinId;
+  if (pinned) {
+    const result = await resolvePinnedCredential(pinned, provider, ctx);
+    if (result.ok) {
+      return {
+        apiBase: result.apiBase,
+        apiKey: result.apiKey,
+        fellThrough: false,
+        scope: result.scope,
+      };
+    }
+    if (result.reason !== 'provider-mismatch') {
+      logWarn('agent credential pin not usable; using the provider credential cascade', {
+        agentKey: resolved.key,
+        credentialId: pinned,
+        provider,
+        reason: result.reason,
+        version: resolved.version,
+      });
+    }
+  }
+  return resolveProviderCredential(provider, ctx);
 }
