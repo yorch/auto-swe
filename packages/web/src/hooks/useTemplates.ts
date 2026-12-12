@@ -20,6 +20,7 @@ import { useRef } from 'react';
 import { ME_SUMMARY_KEY } from '@/hooks/useMeSummary';
 import { api } from '@/lib/api';
 import { type DateRange, rangeKey, rangeQuery } from '@/lib/dateRange';
+import { parsePreflightResult } from '@/lib/launchPreflight';
 import { randomId } from '@/lib/randomId';
 import type { KnowledgeBaseRunOverrides } from './useKnowledgeBases';
 
@@ -451,5 +452,24 @@ export function useRunTemplate(templateId: string) {
       qc.invalidateQueries({ queryKey: ['workflow-runs'] });
       qc.invalidateQueries({ queryKey: ME_SUMMARY_KEY });
     },
+  });
+}
+
+/**
+ * What launching `templateId` on `connectionId` would be refused for, or warned about, before the
+ * person submits. Only asked once a connection is chosen: a run with no target has nothing to
+ * check. A failed check shows nothing; the launch itself still refuses what it must.
+ */
+export function useLaunchPreflight(templateId: string, connectionId: string) {
+  return useQuery({
+    enabled: !!templateId && !!connectionId,
+    queryFn: () =>
+      api
+        .get<{ data: unknown }>(
+          `/api/v1/workflow-templates/${templateId}/preflight?connectionId=${encodeURIComponent(connectionId)}`
+        )
+        .then((r) => parsePreflightResult(r.data)),
+    queryKey: ['workflow-template-preflight', templateId, connectionId],
+    retry: false,
   });
 }

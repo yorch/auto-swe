@@ -2,7 +2,7 @@
 import type { WorkflowTemplateSummary } from '@auto-swe/shared/types/api';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setupFetchMock, withQuery } from '@/test/rtl-helpers';
+import { gatewayError, setupFetchMock, withQuery } from '@/test/rtl-helpers';
 import { WorkflowLaunchForm } from './WorkflowLaunchForm';
 
 const template = {
@@ -678,5 +678,136 @@ describe('workflow launch warnings', () => {
     await launchForm(launched);
     await waitFor(() => expect(launched).toHaveBeenCalledWith('request-1'));
     expect(screen.queryByText('Your workflow has started.')).toBeNull();
+  });
+});
+
+describe('workflow launch preflight', () => {
+  const repoTemplate = {
+    ...template,
+    inputSchema: {
+      properties: {
+        connectionId: { connectionType: 'git_repo', type: 'connection' },
+        description: { type: 'string' },
+      },
+      required: ['connectionId', 'description'],
+      type: 'object',
+    },
+  } as WorkflowTemplateSummary;
+  const repoId = '11111111-1111-4111-8111-111111111111';
+  const placeholder = {
+    action:
+      'Choose another repository. If none is listed, ask a lead of your team or a platform admin to connect one.',
+    code: 'PLACEHOLDER_REPOSITORY',
+    message: 'your-org/your-repo is the sample repository created by the database seed.',
+  };
+
+  function preflightGateway(opts: { preflight: unknown; run?: () => unknown }) {
+    const bodies: unknown[] = [];
+    const spy = setupFetchMock({
+      'GET /api/v1/repositories': () => ({
+        data: [
+          { id: repoId, organizationName: 'your-org', repoName: 'your-repo', type: 'git_repo' },
+        ],
+      }),
+      'GET /api/v1/workflow-templates/template-1': () => ({
+        data: { ...repoTemplate, activeVersionSpec: null },
+      }),
+      'GET /api/v1/workflow-templates/template-1/preflight': () => ({ data: opts.preflight }),
+      'POST /api/v1/workflow-templates/template-1/runs': (body) => {
+        bodies.push(body);
+        return opts.run ? opts.run() : { data: { workRequestId: 'request-1' } };
+      },
+    });
+    const preflightUrls = () =>
+      spy.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/preflight'));
+    return { bodies, preflightUrls };
+  }
+
+  async function fillAndPick() {
+    fireEvent.change(screen.getByLabelText(/Description/), { target: { value: 'Brief' } });
+    const picker = await screen.findByRole('combobox', { name: /Repository|Connection/ });
+    act(() => picker.focus());
+    fireEvent.change(picker, { target: { value: 'your' } });
+    fireEvent.click(screen.getByRole('option', { name: 'your-org/your-repo' }));
+  }
+
+  it('shows why the run cannot start before submit and keeps Launch disabled', async () => {
+    const { bodies, preflightUrls } = preflightGateway({
+      preflight: { blocking: [placeholder], warnings: [] },
+    });
+    render(withQuery(<WorkflowLaunchForm onLaunched={vi.fn()} template={repoTemplate} />));
+    await fillAndPick();
+    expect(await screen.findByText(placeholder.message)).toBeTruthy();
+    expect(screen.getByText("This run can't start")).toBeTruthy();
+    expect(screen.getByText(placeholder.action)).toBeTruthy();
+    // A member is told whom to ask; no admin page is linked.
+    expect(screen.queryByRole('link', { name: 'Open settings' })).toBeNull();
+    expect(preflightUrls().at(-1)).toContain(`connectionId=${repoId}`);
+    fireEvent.click(screen.getByRole('button', { name: 'Review workflow' }));
+    const launch = await screen.findByRole('button', { name: 'Launch workflow' });
+    expect((launch as HTMLButtonElement).disabled).toBe(true);
+    expect(bodies).toEqual([]);
+  });
+
+  it('links an admin to the page that fixes it', async () => {
+    preflightGateway({
+      preflight: {
+        blocking: [
+          {
+            action: 'Add a token or GitHub App under Admin > Integrations > GitHub.',
+            code: 'NO_GIT_CREDENTIAL',
+            href: '/admin/integrations',
+            message: 'No GitHub token or GitHub App installation is configured for github.com.',
+          },
+        ],
+        warnings: [],
+      },
+    });
+    render(withQuery(<WorkflowLaunchForm onLaunched={vi.fn()} template={repoTemplate} />));
+    await fillAndPick();
+    const link = await screen.findByRole('link', { name: 'Open settings' });
+    expect(link.getAttribute('href')).toBe('/admin/integrations');
+  });
+
+  it('warns without blocking the launch', async () => {
+    const launched = vi.fn();
+    const { bodies } = preflightGateway({
+      preflight: {
+        blocking: [],
+        warnings: [
+          {
+            action: 'The run may still fail if no GitHub credential is usable when it starts.',
+            code: 'GIT_CREDENTIAL_UNVERIFIED',
+            message: "The repository's GitHub credential could not be checked right now.",
+          },
+        ],
+      },
+    });
+    render(withQuery(<WorkflowLaunchForm onLaunched={launched} template={repoTemplate} />));
+    await fillAndPick();
+    expect(await screen.findByText('This run may fail')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Review workflow' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Launch workflow' }));
+    await waitFor(() => expect(launched).toHaveBeenCalledWith('request-1'));
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("presents the launch's own refusal as the issues it names", async () => {
+    // The check before submit found nothing (it changed since, or it could not run).
+    preflightGateway({
+      preflight: { blocking: [], warnings: [] },
+      run: () =>
+        gatewayError(422, 'PREFLIGHT_FAILED', 'This run cannot succeed: …', {
+          issues: [placeholder],
+          warnings: [],
+        }),
+    });
+    render(withQuery(<WorkflowLaunchForm onLaunched={vi.fn()} template={repoTemplate} />));
+    await fillAndPick();
+    fireEvent.click(screen.getByRole('button', { name: 'Review workflow' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Launch workflow' }));
+    expect(await screen.findByText(placeholder.message)).toBeTruthy();
+    expect(screen.getByText(placeholder.action)).toBeTruthy();
+    expect(screen.queryByText('This run cannot succeed: …')).toBeNull();
   });
 });

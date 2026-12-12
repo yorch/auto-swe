@@ -10,6 +10,7 @@ import type { WorkflowTemplateSummary } from '@auto-swe/shared/types/api';
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState } from 'react';
 import { KnowledgeBasePicker } from '@/components/knowledgeBases/KnowledgeBasePicker';
+import { LaunchPreflightNotice } from '@/components/requests/LaunchPreflightNotice';
 import { LaunchCardHeader, ReviewList } from '@/components/requests/LaunchSteps';
 import { SampleTaskButton } from '@/components/requests/SampleTaskButton';
 import { WorkflowLaunchSummary } from '@/components/requests/WorkflowLaunchSummary';
@@ -30,7 +31,7 @@ import {
   knowledgeBaseOverrideBody,
 } from '@/hooks/useKnowledgeBases';
 import { useRepositories } from '@/hooks/useRepositories';
-import { useRunTemplate } from '@/hooks/useTemplates';
+import { useLaunchPreflight, useRunTemplate } from '@/hooks/useTemplates';
 import { type TicketPreview, useTicketPreview } from '@/hooks/useTicketPreview';
 import {
   describeLaunchError,
@@ -43,6 +44,7 @@ import {
 import { ApiError } from '@/lib/api';
 import { connectionLabel } from '@/lib/connectionDisplay';
 import { errMsg } from '@/lib/errors';
+import { preflightRefusal } from '@/lib/launchPreflight';
 import { pickSampleField, WORKFLOW_SAMPLE } from '@/lib/sampleTasks';
 import {
   applyTicketErrors,
@@ -158,6 +160,11 @@ export function WorkflowLaunchForm({
     }
   }, [notice]);
   const failure = launch.isError ? describeLaunchError(launch.error) : null;
+  // Why the gateway refused the launch as certain to fail, when that is why it was refused.
+  const refusal = launch.isError ? preflightRefusal(launch.error) : null;
+  // The same check, asked before submit once a connection is chosen.
+  const preflight = useLaunchPreflight(template.id, referenceRepoId);
+  const preflightBlocked = (preflight.data?.blocking.length ?? 0) > 0;
   const unchanged = failure?.runAnyway ? failure : null;
   const sampleField = pickSampleField(schema);
   const preview = useTicketPreview();
@@ -276,7 +283,13 @@ export function WorkflowLaunchForm({
           </Alert>
         </div>
       )}
+      {refusal ? (
+        <LaunchPreflightNotice result={refusal} />
+      ) : (
+        <LaunchPreflightNotice result={preflight.data} />
+      )}
       {launch.isError &&
+        !refusal &&
         (unchanged ? (
           <Alert title={unchanged.title}>
             {unchanged.message} {unchanged.hint}
@@ -348,7 +361,7 @@ export function WorkflowLaunchForm({
               Back to details
             </Button>
             <Button
-              disabled={launch.isPending || launch.isSuccess}
+              disabled={launch.isPending || launch.isSuccess || preflightBlocked}
               onClick={() => submit()}
               variant="primary"
             >
