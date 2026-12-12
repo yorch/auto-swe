@@ -188,6 +188,26 @@ describe('FirstRunChecklist', () => {
     expect(screen.getByText('1 of 4 done')).toBeTruthy();
   });
 
+  it('does not tick the repository step for the seeded placeholder repository', () => {
+    const placeholder = {
+      id: 'seed',
+      organizationName: 'your-org',
+      repoName: 'your-repo',
+      type: 'git_repo',
+    };
+    state.repos = { data: [placeholder], isLoading: false };
+    render(<FirstRunChecklist />);
+    expect(screen.getByText('0 of 4 done')).toBeTruthy();
+    expect(hrefs()[0]).toBe('/connections');
+    cleanup();
+    state.repos = {
+      data: [placeholder, { ...GIT, organizationName: 'acme', repoName: 'api' }],
+      isLoading: false,
+    };
+    render(<FirstRunChecklist />);
+    expect(screen.getByText('1 of 4 done')).toBeTruthy();
+  });
+
   it('derives each tick from data, not from clicks', () => {
     state.repos = { data: [GIT], isLoading: false };
     state.requests = { data: { meta: { total: 1 } }, isLoading: false };

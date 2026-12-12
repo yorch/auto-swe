@@ -1,5 +1,6 @@
 'use client';
 
+import { isSeedPlaceholderRepository } from '@auto-swe/shared/lib/seedPlaceholder';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { OnboardingCard } from '@/components/setup/OnboardingCard';
@@ -85,7 +86,10 @@ function FirstRunChecklistBody() {
     return null;
   }
 
-  const hasRepo = (repos.data ?? []).some((r) => r.type === 'git_repo');
+  // The seeded placeholder (`your-org/your-repo`) is not a repository anyone can work on.
+  const hasRepo = (repos.data ?? []).some(
+    (r) => r.type === 'git_repo' && !isSeedPlaceholderRepository(r)
+  );
   const steps: Step[] = [
     {
       action: hasRepo ? 'View repositories' : isLead ? 'Connect a repository' : 'Open connections',
