@@ -30,7 +30,7 @@ export const platformCapabilities = defineCapabilities({
   'platform.catalog.manage': {
     class: 'governance',
     description:
-      'Manage the model and tool catalogs, global skills and agents, autonomy policies, harness profiles, evals, readiness and outcome reports.',
+      "Manage the model and tool catalogs, global skills and agents, autonomy policies, harness profiles, every eval dataset (platform-wide, organization and every team's) and judge rubrics, readiness and outcome reports.",
     scope: 'platform',
   },
   'platform.config.grants.manage': {

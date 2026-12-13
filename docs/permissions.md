@@ -282,7 +282,7 @@ _Generated from `packages/shared/src/permissions/catalog/` by `scripts/gen-permi
 | `platform.audit.read` | platform | read | — | — | yes | — | Read the audit log, security events, activity, assistant diagnostics and platform transcript exports. |
 | `platform.budgets.read-all` | platform | read | — | — | yes | — | Read budget alerts across every organization. |
 | `platform.callbacks.private-network` | platform | sensitive | — | — | yes | — | Let a callback endpoint reach a private network address. |
-| `platform.catalog.manage` | platform | governance | — | — | yes | — | Manage the model and tool catalogs, global skills and agents, autonomy policies, harness profiles, evals, readiness and outcome reports. |
+| `platform.catalog.manage` | platform | governance | — | — | yes | — | Manage the model and tool catalogs, global skills and agents, autonomy policies, harness profiles, every eval dataset (platform-wide, organization and every team's) and judge rubrics, readiness and outcome reports. |
 | `platform.config.grants.manage` | platform | governance | — | — | yes | — | Create and remove settings grants. |
 | `platform.integrations.manage` | platform | sensitive | — | — | yes | — | Configure GitHub credentials, webhook secrets and installations, system config, Slack install, MCP connections, package registries, marketplaces, skill sources and bundles. |
 | `platform.join-request-notifications.manage` | platform | operation | — | — | yes | — | List the team join-request notification outbox and re-queue a failed notification. |
@@ -336,6 +336,8 @@ _Generated from `packages/shared/src/permissions/catalog/` by `scripts/gen-permi
 | `team.callbacks.read` | team | read | MEMBER | — | yes | no | See a team's callback endpoints and their deliveries. |
 | `team.credentials.manage` | team | sensitive | ADMIN | — | yes | yes | Manage a team's model provider credentials. |
 | `team.delete` | team | governance | — | — | yes | yes | Delete a team. |
+| `team.evals.manage` | team | sensitive | ADMIN | — | yes | yes | Create and change a team's eval datasets (whose golden tests run as code), their lesson corpus and setup-secrets repository, re-check their cases, and start benchmark runs charged to the team. |
+| `team.evals.read` | team | read | MEMBER | — | yes | no | Read a team's eval datasets, their cases and lesson corpus, and their benchmark runs, results, trends and suite health. |
 | `team.join-requests.create` | team | operation | — | — | yes | yes | Ask to join a team. Any signed-in person who is not a member and can see the team may; the route checks that itself and needs no capability, so only a platform admin holds this one in the catalog. |
 | `team.members.manage` | team | governance | LEAD | ADMIN | yes | yes | Invite, add, change the role of and remove team members, never above the actor’s own rank. |
 | `team.members.read` | team | read | MEMBER | ADMIN | yes | no | List a team's members. |
