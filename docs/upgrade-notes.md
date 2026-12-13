@@ -2965,3 +2965,40 @@ choice of worker, adversary and reviewer models stays off until an administrator
 
 **Verify.** `_prisma_migrations` lists `20261212000000_agent_adversary_pairing` as finished, and
 `GET /api/v1/agent-runs/limits` answers `selectableModels: []`.
+
+### Agent rows a run resolved: migration (`the commit that adds migration 20261213000000_workflow_run_agent_resolutions`)
+
+**Affected.** Every deployment whose gateway or worker is built before the commit that adds migration
+`20261213000000_workflow_run_agent_resolutions` and upgrades past it.
+
+**What changes.** The migration adds the nullable column `agent_resolutions` to `workflow_runs`. The worker records
+in it, the first time a run resolves each agent key, the Agent row it resolved to, and a stored review fix or a
+pull-request feedback follow-up of an agent run resolves its original run's recorded rows by id. The new worker
+reads and writes the column, so its runs cannot record against a database without it (the record is best effort,
+so the failure is logged and the run carries on), and the Prisma client of the new gateway and worker selects it
+when it reads a run row, which fails against a database without it. Runs created before the upgrade have no
+record; their follow-ups resolve through the run-start pins, as before.
+
+**Actions.** Run `yarn db:deploy` (or the migration job of your deployment) before starting the new gateway and
+worker.
+
+**Verify.** `_prisma_migrations` lists `20261213000000_workflow_run_agent_resolutions` as finished, and a run started
+after the upgrade shows a non-null `agent_resolutions` once its first agent has resolved.
+
+### Agent-run delivery gate reads diffs up to 900,000 characters in parts (`this PR (see the merge commit)`)
+
+**Affected.** Deployments whose agent runs deliver (`deliver: branch` or `draft_pr`), built before this
+change and upgraded past it.
+
+**What changes.** The security gate of a delivering agent run used to refuse any diff over 300,000
+characters with `AGENT_RUN_DIFF_TOO_LARGE`. It now reads a diff up to `agentRun.maxReviewedDiffChars`
+(default 900,000) in parts of at most 300,000 characters plus one cross-part pass, so no single model
+call sees the whole change, and refuses only above that limit. The adversary's limit follows the same
+setting. Each part is a paid model call.
+
+**Actions.** To keep refusing delivered diffs over 300,000 characters, set GLOBAL
+`agentRun.maxReviewedDiffChars` to `300000` at `/admin/platform-settings` before agent runs start on the
+new worker. Nothing is needed to accept the new default.
+
+**Verify.** `GET /api/v1/config/settings/agentRun.maxReviewedDiffChars` (or the platform settings page)
+shows the value you chose.

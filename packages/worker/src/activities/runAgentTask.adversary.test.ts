@@ -13,7 +13,7 @@ const m = vi.hoisted(() => ({
     containerId: 'agent-ws',
     destroy: vi.fn(async () => {}),
     exec: vi.fn(async () => 'base-sha\n'),
-    execCapture: vi.fn(async () => ({
+    execCapture: vi.fn(async (_command: string) => ({
       exitCode: 0,
       stderr: '',
       stdout: 'diff --git a/x b/x\n+x\n',
@@ -305,7 +305,12 @@ import { __resetReconcileCacheForTests } from '@auto-swe/shared/lib/agentRunAdmi
 import { resolveAgent } from '../lib/config/agentResolver.js';
 import { ConfigMissingError } from '../lib/config/resolver.js';
 import { QUESTIONS, resumeInputFor } from '../lib/pauseResumeFixtures.js';
-import { mergeAdversaryVerdicts, planAdversary, planFollowUpModels } from './agentRunAdversary.js';
+import {
+  mergeAdversaryVerdicts,
+  planAdversary,
+  planFollowUpModels,
+  truncatedNote,
+} from './agentRunAdversary.js';
 import { runAgentTask, runAgentTaskCore } from './runAgentTask.js';
 import { createWorkspace } from './workspace.js';
 
@@ -392,6 +397,7 @@ beforeEach(() => {
   m.settings['workspace.agentRunMaxConcurrentPerTeam'] = 2;
   m.settings['workspace.agentRunMaxSteps'] = 50;
   m.settings['workspace.agentRunMaxWallClockSeconds'] = 1800;
+  delete m.settings['agentRun.maxReviewedDiffChars'];
   vi.mocked(createWorkspace)
     .mockReset()
     .mockResolvedValueOnce(m.agentWs as never)
@@ -442,11 +448,13 @@ beforeEach(() => {
     'anthropic/opus-adv',
     'deepseek/flash',
   ];
-  m.agentWs.execCapture.mockResolvedValue({
-    exitCode: 0,
-    stderr: '',
-    stdout: 'diff --git a/x b/x\n+x\n',
-  });
+  m.agentWs.execCapture.mockImplementation(
+    markedCapture({
+      exitCode: 0,
+      stderr: '',
+      stdout: 'diff --git a/x b/x\n+x\n',
+    })
+  );
   m.runAgent.mockImplementation(async (spec: { outputSchema?: unknown }) =>
     spec.outputSchema
       ? { costUsd: 0.1, inputTokens: 30, object: m.verdicts.shift(), outputTokens: 20 }
@@ -457,6 +465,17 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+/**
+ * The agent container's answer to `agentDiff`: `result`, ending with the nonce the command prints
+ * after git exits, as a complete read does.
+ */
+function markedCapture(result: { exitCode: number; stderr: string; stdout: string }) {
+  return async (command: string) => {
+    const nonce = command.match(/printf '\\n%s\\n' ([0-9a-f]{32})/)?.[1];
+    return nonce ? { ...result, stdout: `${result.stdout}\n${nonce}\n` } : result;
+  };
+}
 
 const withAdversary = (over: Record<string, unknown> = {}) =>
   request({ payload: { agentRef: 'contentWriter', deliver: 'none', ...over } });
@@ -613,11 +632,13 @@ describe('the adversary loop', () => {
   });
 
   it('skips a diff over the review hard cap, and makes no adversary call', async () => {
-    m.agentWs.execCapture.mockResolvedValue({
-      exitCode: 0,
-      stderr: '',
-      stdout: `diff --git a/x b/x\n+${'y'.repeat(900_001)}\n`,
-    });
+    m.agentWs.execCapture.mockImplementation(
+      markedCapture({
+        exitCode: 0,
+        stderr: '',
+        stdout: `diff --git a/x b/x\n+${'y'.repeat(900_001)}\n`,
+      })
+    );
     const r = await runAgentTask({ request: withAdversary() });
     expect(adversaryCalls()).toHaveLength(0);
     expect(r.adversary).toMatchObject({
@@ -630,7 +651,9 @@ describe('the adversary loop', () => {
 
   it('skips a worker that produced neither text nor a change', async () => {
     workerTurns = [{ costUsd: 0.5, stepCount: 4, text: '' }];
-    m.agentWs.execCapture.mockResolvedValue({ exitCode: 0, stderr: '', stdout: '' });
+    m.agentWs.execCapture.mockImplementation(
+      markedCapture({ exitCode: 0, stderr: '', stdout: '' })
+    );
     const r = await runAgentTask({ request: withAdversary() });
     expect(adversaryCalls()).toHaveLength(0);
     expect(r.adversary).toMatchObject({ reason: 'no_output', status: 'skipped' });
@@ -930,7 +953,7 @@ describe('pausing in a revision round', () => {
 
 /** Two files of `size` characters each: one diff the splitter puts in two parts past 300k. */
 const twoFileDiff = (size = 200_000) =>
-  `diff --git a/a.ts b/a.ts\n+${'a'.repeat(size)}\ndiff --git a/b.ts b/b.ts\n+${'b'.repeat(size)}\n`;
+  `diff --git a/a.ts b/a.ts\n@@ -0,0 +1 @@\n+${'a'.repeat(size)}\ndiff --git a/b.ts b/b.ts\n@@ -0,0 +1 @@\n+${'b'.repeat(size)}\n`;
 
 /** The `agent_run.*` events the run's tracer held when it was persisted. */
 function eventsNamed(name: string): Array<{ error?: string; outputJson: Record<string, unknown> }> {
@@ -944,17 +967,23 @@ describe('a diff too large for one review', () => {
   beforeEach(() => {
     m.adversaryKey = 'adversarialReviewer';
     m.adversaryRounds = 1;
-    m.agentWs.execCapture.mockResolvedValue({ exitCode: 0, stderr: '', stdout: twoFileDiff() });
+    m.agentWs.execCapture.mockImplementation(
+      markedCapture({ exitCode: 0, stderr: '', stdout: twoFileDiff() })
+    );
   });
 
   it('reviews each part in its own call, told which part it sees and given every file', async () => {
-    m.verdicts = [verdict(true, [], 'part one fine'), verdict(true, [LOW], 'part two fine')];
+    m.verdicts = [
+      verdict(true, [], 'part one fine'),
+      verdict(true, [LOW], 'part two fine'),
+      verdict(true, [], 'nothing spans parts'),
+    ];
     const r = await runAgentTask({ request: withAdversary({ deliver: 'draft_pr' }) });
     const calls = adversaryCalls();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(calls[0]?.[1]).toContain('You see part 1 of 2');
     expect(calls[1]?.[1]).toContain('You see part 2 of 2');
-    for (const [, message] of calls) {
+    for (const [, message] of calls.slice(0, 2)) {
       expect(message).toMatch(
         /<untrusted_changed_files>\na\.ts\nb\.ts\n<\/untrusted_changed_files>/
       );
@@ -962,27 +991,88 @@ describe('a diff too large for one review', () => {
     }
     expect(calls[0]?.[1]).toContain('a'.repeat(1000));
     expect(calls[0]?.[1]).not.toContain('b'.repeat(1000));
+    // The cross-part pass: the parts' reviews and a diffstat, fenced, and not the diff.
+    const cross = calls[2]?.[1] ?? '';
+    expect(cross).toContain('split into 2 parts');
+    expect(cross).toMatch(/<untrusted_changed_files>\na\.ts\nb\.ts\n<\/untrusted_changed_files>/);
+    expect(cross).toContain(
+      '<untrusted_diffstat>\na.ts | +1 -0\nb.ts | +1 -0\n</untrusted_diffstat>'
+    );
+    expect(cross).toContain(
+      'Part 2 of 2: approved\nSummary: part two fine\n- [LOW]: Stale comment'
+    );
+    expect(cross).not.toContain('a'.repeat(1000));
     expect(r.adversary).toMatchObject({
       chunks: 2,
       findings: [{ severity: 'LOW' }],
       roundsRun: 1,
       status: 'approved',
-      summary: 'Part 1/2: part one fine\nPart 2/2: part two fine',
+      summary:
+        'Part 1/2: part one fine\nPart 2/2: part two fine\nCross-part pass: nothing spans parts',
     });
-    expect(eventsNamed('agent_run.adversary').map((e) => e.outputJson.chunk)).toEqual([1, 2]);
+    const events = eventsNamed('agent_run.adversary').map((e) => e.outputJson);
+    expect(events.map((e) => e.chunk)).toEqual([1, 2, undefined]);
+    expect(events[2]).toMatchObject({ chunks: 2, crossPass: true });
     const body = String((m.createPr.mock.calls[0]?.[0] as { body?: string } | undefined)?.body);
-    expect(body).toContain('The diff was reviewed in 2 parts.');
+    expect(body).toContain(
+      '**Approved** in review 1 of 1, by `anthropic/adv-default`. Reviewed in 2 parts (+ a cross-part pass): no single review call saw the whole diff.'
+    );
+  });
+
+  it('is not approved when the cross-part pass finds a HIGH problem across parts', async () => {
+    const SPANS = { ...HIGH, title: 'a.ts drops the check b.ts relies on' };
+    m.verdicts = [verdict(true), verdict(true), verdict(true, [SPANS])];
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(r.adversary).toMatchObject({ chunks: 2, status: 'not_approved' });
+    expect(r.adversary?.findings.map((f) => f.title)).toContain(
+      'a.ts drops the check b.ts relies on'
+    );
+  });
+
+  it('degrades like a failed part when the cross-part pass fails, counting what the parts cost', async () => {
+    let n = 0;
+    m.runAgent.mockImplementation(async (spec: { outputSchema?: unknown }) => {
+      if (!spec.outputSchema) {
+        return { costUsd: 0.5, stepCount: 4, text: 'done' };
+      }
+      n += 1;
+      if (n === 3) {
+        throw new Error('provider 500');
+      }
+      return { costUsd: 0.1, object: verdict(true) };
+    });
+    const r = await runAgentTask({ request: withAdversary({ deliver: 'branch' }) });
+    expect(m.push).toHaveBeenCalledTimes(1);
+    expect(r.adversary).toMatchObject({ reason: 'adversary_error', status: 'skipped' });
+    expect(r.costUsd).toBeCloseTo(0.7);
+  });
+
+  it('keeps every HIGH finding of every part past the cap, and counts what it left out', async () => {
+    const highs = (part: string) =>
+      Array.from({ length: 20 }, (_, i) => ({ ...HIGH, title: `${part} high ${i}` }));
+    const lows = Array.from({ length: 10 }, (_, i) => ({ ...LOW, title: `low ${i}` }));
+    m.verdicts = [
+      verdict(false, [...lows, ...highs('a')]),
+      verdict(false, highs('b')),
+      verdict(true),
+    ];
+    const r = await runAgentTask({ request: withAdversary({ deliver: 'draft_pr' }) });
+    expect(r.adversary?.findings).toHaveLength(40);
+    expect(r.adversary?.findings.every((f) => f.severity === 'HIGH')).toBe(true);
+    expect(r.adversary?.truncatedFindings).toBe(10);
+    const body = String((m.createPr.mock.calls[0]?.[0] as { body?: string } | undefined)?.body);
+    expect(body).toContain('10 less severe finding(s) were left out of this list.');
   });
 
   it('is not approved when one part is not, and the parts’ findings are merged once', async () => {
-    m.verdicts = [verdict(true, [LOW]), verdict(false, [LOW, HIGH])];
+    m.verdicts = [verdict(true, [LOW]), verdict(false, [LOW, HIGH]), verdict(true)];
     const r = await runAgentTask({ request: withAdversary() });
     expect(r.adversary).toMatchObject({ chunks: 2, status: 'not_approved' });
     expect(r.adversary?.findings.map((f) => f.severity)).toEqual(['HIGH', 'LOW']);
   });
 
   it('is not approved when every part says so but one carries a HIGH finding', async () => {
-    m.verdicts = [verdict(true), verdict(true, [HIGH])];
+    m.verdicts = [verdict(true), verdict(true, [HIGH]), verdict(true)];
     const r = await runAgentTask({ request: withAdversary() });
     expect(r.adversary?.status).toBe('not_approved');
   });
@@ -1023,13 +1113,15 @@ describe('a diff too large for one review', () => {
   });
 
   it('makes at most two part calls at once', async () => {
-    m.agentWs.execCapture.mockResolvedValue({
-      exitCode: 0,
-      stderr: '',
-      stdout: [0, 1, 2, 3]
-        .map((i) => `diff --git a/f${i} b/f${i}\n+${String(i).repeat(200_000)}\n`)
-        .join(''),
-    });
+    m.agentWs.execCapture.mockImplementation(
+      markedCapture({
+        exitCode: 0,
+        stderr: '',
+        stdout: [0, 1, 2, 3]
+          .map((i) => `diff --git a/f${i} b/f${i}\n+${String(i).repeat(200_000)}\n`)
+          .join(''),
+      })
+    );
     let running = 0;
     let peak = 0;
     m.runAgent.mockImplementation(async (spec: { outputSchema?: unknown }) => {
@@ -1043,14 +1135,107 @@ describe('a diff too large for one review', () => {
       return { costUsd: 0.1, object: verdict(true) };
     });
     const r = await runAgentTask({ request: withAdversary() });
-    expect(adversaryCalls()).toHaveLength(4);
+    // Four parts, then the cross-part pass on its own.
+    expect(adversaryCalls()).toHaveLength(5);
     expect(peak).toBe(2);
     expect(r.adversary).toMatchObject({ chunks: 4, status: 'approved' });
+  });
+
+  it('skips the review past agentRun.maxReviewedDiffChars', async () => {
+    m.settings['agentRun.maxReviewedDiffChars'] = 300_000;
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(adversaryCalls()).toHaveLength(0);
+    expect(r.adversary).toMatchObject({ reason: 'diff_too_large', status: 'skipped' });
+  });
+
+  it('reviews a diff past 900,000 characters in parts when agentRun.maxReviewedDiffChars allows', async () => {
+    m.settings['agentRun.maxReviewedDiffChars'] = 1_000_000;
+    m.agentWs.execCapture.mockImplementation(
+      markedCapture({
+        exitCode: 0,
+        stderr: '',
+        stdout: [0, 1, 2, 3, 4]
+          .map((i) => `diff --git a/f${i} b/f${i}\n+${String(i).repeat(190_000)}\n`)
+          .join(''),
+      })
+    );
+    m.verdicts = Array.from({ length: 6 }, () => verdict(true));
+    m.gate.mockResolvedValue({ ...GATED, gateParts: 4 });
+    const r = await runAgentTask({ request: withAdversary({ deliver: 'draft_pr' }) });
+    expect(adversaryCalls()).toHaveLength(6);
+    expect(r.adversary).toMatchObject({ chunks: 5, status: 'approved' });
+    // The delivery gate is held to the same limit, and its split is labelled.
+    expect(m.gate).toHaveBeenCalledWith(
+      m.trustedWs,
+      expect.objectContaining({ maxDiffChars: 1_000_000 })
+    );
+    expect(r).toMatchObject({ gate: 'passed', gateParts: 4 });
+    const body = String((m.createPr.mock.calls[0]?.[0] as { body?: string } | undefined)?.body);
+    expect(body).toContain(
+      'The security gate read this diff in 4 parts (+ a cross-part pass): it was too large for one model call, so no single call saw the whole change.'
+    );
+  });
+});
+
+describe('a diff the agent container did not return in full', () => {
+  beforeEach(() => {
+    m.adversaryKey = 'adversarialReviewer';
+    m.adversaryRounds = 1;
+  });
+
+  it('is never reviewed when the read was cut short (no end marker), even under every cap', async () => {
+    // A backend that stops capturing at its cap still reports exit 0.
+    m.agentWs.execCapture.mockResolvedValue({
+      exitCode: 0,
+      stderr: '',
+      stdout: 'diff --git a/x b/x\n+x\n',
+    });
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(adversaryCalls()).toHaveLength(0);
+    expect(r.adversary).toMatchObject({ reason: 'diff_too_large', status: 'skipped' });
+  });
+
+  it('is never reviewed as empty when git failed', async () => {
+    m.agentWs.execCapture.mockResolvedValue({ exitCode: 128, stderr: 'fatal', stdout: '' });
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(adversaryCalls()).toHaveLength(0);
+    expect(r.adversary).toMatchObject({ reason: 'diff_unreadable', status: 'skipped' });
+    // deliver: none: the empty diff is flagged, so it does not read as "no change".
+    expect(r).toMatchObject({ diff: '', diffUnreadable: true, gate: 'not_applicable' });
+  });
+
+  it('flags nothing on a complete read', async () => {
+    m.verdicts = [verdict(true)];
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(r).not.toHaveProperty('diffUnreadable');
+    expect(r.diff).toBe('diff --git a/x b/x\n+x\n');
   });
 });
 
 describe('mergeAdversaryVerdicts', () => {
   const f = (severity: string, title: string) => ({ detail: 'd', severity, title }) as never;
+
+  it('counts the CRITICAL and HIGH findings dropped past the ceiling, and the PR says so', () => {
+    const merged = mergeAdversaryVerdicts([
+      {
+        approved: false,
+        findings: Array.from({ length: 60 }, (_, i) => f('HIGH', `a ${i}`)),
+        summary: '',
+      },
+      {
+        approved: false,
+        findings: Array.from({ length: 60 }, (_, i) => f('CRITICAL', `b ${i}`)),
+        summary: '',
+      },
+    ]);
+    expect(merged.findings).toHaveLength(100);
+    expect(merged.truncatedFindings).toBe(20);
+    expect(merged.truncatedBlockingFindings).toBe(20);
+    expect(truncatedNote(20, 20)).toBe(
+      '20 finding(s) were left out of this list, 20 of them CRITICAL or HIGH (past the 100-finding ceiling).'
+    );
+    expect(truncatedNote(4, 0)).toBe('4 less severe finding(s) were left out of this list.');
+  });
 
   it('keeps the most severe findings up to the cap, once each', () => {
     const merged = mergeAdversaryVerdicts([
@@ -1068,11 +1253,38 @@ describe('mergeAdversaryVerdicts', () => {
         summary: 'two',
       },
     ]);
-    expect(merged.findings).toHaveLength(30);
+    // Each part keeps its share (15 of 30) before the merge: every CRITICAL, then the most severe
+    // of the rest, so the first part's 25 LOW findings cannot crowd out the second's.
+    expect(merged.findings).toHaveLength(25);
     expect(merged.findings.slice(0, 10).every((x) => x.severity === 'CRITICAL')).toBe(true);
     expect(merged.findings.filter((x) => x.title === 'low 0')).toHaveLength(1);
+    expect(merged.truncatedFindings).toBe(10);
     expect(merged.approved).toBe(true);
     expect(merged.summary).toBe('Part 2/2: two');
+  });
+
+  it('never drops a CRITICAL or HIGH finding to the caps, and merges the cross-part pass', () => {
+    const merged = mergeAdversaryVerdicts(
+      [
+        {
+          approved: true,
+          findings: Array.from({ length: 25 }, (_, i) => f('HIGH', `h ${i}`)),
+          summary: '',
+        },
+        {
+          approved: true,
+          findings: Array.from({ length: 10 }, (_, i) => f('MEDIUM', `m ${i}`)),
+          summary: '',
+        },
+      ],
+      { approved: false, findings: [f('CRITICAL', 'across')], summary: 'spans' }
+    );
+    expect(merged.findings.filter((x) => x.severity === 'HIGH')).toHaveLength(25);
+    expect(merged.findings[0]?.title).toBe('across');
+    expect(merged.findings).toHaveLength(30);
+    expect(merged.truncatedFindings).toBe(6);
+    expect(merged.approved).toBe(false);
+    expect(merged.summary).toBe('Cross-part pass: spans');
   });
 
   it('is not approved when any part is not', () => {
@@ -1366,5 +1578,167 @@ describe('a follow-up resolves its adversary at the version its original run use
     expect(body).toContain(
       'Version 5 of the adversary agent `adversarialReviewer`, which the original run used, no longer resolves, so version 7 ran instead.'
     );
+  });
+});
+
+describe('a follow-up resolves the Agent rows its original run recorded', () => {
+  const fix = () => withAdversary({ reviewFixOfRunId: '11111111-1111-4111-8111-111111111111' });
+  /**
+   * `org-row` is the worker's ORGANIZATION override (version 2, paired with the adversary) and
+   * `adv-new` an adversary created after the original run started (version 1); each resolves
+   * when named by id. Otherwise the cascade answers: the worker's
+   * GLOBAL `row-3` (no pairing) and the adversary's `row-adversarialReviewer` at version 7.
+   */
+  const byRow = () =>
+    vi.mocked(resolveAgent).mockImplementation((async (
+      key: string,
+      ctx?: { agentRowIds?: Record<string, string> }
+    ) => {
+      const base = await defaultResolveAgent(key);
+      const id = ctx?.agentRowIds?.[key];
+      if (key === 'contentWriter') {
+        return id === 'org-row'
+          ? {
+              ...base,
+              adversaryKey: 'adversarialReviewer',
+              adversaryRounds: 1,
+              id,
+              scope: 'ORGANIZATION',
+              version: 2,
+            }
+          : { ...base, adversaryKey: null, adversaryRounds: null, scope: 'GLOBAL' };
+      }
+      return id === 'adv-new'
+        ? { ...base, id, model: { ...base.model, spec: 'anthropic/adv-new' }, version: 1 }
+        : { ...base, version: 7 };
+    }) as never);
+  const recorded = {
+    adversarialReviewer: { id: 'adv-new', scope: 'GLOBAL', version: 1 },
+    contentWriter: { id: 'org-row', scope: 'ORGANIZATION', version: 2 },
+  };
+  const ctxOf = (key: string) =>
+    vi
+      .mocked(resolveAgent)
+      .mock.calls.filter((c) => c[0] === key)
+      .map((c) => c[1]);
+
+  beforeEach(() => {
+    m.verdicts = [verdict(true)];
+  });
+
+  it('reproduces the original run’s ORGANIZATION override and an agent created after it started', async () => {
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      // The pins name neither row: the GLOBAL lineage is at 3, and the adversary had no pin.
+      sourcePins: { contentWriter: 3 },
+      sourceResolutions: recorded,
+      sourceVersion: 3,
+    });
+    byRow();
+    const r = await runAgentTask({ request: fix() });
+    // Every resolution of the worker, including the runtime's, names the recorded row.
+    expect(ctxOf('contentWriter').length).toBeGreaterThan(0);
+    for (const ctx of ctxOf('contentWriter')) {
+      expect(ctx).toMatchObject({ agentRowIds: { contentWriter: 'org-row' } });
+    }
+    expect(ctxOf('adversarialReviewer')[0]).toMatchObject({
+      agentRowIds: { adversarialReviewer: 'adv-new', contentWriter: 'org-row' },
+    });
+    // The pairing came from the ORGANIZATION row: the GLOBAL one has none.
+    expect(adversaryCalls()[0]?.[0].modelSpec).toBe('anthropic/adv-new');
+    expect(r.adversary).toMatchObject({ modelSpec: 'anthropic/adv-new', status: 'approved' });
+    expect(r.adversary).not.toHaveProperty('versionFallbacks');
+    expect(eventsNamed('agent_run.version_fallback')).toEqual([]);
+  });
+
+  it('falls back to the current resolution for a recorded row that no longer resolves, and records it', async () => {
+    m.adversaryKey = 'adversarialReviewer';
+    m.adversaryRounds = 1;
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: {},
+      sourceResolutions: recorded,
+    });
+    vi.mocked(resolveAgent).mockImplementation((async (
+      key: string,
+      ctx?: { agentRowIds?: Record<string, string> }
+    ) => {
+      // The current worker row keeps a pairing so the adversary side is exercised too.
+      const base = await defaultResolveAgent(key);
+      const id = ctx?.agentRowIds?.[key];
+      return id && !['org-row', 'adv-new'].includes(id) ? { ...base, id } : { ...base, version: 7 };
+    }) as never);
+    const r = await runAgentTask({ request: fix() });
+    expect(r.adversary?.versionFallbacks).toEqual([
+      { key: 'contentWriter', requested: 2, resolved: 7, side: 'worker' },
+      { key: 'adversarialReviewer', requested: 1, resolved: 7, side: 'adversary' },
+    ]);
+    expect(eventsNamed('agent_run.version_fallback').map((e) => e.outputJson)).toEqual([
+      { key: 'contentWriter', requested: 2, resolved: 7, side: 'worker' },
+      { key: 'adversarialReviewer', requested: 1, resolved: 7, side: 'adversary' },
+    ]);
+    // After the worker's fallback, later resolutions no longer name the gone row.
+    expect(ctxOf('contentWriter').at(-1)).not.toHaveProperty('agentRowIds');
+  });
+
+  it('falls back to the current resolution when a recorded row is found but cannot resolve', async () => {
+    m.adversaryKey = 'adversarialReviewer';
+    m.adversaryRounds = 1;
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: {},
+      sourceResolutions: recorded,
+    });
+    // Both recorded rows exist, but the parent each inherits its model from is gone.
+    vi.mocked(resolveAgent).mockImplementation((async (
+      key: string,
+      ctx?: { agentRowIds?: Record<string, string> }
+    ) => {
+      if (ctx?.agentRowIds?.[key]) {
+        throw new ConfigMissingError('inherits its model from a missing agent');
+      }
+      return { ...(await defaultResolveAgent(key)), version: 7 };
+    }) as never);
+    const r = await runAgentTask({ request: fix() });
+    expect(r.adversary?.versionFallbacks).toEqual([
+      { key: 'contentWriter', requested: 2, resolved: 7, side: 'worker' },
+      { key: 'adversarialReviewer', requested: 1, resolved: 7, side: 'adversary' },
+    ]);
+  });
+
+  it('passes on any other failure of a recorded row', async () => {
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: {},
+      sourceResolutions: recorded,
+    });
+    vi.mocked(resolveAgent).mockRejectedValue(new Error('db down'));
+    await expect(runAgentTask({ request: fix() })).rejects.toThrow('db down');
+  });
+
+  it('uses the run-start pins for a key the original run did not record', async () => {
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: { contentWriter: 3 },
+      sourceResolutions: {},
+      sourceVersion: 3,
+    });
+    byRow();
+    await runAgentTask({ request: fix() });
+    expect(ctxOf('contentWriter')[0]).not.toHaveProperty('agentRowIds');
+    expect(ctxOf('contentWriter')[0]).toMatchObject({ agentVersions: { contentWriter: 3 } });
+  });
+
+  it('resolves no recorded row on a launch', async () => {
+    byRow();
+    await runAgentTask({ request: withAdversary() });
+    for (const call of vi.mocked(resolveAgent).mock.calls) {
+      expect(call[1]).not.toHaveProperty('agentRowIds');
+    }
   });
 });

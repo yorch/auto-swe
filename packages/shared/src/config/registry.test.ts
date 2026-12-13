@@ -4,6 +4,29 @@ import { agentRunGrantsWriteTools, isLaunchableAgentKey } from '../lib/agentRun.
 import { SWE_AGENTS } from '../lib/syncBuiltins.js';
 import { SETTING_DEFINITIONS } from './registry.js';
 
+describe('agentRun.maxReviewedDiffChars', () => {
+  const setting = SETTING_DEFINITIONS['agentRun.maxReviewedDiffChars'];
+
+  it('is a live, admin-only team/organization setting defaulting to the code-review hard cap', () => {
+    expect(setting).toMatchObject({
+      defaultValue: 900_000,
+      group: 'agentRun',
+      overridableAt: ['TEAM', 'ORGANIZATION'],
+      restartRequired: false,
+      runPinned: false,
+      writeAccess: 'admin',
+    });
+  });
+
+  it('takes whole numbers from the one-call bound to 3,000,000', () => {
+    expect(setting.schema.safeParse(300_000).success).toBe(true);
+    expect(setting.schema.safeParse(3_000_000).success).toBe(true);
+    expect(setting.schema.safeParse(299_999).success).toBe(false);
+    expect(setting.schema.safeParse(3_000_001).success).toBe(false);
+    expect(setting.schema.safeParse(500_000.5).success).toBe(false);
+  });
+});
+
 describe('automatic onboarding', () => {
   it('is an opt-in, live, admin-only team/organization boolean', () => {
     const setting = SETTING_DEFINITIONS['onboarding.autoRunOnConnect'];

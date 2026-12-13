@@ -69,6 +69,68 @@ describe('AgentRunOutcomeCard adversary', () => {
     expect(screen.getByText(label)).toBeTruthy();
   });
 
+  it('labels a review made in parts, with its cross-part pass, and counts findings left out', () => {
+    render(
+      <AgentRunOutcomeCard
+        result={{ ...DELIVERED, adversary: { ...ADVERSARY, chunks: 3, truncatedFindings: 4 } }}
+        runId="run-1"
+      />
+    );
+    expect(
+      screen.getByText('2 of 3 allowed (the last one in 3 parts + a cross-part pass)')
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Reviewed in 3 parts (+ a cross-part pass): the diff was too large for one review, so no single review call saw the whole change.'
+      )
+    ).toBeTruthy();
+    expect(screen.getByText('4 less severe findings left out of this list.')).toBeTruthy();
+  });
+
+  it('names the CRITICAL or HIGH findings among those left out', () => {
+    render(
+      <AgentRunOutcomeCard
+        result={{
+          ...DELIVERED,
+          adversary: {
+            ...ADVERSARY,
+            chunks: 9,
+            truncatedBlockingFindings: 2,
+            truncatedFindings: 5,
+          },
+        }}
+        runId="run-1"
+      />
+    );
+    expect(
+      screen.getByText('5 findings left out of this list, 2 of them CRITICAL or HIGH.')
+    ).toBeTruthy();
+  });
+
+  it('says when a deliver:none diff could not be read', () => {
+    render(
+      <AgentRunOutcomeCard
+        result={{
+          ...DELIVERED,
+          deliver: 'none',
+          diff: '',
+          diffUnreadable: true,
+          diffVerified: false,
+          gate: 'not_applicable',
+        }}
+        runId="run-1"
+      />
+    );
+    expect(screen.getByText('Diff could not be read')).toBeTruthy();
+  });
+
+  it('labels a security gate that read the diff in parts', () => {
+    render(<AgentRunOutcomeCard result={{ ...DELIVERED, gateParts: 3 }} runId="run-1" />);
+    expect(
+      screen.getByText('Passed the security gate in 3 parts (+ a cross-part pass)')
+    ).toBeTruthy();
+  });
+
   it('renders nothing about an adversary when the run had none or the field is unreadable', () => {
     render(
       <AgentRunOutcomeCard result={{ ...DELIVERED, adversary: { status: 'bogus' } }} runId="r" />

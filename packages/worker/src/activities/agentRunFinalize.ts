@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   AGENT_RUN_MAX_FILE_BYTES,
   AGENT_RUN_MAX_GATED_DIFF_CHARS,
+  AGENT_RUN_REVIEWED_DIFF_CHARS_DEFAULT,
 } from '@auto-swe/shared/lib/agentRun';
 import {
   type ParsedScope,
@@ -11,7 +12,7 @@ import {
   validatePathScopes,
 } from '@auto-swe/shared/lib/orchestration';
 import type { CodeSecurityFinding, FileChange } from '@auto-swe/shared/types/workflow';
-import { ApplicationFailure } from '@temporalio/activity';
+import { ApplicationFailure, Context } from '@temporalio/activity';
 import { scanDiffForSecurityIssues } from '../agents/securityReviewProcessor.js';
 import {
   evaluatePushPolicy,
@@ -25,7 +26,7 @@ import { recordGitPush } from '../lib/effectLedger.js';
 import { throwIfActivityCancelled } from '../lib/execUtils.js';
 import { withCoAuthorTrailer } from '../lib/gitIdentity.js';
 import { resolveStandInOptions } from '../lib/nulAllowedPaths.js';
-import { runPostDiffSecurityGate } from '../lib/securityGate.js';
+import { runPostDiffSecurityGateInParts } from '../lib/securityGate.js';
 import { checkSensitiveFilePath } from '../lib/sensitiveFileScanner.js';
 import { workspaceBackend } from '../lib/workspaceBackend/index.js';
 import { diffBetweenCommits } from './allowedPaths.js';
@@ -82,6 +83,11 @@ export interface GatedCommit {
   readonly diff: string;
   readonly filesChanged: FileChange[];
   readonly codeSecurityFindings: CodeSecurityFinding[];
+  /**
+   * Parts the security gate read the diff in: 1 for one call. Above 1 a cross-part pass also ran,
+   * and no single call saw the whole diff.
+   */
+  readonly gateParts: number;
 }
 
 function mintGated(fields: Omit<GatedCommit, typeof gatePassed>): GatedCommit {
@@ -346,11 +352,14 @@ export function enforcePathScopes(
  * proof needed to push it.
  *
  * Order: deterministic policy -> path scopes -> size bound -> advisory code scan -> LLM gate.
- * Every failure is non-retryable and fails closed:
+ * A diff over {@link AGENT_RUN_MAX_GATED_DIFF_CHARS}, up to `maxDiffChars`, is read by the LLM gate
+ * in parts plus a cross-part pass (`runPostDiffSecurityGateInParts`); the deterministic checks
+ * always read the whole change. Every failure is non-retryable and fails closed:
  *  - policy violation          -> AGENT_RUN_PUSH_POLICY
- *  - diff too large to scan    -> AGENT_RUN_DIFF_TOO_LARGE
- *  - gate cannot complete      -> SECURITY_GATE_UNAVAILABLE
- *  - CRITICAL finding          -> SECURITY_GATE_FAILURE (same text as the
+ *  - diff over `maxDiffChars`  -> AGENT_RUN_DIFF_TOO_LARGE
+ *  - any gate call cannot complete -> SECURITY_GATE_UNAVAILABLE
+ *  - CRITICAL finding in any part or the cross-part pass
+ *                              -> SECURITY_GATE_FAILURE (same text as the
  *                                 implementer's gate, so alerts keyed on it match)
  */
 export async function gateTrustedCommit(
@@ -364,6 +373,10 @@ export async function gateTrustedCommit(
     pathScopes?: unknown;
     /** The run belongs to an orchestration: scopes are mandatory. */
     orchestrated?: boolean;
+    /** Largest diff gated at all (`agentRun.maxReviewedDiffChars`); its default when unset. */
+    maxDiffChars?: number;
+    /** When a split gate must be done by; the activity's own timeout less the push when unset. */
+    deadlineMs?: number;
   },
   deps: GateDeps = realDeps
 ): Promise<GatedCommit> {
@@ -406,27 +419,68 @@ export async function gateTrustedCommit(
   // and never trip the NUL check.
   // An unreadable change fails closed there (`SECURITY_GATE_UNAVAILABLE`, non-retryable).
   const diff = await diffBetweenCommits(trusted, baseSha, sha, await resolveStandInOptions());
-  if (diff.length > AGENT_RUN_MAX_GATED_DIFF_CHARS) {
-    // The gate reads the whole diff in one model call; a truncated scan would be
-    // a bypass (put the payload past the cut), so an unscannable change is refused.
+  const maxDiffChars = args.maxDiffChars ?? AGENT_RUN_REVIEWED_DIFF_CHARS_DEFAULT;
+  if (diff.length > maxDiffChars) {
+    // A truncated scan would be a bypass (put the payload past the cut), so a change
+    // over the limit is refused rather than scanned in part.
     throw ApplicationFailure.nonRetryable(
-      `The diff is ${diff.length} characters, over the ${AGENT_RUN_MAX_GATED_DIFF_CHARS} the security gate can scan.`,
+      `The diff is ${diff.length} characters, over the ${maxDiffChars} the security gate is set to scan (agentRun.maxReviewedDiffChars).`,
       'AGENT_RUN_DIFF_TOO_LARGE'
     );
   }
 
-  // Advisory code scan, then the LLM gate; see runPostDiffSecurityGate for the
-  // failure types. Nothing is pushed unless this returns.
-  const codeSecurityFindings = await runPostDiffSecurityGate(diff, tracer, deps);
+  // Advisory code scan, then the LLM gate, in parts over the one-call bound; see
+  // runPostDiffSecurityGateInParts for the failure types. Nothing is pushed unless this returns.
+  const deadlineMs = args.deadlineMs ?? activityGateDeadline();
+  const gate = await runPostDiffSecurityGateInParts(diff, tracer, deps, {
+    ...(deadlineMs !== undefined ? { deadlineMs } : {}),
+    maxChars: maxDiffChars,
+    partChars: AGENT_RUN_MAX_GATED_DIFF_CHARS,
+  });
+  const codeSecurityFindings = gate.codeSecurityFindings;
+  tracer.addActivityEvent({
+    name: 'agent_run.security_gate',
+    outputJson: {
+      crossPass: gate.crossPass,
+      diffChars: diff.length,
+      maxDiffChars,
+      parts: gate.parts,
+      passed: true,
+    },
+  });
 
   return mintGated({
     baseSha,
     codeSecurityFindings,
     diff,
     filesChanged: parseDiffToFileChanges(diff),
+    gateParts: gate.parts,
     sha,
     workspaceId: trusted.containerId,
   });
+}
+
+/** Time kept after the gate for the push and the pull request. */
+const AFTER_GATE_RESERVE_MS = 10 * 60_000;
+
+/**
+ * When a split gate must be done by: the current attempt's start-to-close deadline less the time
+ * the push needs, or undefined outside an activity. The workflow's agent-run headroom
+ * (`AGENT_RUN_HEADROOM_SECONDS`) budgets about one gate call; a split gate's further calls run on
+ * whatever the loop and the rest of delivery left, and stop, failing closed, when that runs out.
+ */
+function activityGateDeadline(): number | undefined {
+  try {
+    const info = Context.current().info;
+    if (!info.startToCloseTimeoutMs) {
+      return undefined;
+    }
+    return (
+      info.currentAttemptScheduledTimestampMs + info.startToCloseTimeoutMs - AFTER_GATE_RESERVE_MS
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 // ── Step 4: push by SHA from the trusted container ───────────────────────────

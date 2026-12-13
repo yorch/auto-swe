@@ -4,6 +4,7 @@ import type { AgentTracer } from './agentTracer.js';
 import {
   assertDiffWithinGateLimit,
   runPostDiffSecurityGate,
+  runPostDiffSecurityGateInParts,
   SECURITY_GATE_MAX_DIFF_CHARS,
   type SecurityGateScanners,
 } from './securityGate.js';
@@ -156,5 +157,30 @@ describe('runPostDiffSecurityGate', () => {
       'Security scan failed with critical findings:\n[CRITICAL] src/a.ts:3 — secrets: hardcoded key'
     );
     expect(f.details).toEqual([{ findings }]);
+  });
+});
+
+describe('callers that do not opt in to parts', () => {
+  it('read a diff up to the one-call bound in one call, whole and unframed', async () => {
+    const s = scanners();
+    const half = Math.floor(SECURITY_GATE_MAX_DIFF_CHARS / 2) - 40;
+    const diff = `diff --git a/a b/a\n+${'a'.repeat(half)}\ndiff --git a/b b/b\n+${'b'.repeat(half)}\n`;
+    expect(diff.length).toBeLessThanOrEqual(SECURITY_GATE_MAX_DIFF_CHARS);
+    await runPostDiffSecurityGate(diff, tracer().tracer, s);
+    expect(s.scanDiffForSecurityIssues).toHaveBeenCalledTimes(1);
+    expect(s.scanDiffForSecurityIssues).toHaveBeenCalledWith(diff);
+  });
+
+  it('refuse a larger diff, unread, even through the parts entry point without a limit', async () => {
+    const s = scanners();
+    const diff = `diff --git a/a b/a\n+${'a'.repeat(SECURITY_GATE_MAX_DIFF_CHARS)}\n`;
+    await expect(runPostDiffSecurityGate(diff, tracer().tracer, s)).rejects.toMatchObject({
+      type: 'SECURITY_GATE_DIFF_TOO_LARGE',
+    });
+    await expect(
+      runPostDiffSecurityGateInParts(diff, tracer().tracer, s, { partChars: 300_000 })
+    ).rejects.toMatchObject({ type: 'SECURITY_GATE_DIFF_TOO_LARGE' });
+    expect(s.scanDiffForCodeIssues).not.toHaveBeenCalled();
+    expect(s.scanDiffForSecurityIssues).not.toHaveBeenCalled();
   });
 });

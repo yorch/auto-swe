@@ -203,9 +203,16 @@ export const AGENT_RUN_CEILING_SECONDS = 14_400;
 /**
  * Time budgeted around the agent loop, which the wall-clock cap does not cover:
  * a shallow and a full clone (10 min each), the ignored-file cleanup (5),
- * export, mkdir, import and copy (about 10 each), the gate model call, the push,
+ * export, mkdir, import and copy (about 10 each), one gate model call, the push,
  * and the tool exec that may still be in flight when the deadline fires (up to
- * its own timeout). About 90 minutes in the worst case; 2 h leaves slack.
+ * its own timeout). About 90 minutes in the worst case; 2 h leaves slack. A diff
+ * over 300,000 characters is gated in parts plus a cross-part pass (up to about
+ * eleven calls, six of them serial, at `agentRun.maxReviewedDiffChars`' maximum), which this does
+ * not budget: those calls use what the run left of the slack, and the gate stops
+ * and fails closed (`SECURITY_GATE_UNAVAILABLE`) rather than start a call with
+ * less than ten minutes, plus ten for the push, left before this timeout
+ * (`agentRunFinalize.ts`). Raising this instead would change a running workflow's
+ * activity options.
  */
 export const AGENT_RUN_HEADROOM_SECONDS = 7_200;
 

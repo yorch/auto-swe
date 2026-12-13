@@ -1,5 +1,6 @@
 /** Titles and one-line explanations for each setting group on the platform settings page. */
 export const GROUP_TITLES: Record<string, string> = {
+  agentRun: 'Agent runs',
   analytics: 'Product analytics',
   assistant: 'In-app assistant',
   audit: 'Audit log',
@@ -27,6 +28,8 @@ export const GROUP_TITLES: Record<string, string> = {
 };
 
 export const GROUP_BLURBS: Record<string, string> = {
+  agentRun:
+    'How large a change an agent run may have reviewed and delivered. The other agent-run bounds are in Agent workspace.',
   analytics:
     'First-party activity events: whether the dashboard reports page views, and how long recorded events are kept.',
   assistant: 'Whether the dashboard assistant may act on behalf of the person using it.',

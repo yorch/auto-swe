@@ -313,7 +313,7 @@ describe('respondToPrFeedback — the agent follow-up’s adversary verdict', ()
     const body = m.postedComments[0] ?? '';
     expect(body).toContain('### Adversarial review');
     expect(body).toContain('**Not approved** after 2 of 2 reviews by `anthropic/adv`.');
-    expect(body).toContain('The diff was reviewed in 2 parts.');
+    expect(body).toContain('Reviewed in 2 parts (+ a cross-part pass)');
     expect(body).toContain('The original adversary model `openai/gone` is no longer allowed');
     expect(body).toContain('No check @\u200bteam');
     expect(m.findRunSteps).toHaveBeenCalledWith(

@@ -212,12 +212,30 @@ Run in this order, all failing closed and all non-retryable:
    path must lie inside the run's assigned path scopes. Both sides of a rename are checked, and deletions
    count. A run an orchestration started with no scopes fails the same way; a run that no orchestration
    started and has no scopes is unaffected.
-3. **Size bound** (`AGENT_RUN_DIFF_TOO_LARGE`). The gate reads the whole diff in one model call, so a
-   diff over 300,000 characters is refused rather than truncated: a truncated scan would be a bypass.
-4. **Static code scan.** Advisory, as everywhere: findings are recorded and put in the PR body.
-5. **The security gate** (`securityReview`). A gate that errors is `SECURITY_GATE_UNAVAILABLE`; a
-   CRITICAL finding is `SECURITY_GATE_FAILURE`, with the same message text the implementer's gate uses so
-   alerts keyed on it still match.
+3. **Size bound** (`AGENT_RUN_DIFF_TOO_LARGE`). A diff over `agentRun.maxReviewedDiffChars` (default
+   900,000 characters, 300,000 to 3,000,000, ADMIN-only, set per team or organization) is refused
+   rather than truncated: a truncated scan would be a bypass. The error names the limit.
+4. **Static code scan.** Advisory, as everywhere: findings are recorded and put in the PR body. It
+   reads the whole diff, as the NUL-byte check before it does.
+5. **The security gate** (`securityReview`). A diff of at most 300,000 characters is read in one model
+   call. A larger one is read in parts: the [code review](./code-review.md) splitter cuts it into parts of
+   at most 300,000 characters (by file, then by hunk), each part gets its own call, at most two at once,
+   told it sees part *i* of *N* and given the fenced list of every changed file, and the part's diff
+   follows unfenced, as a whole diff does. One more call, the **cross-part pass**, then reads every
+   changed file, a diffstat and every part's files and findings (fenced, not the diff), and is asked
+   only for issues that span parts: a check removed in one part that another relies on, input made safe
+   in one part and used unsafely in another, a secret split across files. The gate fails closed as a
+   whole: any call that errors, the cross-part pass's included, is `SECURITY_GATE_UNAVAILABLE` (a spend
+   refusal such as `BUDGET_EXCEEDED` keeps its type, and the budget is checked before every call); any
+   part or the cross-part pass that does not pass (a CRITICAL finding) is `SECURITY_GATE_FAILURE`, with
+   the same message text the implementer's gate uses so alerts keyed on it still match. No later part is
+   started once one has errored, and the cross-part pass runs only when every part passed.
+
+A gate that read the diff in parts says so: an `agent_run.security_gate` event on the run (`parts`,
+`crossPass`, the diff's size and the limit; a `security_gate.split` event is recorded when the split is
+made), `gateParts` on the run's outcome, a "passed the security gate in *N* parts (+ a cross-part
+pass)" badge on the outcome card, and a line in the draft pull request body. The implementation and fix
+paths that share the gate (agents.md) still read every diff in one call.
 
 On any failure nothing is pushed and no PR is opened; both containers are destroyed; the run is FAILED
 with the message on the step row.
@@ -308,14 +326,23 @@ gives each agent's pairing.
 ### Follow-ups
 
 A stored review fix and a pull-request feedback follow-up (section 12) run the adversary loop too. Each
-re-plans it from the original launch: the stored `model` and `adversary` request plus the agent version
-the original run used at GLOBAL scope (its `key@version` ref, else its run-start pin in
-`WorkflowRun.agentVersions`; see [Limitations](#limitations) for an ORGANIZATION override), with the same rounds. The follow-up resolves that version for the worker too, so a pairing or default
-rounds changed after the original run do not change the follow-up. The adversary agent resolves at
-the version the original run pinned for its key (an adversary that is the worker's own key keeps the
-worker's version). When either version no longer resolves (deleted or deactivated), that side runs
-the version that resolves now; each fallback is logged, recorded as an `agent_run.version_fallback`
-activity event and in the outcome's `versionFallbacks` (with its `side`), and named in the
+re-plans it from the original launch: the stored `model` and `adversary` request plus the Agent row
+the original run resolved, with the same rounds. Every run records, the first time it resolves each
+agent key, the row it resolved to — id, scope and version — in `WorkflowRun.agentResolutions`; the
+first record of a key in a run is kept, and later resolutions never overwrite it. The record names
+the Temporal execution it was taken in, so a later execution that reuses the workflow id records
+afresh. A follow-up resolves
+the original run's recorded row by id for the worker and for the adversary, so an ORGANIZATION
+override the original run used, or an adversary agent created after it started, is reproduced, and a
+pairing or default rounds changed after the original run do not change the follow-up. A recorded row
+is used only while it is active and at a scope the follow-up reaches (GLOBAL, or the follow-up's own
+organization), so a row of another organization never resolves. A key the original run did not
+record (a run from before the record existed) resolves the version it pinned instead: its
+`key@version` ref, else its run-start pin in `WorkflowRun.agentVersions`. An adversary that is the
+worker's own key keeps the worker's version. When the recorded row or pinned version no longer
+resolves (deleted, deactivated, or out of scope), that side runs what resolves now; each fallback is
+logged, recorded as an `agent_run.version_fallback` activity event and in the outcome's
+`versionFallbacks` (with its `side`, and the recorded and resolved version numbers), and named in the
 **Adversarial review** section and on the outcome card. Both models are re-checked against
 `models.selectableAllowlist` for the repository's team as it is now, and a follow-up is not refused for
 an override that is no longer allowed: that side (worker or adversary) falls back to the agent's own
@@ -339,12 +366,19 @@ paused and resumed run.
 2. The adversary reads the task, the worker's final text and its diff, each fenced as untrusted data,
    and returns one structured verdict through a single model call with no tools: `approved`, a
    `summary`, and up to 30 findings (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, each with a title, detail and
-   optional path). A diff over 300,000 characters is split with the [code review](./code-review.md)
-   splitter (by file, then by hunk) into parts of at most 300,000 characters, and each part gets its
-   own call, at most two at once. Each call is told it sees part *i* of *N* and is given the fenced list
-   of every changed file. The parts' verdicts merge into one: approved only when every part's verdict
-   is, findings combined with duplicates dropped and the 30 most severe kept, summaries joined under
-   their part numbers.
+   optional path). A diff over 300,000 characters, up to `agentRun.maxReviewedDiffChars`, is split
+   with the [code review](./code-review.md) splitter (by file, then by hunk) into parts of at most
+   300,000 characters, and each part gets its own call, at most two at once. Each call is told it sees
+   part *i* of *N* and is given the fenced list of every changed file. One more call by the same
+   adversary, the **cross-part pass**, then reads the task, the worker's text, every changed file, a
+   diffstat and every part's summary and findings (all fenced, not the diff), and reports only problems
+   that span parts. The verdicts merge into one: approved only when every part's verdict and the
+   cross-part pass's are, and then by the rule below. Each verdict first keeps its most severe findings
+   up to an even share of 30 (at least 3), so one noisy part cannot crowd out the others; the findings
+   then combine with duplicates dropped and the 30 most severe kept. Neither cap drops a CRITICAL or
+   HIGH finding (up to 100 in all); `truncatedFindings` counts what was left out, and
+   `truncatedBlockingFindings` how many of those were CRITICAL or HIGH (only past that ceiling). Summaries join under
+   their part numbers, the cross-part pass's last.
 3. **Approval is decided in code**: a review approves only when the verdict says `approved` and carries
    no `CRITICAL` or `HIGH` finding.
 4. If not approved and reviews remain, the worker takes a **revision turn** in the same container: the
@@ -360,7 +394,8 @@ resumes in that round.
 
 The outcome's `adversary` field (`agentKey`, `modelSpec`, `workerModelSpec`, `roundsRun`,
 `roundsAllowed`, `status`, `reason`, `summary`, bounded `findings`, and when they apply `chunks`, the
-parts the last review's diff was split into, `modelFallbacks` and `versionFallbacks`) carries one status:
+parts the last review's diff was split into, `truncatedFindings`, `modelFallbacks` and
+`versionFallbacks`) carries one status:
 
 | Status | Meaning |
 |---|---|
@@ -369,10 +404,13 @@ parts the last review's diff was split into, `modelFallbacks` and `versionFallba
 | `incomplete` | The loop stopped after at least one review, or while the worker was at a cap, with `reason` set |
 | `skipped` | No review was made, with `reason` set |
 
-Reasons: `diff_too_large` (the diff is over the review splitter's 900,000-character hard cap, so it is
-not shown to the adversary), `no_output` (the worker produced neither text nor a change), `max_steps`
-and `wall_clock` (the shared caps ran out), and `adversary_error` (the review call, or the call for any
-one part of a split diff, failed). A failed review call degrades the run to `skipped` or `incomplete`
+Reasons: `diff_too_large` (the diff is over `agentRun.maxReviewedDiffChars`, or its read from the
+agent's container was cut short, so it is not shown to the adversary), `diff_unreadable` (git could not
+produce the diff), `no_output` (the worker produced neither text nor a change), `max_steps` and
+`wall_clock` (the shared caps ran out), and `adversary_error` (the review call, the call for any one
+part of a split diff, or the cross-part pass failed). The diff is read with an end marker only that
+read knows, so a backend that stops capturing at its output cap and still reports success yields
+`diff_too_large`, never a shorter diff judged as the whole change. A failed review call degrades the run to `skipped` or `incomplete`
 with `adversary_error` and delivers the worker's change anyway; a refusal such as `BUDGET_EXCEEDED` still stops the run as anywhere else.
 
 ### What delivery does with the verdict
@@ -380,7 +418,9 @@ with `adversary_error` and delivers the worker's change anyway; a refusal such a
 Delivery is unchanged. A run that is not approved still delivers through the same push policy and
 security gate (section 4), which run after the adversary and are not influenced by it. The verdict only
 shapes the draft pull request body, which gains an **Adversarial review** section (approved, or not
-approved with the bounded findings, mentions defused), and the run's outcome card.
+approved with the bounded findings, mentions defused), and the run's outcome card. A review made in
+parts says so in the section's headline ("Reviewed in *N* parts (+ a cross-part pass): no single review
+call saw the whole diff") and on the outcome card.
 
 The adversary reads the agent's own unverified diff from its container. That is acceptable because it
 judges quality, not trust: delivery still re-reads the change in a fresh trusted container and gates
@@ -390,8 +430,9 @@ that commit.
 
 Each review call is one `agent_run.adversary` activity event on the run (round, counts by severity,
 whether the model and the code approved, tokens, cost, and for a split diff the part and the number of
-parts); a failed review records the same event with the error. The parts of a split diff are each
-priced, and a part reviewed before another part failed is still charged.
+parts, or `crossPass` for the cross-part pass); a failed review records the same event with the error.
+The parts of a split diff and its cross-part pass are each priced, and a call made before another
+failed is still charged.
 A review is priced at the adversary's own model and debited to the run's ledger, and the worker is
 priced at its own, so both models are charged to the run's tier budget and the organization's usage.
 The budget is re-checked before every review.
@@ -428,6 +469,7 @@ contract and cannot be launched. It is checked at the gateway and again in the w
 | `workspace.agentRunMaxConcurrentGlobal` | 4 | Runs in flight across the platform; `0` disables agent runs |
 | `workspace.agentRunMaxConcurrentPerTeam` | 2 | Runs in flight for the repository's owning team; `0` disables for the team |
 | `workspace.agentRunAllowWorkflowChanges` | off | Whether a delivering run may change `.github/workflows` or `.github/actions` |
+| `agentRun.maxReviewedDiffChars` | 900,000 (300,000 to 3,000,000) | Largest diff the adversary reviews and the delivery gate reads, in parts above 300,000 characters |
 
 The step and wall-clock ceilings also bound the `agent` nodes of [planned runs](./run-plans.md#agent-node-ceilings),
 which are held to the same values resolved at the run's team and organization.
@@ -670,14 +712,16 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
   `securityReview` model's, which a prompt-injected diff can try to talk round. The PR body, the agent's
   summary and the branch name are not scanned (the summary is redacted, truncated and has mentions
   defused; the branch name and commit message are engine-authored).
-- **The delivered diff must fit the gate.** A change over 300,000 diff characters, 500 files, 1 MB per
-  file, or a working tree whose archive passes 512 MB (the copy is stopped at the cap while streaming, so a sparse file cannot fill the worker disk) is refused, not split. Ignored directories (`node_modules`, build
+- **The delivered diff must fit the gate.** A change over `agentRun.maxReviewedDiffChars` diff
+  characters (900,000 by default), 500 files, 1 MB per file, or a working tree whose archive passes 512 MB (the copy is stopped at the cap while streaming, so a sparse file cannot fill the worker disk) is refused, not split. Ignored directories (`node_modules`, build
   output) are removed from the copy by the agent's own `git clean -fdX` on a best-effort basis; if that
   fails, the size cap decides.
 - **A delivering run clones the repository twice,** once for the agent and once, at the exact base SHA
   with full history, for the trusted container.
 - **`deliver: none` shows an unverified diff.** It comes from the agent's own container, which the agent
-  controls; it is for reading, not for trust, and is labelled so.
+  controls; it is for reading, not for trust, and is labelled so. When git cannot produce it there, the
+  outcome carries `diffUnreadable` and the run viewer says the diff could not be read, rather than
+  showing an empty diff as "no change".
 - **A run started by an orchestration cannot be re-run.** A re-run is refused with
   `409 ORCHESTRATION_CHILD_NO_RERUN`, because it would rebuild the payload without the orchestration id
   and path scopes. The orchestrator starts another run instead; see [orchestrations.md](./orchestrations.md).
@@ -719,16 +763,38 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
   be published: the push policy and the security gate are unchanged and run after it.
 - **The adversary sees the task, the worker's text and the diff, not the repository.** It cannot check
   a claim about code outside the diff, and it runs no tests.
-- **A diff over 900,000 characters gets no adversarial review** (`skipped`, `diff_too_large`).
-- **A split diff is judged in parts.** Each call sees one part of a diff over 300,000 characters plus
-  the list of changed files, so a problem that only shows across parts can be missed or reported as
-  missing. A delivering run's gate still refuses a diff over 300,000 characters (section 4.1), so a
-  split review matters for `deliver: none` runs and stored fixes, whose diffs the gate does not cap.
-- **A follow-up reproduces the original run's GLOBAL versions only.** The run-start pins name GLOBAL
-  versions; a worker or adversary the original run resolved from an ORGANIZATION override is followed
-  up by that override's latest active version, and an adversary agent created after the original run
-  started has no pin and resolves its current version. An original version that no longer resolves
-  falls back to the current one.
+- **A diff over `agentRun.maxReviewedDiffChars` gets no adversarial review** (`skipped`,
+  `diff_too_large`), and a delivering run with one is refused.
+- **A diff over 300,000 characters is judged in parts, by the adversary and by the security gate.** No
+  single model call sees the whole change: each part's call sees one part plus the list of changed files,
+  and the cross-part pass sees only the files, a diffstat and the parts' findings. A problem that shows
+  only across parts and that no part's findings hint at can still be missed, or reported as missing by a
+  part. The cost grows with the number of parts, and the reviews' value falls as a change grows; the
+  labels say "reviewed in *N* parts" so a split review is not read as a whole one. Raising the limit
+  above its 900,000 default makes this more likely; setting it to 300,000 refuses every diff that
+  would be split.
+- **A stored review fix starts from at most 100,000 characters.** Its source change is replayed from
+  the stored diff, which is kept at 100,000 characters, and a truncated one is refused
+  (`REVIEW_DIFF_TOO_LARGE`), so a fix reaches a split review only when its own revision grows the
+  change past 300,000 characters.
+- **A follow-up reproduces the original run's rows only where the run recorded them.** A run created
+  before `WorkflowRun.agentResolutions` existed, or one whose record could not be written (the write
+  is best effort: a failure is logged and never fails the run), is followed up through its run-start
+  pins, which name GLOBAL versions only: an ORGANIZATION override it used is followed up by that
+  override's latest active version, and an adversary agent with no pin resolves its current version.
+- **A recorded row that no longer resolves falls back to the current one.** Deactivating or deleting
+  the row, or a follow-up whose organization differs from the row's, runs what resolves now, with the
+  fallback recorded; the version numbers in `versionFallbacks` do not say which scope each came from.
+- **A follow-up of a reused workflow id reads its latest execution's record.** The run row holds one
+  record, and a later execution that reuses the workflow id replaces it, so a follow-up of the earlier
+  execution's result reproduces the rows the later execution used.
+- **A pull-request feedback follow-up does not reproduce the original runtime.** The loop an agent
+  runs on (`WorkflowRun.agentRuntimes`) and its harness profile versions are pinned by the follow-up's
+  own run, so a reproduced row runs on the runtime and profile versions that apply at the follow-up,
+  not the ones the original run used.
+- **Only the worker and adversary rows themselves are reproduced.** The parent a persona inherits its
+  model from (`inheritsModelFrom`) resolves through the cascade under the follow-up's own pins, so a
+  change to the parent's model since the original run reaches the follow-up.
 - **Each revision is a new turn.** The worker keeps its files in the container, not its earlier
   conversation; the findings in the prompt are all it knows of the review.
 - **The adversary reads an approximate diff.** Fencing rewrites `<` and `>` to `‹` and `›` so the text

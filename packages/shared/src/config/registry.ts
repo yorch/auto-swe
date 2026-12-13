@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import {
   AGENT_RUN_MAX_WALL_CLOCK_SECONDS,
+  AGENT_RUN_REVIEWED_DIFF_CHARS_DEFAULT,
+  AGENT_RUN_REVIEWED_DIFF_CHARS_MAX,
+  AGENT_RUN_REVIEWED_DIFF_CHARS_MIN,
   isLaunchableAgentKey,
   ModelSpecSchema,
 } from '../lib/agentRun.js';
@@ -174,6 +177,27 @@ export const DEFAULT_MODEL_PRICE_LIST_URL =
   'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 
 export const SETTING_DEFINITIONS = {
+  // ── Agent runs ─────────────────────────────────────────────────────────────
+  // Read inside the `runAgentTask` activity, once, at the repository's team and organization. Not
+  // pinned: the activity reads it once and a workflow never branches on it.
+  'agentRun.maxReviewedDiffChars': defineSetting({
+    defaultValue: AGENT_RUN_REVIEWED_DIFF_CHARS_DEFAULT,
+    description:
+      'Largest diff, in characters, that an agent run has reviewed by its adversary and gated for delivery. A diff over 300,000 characters is reviewed in parts of at most 300,000 plus one cross-part pass, by the adversary and by the security gate alike, and the outcome and pull request say so. No single model call then sees the whole change, so a problem that only shows across parts can be missed. Over this limit the adversary review is skipped and a delivering run is refused (AGENT_RUN_DIFF_TOO_LARGE). Each part is a paid model call. Code reviews keep their own fixed limit.',
+    group: 'agentRun',
+    label: 'Largest reviewed diff',
+    overridableAt: ['TEAM', 'ORGANIZATION'],
+    restartRequired: false,
+    runPinned: false,
+    schema: z
+      .number()
+      .int()
+      .min(AGENT_RUN_REVIEWED_DIFF_CHARS_MIN)
+      .max(AGENT_RUN_REVIEWED_DIFF_CHARS_MAX),
+    unit: 'characters',
+    writeAccess: 'admin',
+  }),
+
   // ── First-party activity events ────────────────────────────────────────────
   // Read by the gateway (the UI-event route) and the daily retention sweep, neither of
   // which has a team: GLOBAL only.

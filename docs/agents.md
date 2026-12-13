@@ -72,15 +72,17 @@ runs on a cheaper, different model from the agents it scores, to avoid self-pref
 > A gate call that errors (provider failure, unreadable config) fails the step with a non-retryable
 > `SECURITY_GATE_UNAVAILABLE` instead of retrying the whole paid session; a budget stop keeps its
 > `BUDGET_EXCEEDED` type. Every caller runs the same `runPostDiffSecurityGate`
-> (`worker/src/lib/securityGate.ts`).
-> The gate reads the whole diff in one model call and never truncates it, so it has a size bound:
-> a diff over `SECURITY_GATE_MAX_DIFF_CHARS` (300,000 characters, the same bound the agent-run
-> delivery gate enforces as `AGENT_RUN_DIFF_TOO_LARGE`) fails the step with a non-retryable
-> `SECURITY_GATE_DIFF_TOO_LARGE` before any scanner or model reads it. The check needs no model, so
-> `executeImplementation` and the fix sessions read the committed diff and apply it *before* their
-> push, and the merge-conflict resolver gates before its push already: a change that is too large is
-> refused with nothing published. The same bound keeps `CodeResult.diff` well inside Temporal's
-> 2 MB payload limit.
+> (`worker/src/lib/securityGate.ts`), which reads the whole diff in one model call and never
+> truncates it, so it has a size bound: a diff over `SECURITY_GATE_MAX_DIFF_CHARS` (300,000
+> characters) fails the step with a non-retryable `SECURITY_GATE_DIFF_TOO_LARGE` before any scanner
+> or model reads it. The check needs no model, so `executeImplementation` and the fix sessions read
+> the committed diff and apply it *before* their push, and the merge-conflict resolver gates before
+> its push already: a change that is too large is refused with nothing published. The same bound
+> keeps `CodeResult.diff` well inside Temporal's 2 MB payload limit. Only an agent run's delivery
+> gate opts in to reading a larger diff, up to `agentRun.maxReviewedDiffChars`, in parts, each its
+> own `securityReview` call, followed by one cross-part pass over the parts' findings
+> ([agent-runs.md §4.1](./agent-runs.md#41-the-push-policy-and-the-gate)); the diff of an agent run
+> never travels in a Temporal payload.
 > The text it scans, the advisory code scan reads, and the reviewers receive as `CodeResult.diff`
 > is read from the commit that was pushed, not the work tree: pinned `diff-tree` plumbing with
 > `--text`, no external diff driver or text conversion, no attribute file, no grafts, from a base
@@ -2305,9 +2307,10 @@ The bulk endpoints are admin-only. Preview writes nothing; apply uses the same v
   line, so list only content you accept unread. The decoding reads what git's output carries as
   UTF-8, so a UTF-16 character outside ASCII shows as U+FFFD. A NUL byte is the only control
   character announced; the others are made visible and left to the model.
-- **A change over 300,000 diff characters cannot be implemented in one step.** The gate has no
-  chunked mode: a diff over `SECURITY_GATE_MAX_DIFF_CHARS` fails the step as
-  `SECURITY_GATE_DIFF_TOO_LARGE` (non-retryable) rather than being gated in parts, whatever the
+- **A change over 300,000 diff characters cannot be implemented in one step.** The implementer
+  paths do not use the gate's split mode, which only an agent run's delivery gate opts in to: a
+  diff over `SECURITY_GATE_MAX_DIFF_CHARS` fails the step as `SECURITY_GATE_DIFF_TOO_LARGE`
+  (non-retryable) rather than being gated in parts, whatever the
   `securityReview` model's context could hold, and the bound is a constant, not a setting. Binary
   stand-ins and generated files count toward it, so a large lockfile or vendored update can trip it
   on its own, and a fix session's diff is the whole change since the original base, so a fix to a

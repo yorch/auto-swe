@@ -35,7 +35,20 @@ export type SecurityScanResult = z.infer<typeof SecurityScanResultSchema>;
 
 // ── Security Review Agent ──
 
-export async function scanDiffForSecurityIssues(diff: string): Promise<SecurityScanResult> {
+/** How one gate call frames what it reads; absent, the call reads the diff alone, as it always has. */
+export interface SecurityScanOptions {
+  /**
+   * The user message to send in place of the bare diff: one part of a split diff with its framing,
+   * or the cross-part pass (see `securityGate.ts`). The caller fences what it embeds.
+   */
+  message?: string;
+}
+
+export async function scanDiffForSecurityIssues(
+  diff: string,
+  opts: SecurityScanOptions = {}
+): Promise<SecurityScanResult> {
+  const userMessage = opts.message ?? diff;
   const activityCtx = await currentRequestContext();
   const skills = await loadAgentSkills('securityReview', activityCtx);
   const skillSuffix = joinSkillPrompts(skills);
@@ -68,7 +81,7 @@ export async function scanDiffForSecurityIssues(diff: string): Promise<SecurityS
       const result = await agent.generate(
         [
           {
-            content: diff,
+            content: userMessage,
             role: 'user',
           },
         ],
@@ -102,7 +115,7 @@ export async function scanDiffForSecurityIssues(diff: string): Promise<SecurityS
         agent: tracedAgent,
         costUsd: attribution.costUsd,
         durationMs: Date.now() - start,
-        inputJson: { systemPrompt: instructions, userMessage: diff },
+        inputJson: { systemPrompt: instructions, userMessage },
         inputTokens: attribution.inputTokens,
         model: attribution.modelSpec || undefined,
         outputJson: {
@@ -121,7 +134,7 @@ export async function scanDiffForSecurityIssues(diff: string): Promise<SecurityS
         agent: tracedAgent,
         durationMs: Date.now() - start,
         error: (e as Error).message,
-        inputJson: { systemPrompt: instructions, userMessage: diff },
+        inputJson: { systemPrompt: instructions, userMessage },
         role: 'securityReview',
       });
       span.recordException(e as Error);

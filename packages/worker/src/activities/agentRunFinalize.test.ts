@@ -264,11 +264,20 @@ describe('gateTrustedCommit', () => {
     expect(seen).not.toContain('\0');
   });
 
-  it('refuses a diff too large to scan instead of scanning a truncation', async () => {
-    const { ws } = fakeWorkspace('t', { diff: 'x'.repeat(300_001) });
+  it('refuses a diff over agentRun.maxReviewedDiffChars instead of scanning a truncation', async () => {
+    const { ws } = fakeWorkspace('t', { diff: 'x'.repeat(900_001) });
     const deps = passDeps();
     const f = await failureOf(gateTrustedCommit(ws, args(), deps));
     expect(f.type).toBe('AGENT_RUN_DIFF_TOO_LARGE');
+    expect(f.message).toContain('over the 900000 the security gate is set to scan');
+    expect(deps.scanDiffForSecurityIssues).not.toHaveBeenCalled();
+
+    const small = fakeWorkspace('t', { diff: 'x'.repeat(300_001) });
+    const g = await failureOf(
+      gateTrustedCommit(small.ws, { ...args(), maxDiffChars: 300_000 }, deps)
+    );
+    expect(g.type).toBe('AGENT_RUN_DIFF_TOO_LARGE');
+    expect(g.message).toContain('over the 300000');
     expect(deps.scanDiffForSecurityIssues).not.toHaveBeenCalled();
   });
 
@@ -278,6 +287,216 @@ describe('gateTrustedCommit', () => {
     deps.scanDiffForCodeIssues.mockRejectedValue(new Error('patterns'));
     const gated = await gateTrustedCommit(ws, args(), deps);
     expect(gated.codeSecurityFindings).toEqual([]);
+  });
+});
+
+/** Two files of 200,000 characters each: two parts for a gate that reads 300,000 at once. */
+const twoFileDiff = () =>
+  `diff --git a/a.ts b/a.ts\n@@ -0,0 +1 @@\n+${'a'.repeat(200_000)}\ndiff --git a/b.ts b/b.ts\n@@ -0,0 +1 @@\n+${'b'.repeat(200_000)}\n`;
+
+/** A gate result: passed unless it carries a CRITICAL finding. */
+const scan = (severity?: 'CRITICAL' | 'HIGH', file = 'a.ts') => ({
+  findings: severity
+    ? [{ category: 'secrets', description: 'd', file, severity, suggestedFix: 'f' }]
+    : [],
+  passed: severity !== 'CRITICAL',
+});
+
+describe('gateTrustedCommit on a diff over one call', () => {
+  it('reads a diff of at most 300,000 characters in one call, as before', async () => {
+    const { ws } = fakeWorkspace('t', {
+      diff: `diff --git a/a.ts b/a.ts\n+${'a'.repeat(299_000)}\n`,
+    });
+    const deps = passDeps();
+    const gated = await gateTrustedCommit(ws, { ...args(), maxDiffChars: 1_000_000 }, deps);
+    expect(deps.scanDiffForSecurityIssues).toHaveBeenCalledTimes(1);
+    expect(deps.scanDiffForSecurityIssues.mock.calls[0]).toHaveLength(1);
+    expect(gated.gateParts).toBe(1);
+  });
+
+  it('reads it in parts, each told which part it sees, then one cross-part pass', async () => {
+    const { ws } = fakeWorkspace('t', { diff: twoFileDiff() });
+    const deps = passDeps();
+    deps.scanDiffForSecurityIssues
+      .mockResolvedValueOnce(scan())
+      .mockResolvedValueOnce(scan('HIGH', 'b.ts'))
+      .mockResolvedValueOnce(scan());
+    const tracer = new AgentTracer();
+    const gated = await gateTrustedCommit(ws, { ...args(), tracer }, deps);
+    const calls = deps.scanDiffForSecurityIssues.mock.calls;
+    expect(calls).toHaveLength(3);
+    const first = calls[0]?.[1]?.message ?? '';
+    expect(first).toContain('You are scanning part 1 of 2');
+    expect(first).toContain('<untrusted_changed_files>\na.ts\nb.ts\n</untrusted_changed_files>');
+    expect(first).toContain('a'.repeat(1000));
+    expect(first).not.toContain('b'.repeat(1000));
+    expect(calls[1]?.[1]?.message).toContain('You are scanning part 2 of 2');
+    // The cross-part pass sees the diffstat and the parts' findings, not the diff.
+    const cross = calls[2]?.[1]?.message ?? '';
+    expect(cross).toContain(
+      '<untrusted_diffstat>\na.ts | +1 -0\nb.ts | +1 -0\n</untrusted_diffstat>'
+    );
+    expect(cross).toContain('Part 2 of 2: passed\nFiles: b.ts\n- [HIGH] b.ts secrets: d');
+    expect(cross).not.toContain('a'.repeat(1000));
+    expect(gated.gateParts).toBe(2);
+    const events = (
+      tracer as unknown as { records: Array<{ toolName: string; outputJson: unknown }> }
+    ).records.filter(
+      (r) =>
+        r.toolName.startsWith('agent_run.security_gate') || r.toolName === 'security_gate.split'
+    );
+    expect(events.map((e) => [e.toolName, e.outputJson])).toEqual([
+      ['security_gate.split', { diffChars: twoFileDiff().length, partChars: 300_000, parts: 2 }],
+      [
+        'agent_run.security_gate',
+        {
+          crossPass: true,
+          diffChars: twoFileDiff().length,
+          maxDiffChars: 900_000,
+          parts: 2,
+          passed: true,
+        },
+      ],
+    ]);
+  });
+
+  it('refuses when any part carries a CRITICAL finding, without the cross-part pass', async () => {
+    const { ws } = fakeWorkspace('t', { diff: twoFileDiff() });
+    const deps = passDeps();
+    deps.scanDiffForSecurityIssues
+      .mockResolvedValueOnce(scan())
+      .mockResolvedValueOnce(scan('CRITICAL', 'b.ts'));
+    const f = await failureOf(gateTrustedCommit(ws, args(), deps));
+    expect(f.type).toBe('SECURITY_GATE_FAILURE');
+    expect(f.message).toBe(
+      'Security scan failed with critical findings:\n[CRITICAL] b.ts — secrets: d'
+    );
+    expect(deps.scanDiffForSecurityIssues).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses when a part says it did not pass, whatever its findings', async () => {
+    const { ws } = fakeWorkspace('t', { diff: twoFileDiff() });
+    const deps = passDeps();
+    deps.scanDiffForSecurityIssues
+      .mockResolvedValueOnce({ findings: [], passed: false })
+      .mockResolvedValueOnce(scan());
+    const f = await failureOf(gateTrustedCommit(ws, args(), deps));
+    expect(f.type).toBe('SECURITY_GATE_FAILURE');
+  });
+
+  it('fails closed as SECURITY_GATE_UNAVAILABLE when any part errors', async () => {
+    const { ws } = fakeWorkspace('t', { diff: twoFileDiff() });
+    const deps = passDeps();
+    deps.scanDiffForSecurityIssues
+      .mockResolvedValueOnce(scan())
+      .mockRejectedValueOnce(new Error('provider 500'));
+    const f = await failureOf(gateTrustedCommit(ws, args(), deps));
+    expect(f.type).toBe('SECURITY_GATE_UNAVAILABLE');
+    expect(f.nonRetryable).toBe(true);
+    expect(f.message).toContain('(part 2 of 2): provider 500');
+  });
+
+  it('keeps a spend refusal from a part as it is', async () => {
+    const { ws } = fakeWorkspace('t', { diff: twoFileDiff() });
+    const deps = passDeps();
+    deps.scanDiffForSecurityIssues
+      .mockResolvedValueOnce(scan())
+      .mockRejectedValueOnce(ApplicationFailure.nonRetryable('over budget', 'BUDGET_EXCEEDED'));
+    const f = await failureOf(gateTrustedCommit(ws, args(), deps));
+    expect(f.type).toBe('BUDGET_EXCEEDED');
+  });
+
+  it('refuses when the cross-part pass finds a CRITICAL issue across parts', async () => {
+    const { ws } = fakeWorkspace('t', { diff: twoFileDiff() });
+    const deps = passDeps();
+    deps.scanDiffForSecurityIssues
+      .mockResolvedValueOnce(scan())
+      .mockResolvedValueOnce(scan())
+      .mockResolvedValueOnce(scan('CRITICAL', 'b.ts'));
+    const f = await failureOf(gateTrustedCommit(ws, args(), deps));
+    expect(f.type).toBe('SECURITY_GATE_FAILURE');
+    expect(deps.scanDiffForSecurityIssues).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails closed when the cross-part pass errors', async () => {
+    const { ws } = fakeWorkspace('t', { diff: twoFileDiff() });
+    const deps = passDeps();
+    deps.scanDiffForSecurityIssues
+      .mockResolvedValueOnce(scan())
+      .mockResolvedValueOnce(scan())
+      .mockRejectedValueOnce(new Error('timeout'));
+    const f = await failureOf(gateTrustedCommit(ws, args(), deps));
+    expect(f.type).toBe('SECURITY_GATE_UNAVAILABLE');
+    expect(f.message).toContain('(cross-part pass): timeout');
+  });
+
+  it('still refuses a NUL byte anywhere in the change before any part is read', async () => {
+    const { ws } = fakeWorkspace('t', {
+      diff: `${twoFileDiff()}diff --git a/c.ts b/c.ts\nnew file mode 100644\n@@ -0,0 +1 @@\n+a\0b\n`,
+    });
+    const deps = passDeps();
+    const f = await failureOf(gateTrustedCommit(ws, args(), deps));
+    expect(f.type).toBe('SECURITY_GATE_FAILURE');
+    expect(f.message).toContain('hidden-content');
+    expect(deps.scanDiffForSecurityIssues).not.toHaveBeenCalled();
+  });
+
+  it('starts no part with too little activity time left, failing closed', async () => {
+    const { ws } = fakeWorkspace('t', { diff: twoFileDiff() });
+    const deps = passDeps();
+    const f = await failureOf(
+      gateTrustedCommit(ws, { ...args(), deadlineMs: Date.now() + 5 * 60_000 }, deps)
+    );
+    expect(f.type).toBe('SECURITY_GATE_UNAVAILABLE');
+    expect(f.message).toContain('(part 1 of 2): too little of the activity');
+    expect(deps.scanDiffForSecurityIssues).not.toHaveBeenCalled();
+  });
+
+  it('starts no cross-part pass with too little time left after the parts', async () => {
+    const { ws } = fakeWorkspace('t', { diff: twoFileDiff() });
+    const deps = passDeps();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // Each part takes two minutes: the second starts with 10.5 left, the cross pass with 8.5.
+    const deadlineMs = Date.now() + 12.5 * 60_000;
+    deps.scanDiffForSecurityIssues.mockImplementation(async () => {
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+      return scan();
+    });
+    try {
+      const f = await failureOf(gateTrustedCommit(ws, { ...args(), deadlineMs }, deps));
+      expect(f.type).toBe('SECURITY_GATE_UNAVAILABLE');
+      expect(f.message).toContain('(cross-part pass): too little');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is not held to a deadline a one-call gate does not need', async () => {
+    const { ws } = fakeWorkspace('t');
+    const deps = passDeps();
+    await gateTrustedCommit(ws, { ...args(), deadlineMs: Date.now() }, deps);
+    expect(deps.scanDiffForSecurityIssues).toHaveBeenCalledTimes(1);
+  });
+
+  it('makes at most two part calls at once', async () => {
+    const diff = [0, 1, 2, 3]
+      .map((i) => `diff --git a/f${i} b/f${i}\n+${String(i).repeat(200_000)}\n`)
+      .join('');
+    const { ws } = fakeWorkspace('t', { diff });
+    const deps = passDeps();
+    let running = 0;
+    let peak = 0;
+    deps.scanDiffForSecurityIssues.mockImplementation(async () => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return scan();
+    });
+    const gated = await gateTrustedCommit(ws, args(), deps);
+    expect(deps.scanDiffForSecurityIssues).toHaveBeenCalledTimes(5);
+    expect(peak).toBe(2);
+    expect(gated.gateParts).toBe(4);
   });
 });
 

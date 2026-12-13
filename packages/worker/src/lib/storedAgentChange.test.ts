@@ -45,6 +45,7 @@ describe('stored source evidence', () => {
       baseSha,
       diff: 'stored diff',
       sourcePins: {},
+      sourceResolutions: {},
     });
   });
   it('keeps orchestrationId and pathScopes of the source payload', async () => {
@@ -94,7 +95,12 @@ describe('stored source evidence', () => {
     m.feedback.mockResolvedValueOnce({ ...reviewed(), status: 'RUNNING' });
     const result = storedFixInput('review', 'repo', 'docsMaintainer');
     await vi.advanceTimersByTimeAsync(1000);
-    expect(await result).toEqual({ baseSha, diff: 'stored diff', sourcePins: {} });
+    expect(await result).toEqual({
+      baseSha,
+      diff: 'stored diff',
+      sourcePins: {},
+      sourceResolutions: {},
+    });
     expect(m.feedback).toHaveBeenCalledTimes(2);
   });
 });
@@ -117,7 +123,49 @@ describe('the version a source run used', () => {
       baseSha,
       diff: 'stored diff',
       sourcePins: { docsMaintainer: 4 },
+      sourceResolutions: {},
       sourceVersion: 4,
     });
+  });
+
+  it('carries the source run’s recorded Agent rows, dropping malformed entries', async () => {
+    m.source.mockResolvedValue({
+      ...(await m.source()),
+      agentResolutions: {
+        adversarialReviewer: {
+          id: '0b1c2d3e-0000-4000-8000-0000000000a2',
+          scope: 'GLOBAL',
+          version: 5,
+        },
+        broken: { id: '', scope: 'GLOBAL', version: 1 },
+        docsMaintainer: {
+          id: '0b1c2d3e-0000-4000-8000-0000000000a1',
+          scope: 'ORGANIZATION',
+          version: 2,
+        },
+        odd: { id: 'x', scope: 'NOWHERE', version: 1 },
+      },
+      agentVersions: { docsMaintainer: 4 },
+    });
+    expect(await storedFixInput('review', 'repo', 'docsMaintainer')).toMatchObject({
+      sourceResolutions: {
+        adversarialReviewer: {
+          id: '0b1c2d3e-0000-4000-8000-0000000000a2',
+          scope: 'GLOBAL',
+          version: 5,
+        },
+        docsMaintainer: {
+          id: '0b1c2d3e-0000-4000-8000-0000000000a1',
+          scope: 'ORGANIZATION',
+          version: 2,
+        },
+      },
+      sourceVersion: 4,
+    });
+    const { sourceResolutions } = await storedFixInput('review', 'repo', 'docsMaintainer');
+    expect(Object.keys(sourceResolutions).sort()).toEqual([
+      'adversarialReviewer',
+      'docsMaintainer',
+    ]);
   });
 });
