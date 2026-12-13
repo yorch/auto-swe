@@ -182,7 +182,9 @@ usePlatformAdmin()                          // the person holds every capability
   platform admin role, a settings grant, or the roles that confer the capability, read from the
   catalog), and whom to ask. A `forbidden.tsx` receives no props, so it reads the path the proxy
   forwards and takes the requirement from the navigation entry that owns it; a test keeps those
-  entries equal to the layouts' guards. An inactive account is still sent Home, which explains it.
+  entries equal to the layouts' guards. A team space's Manage, Governance and Settings tabs are not
+  among them: they explain themselves in the browser with status 200 ([teams.md](./teams.md)). An
+  inactive account is still sent Home, which explains it.
 - The role selects offer the roles up to the person's effective rank on the team: all three for
   authority held through the organization or the platform, the person's own team role and below for
   authority held through a team role. The gateway applies the same rule and refuses the rest.

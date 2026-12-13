@@ -1,5 +1,6 @@
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { cache } from 'react';
 import { deniedReasonHref } from '@/lib/accessDenied';
 import { type Access, holdsAccess, type Permissions } from '@/lib/capabilities';
 import {
@@ -31,7 +32,8 @@ export type SessionCheck =
   | { status: 'forbidden' }
   | { status: 'unavailable'; detail: string };
 
-export async function checkSession(): Promise<SessionCheck> {
+// Memoized per request: a layout and a page below it both ask, and the gateway is asked once.
+export const checkSession = cache(async (): Promise<SessionCheck> => {
   const cookieStore = await cookies();
   const token = cookieStore.get(COOKIE_ACCESS_TOKEN)?.value;
 
@@ -70,7 +72,7 @@ export async function checkSession(): Promise<SessionCheck> {
   }
 
   return { status: 'ok', user };
-}
+});
 
 export async function getSession(): Promise<SessionUser | null> {
   const result = await checkSession();
@@ -110,8 +112,8 @@ export type AccessCheck = RoleCheck | { status: 'denied'; access: Access; user: 
  * permissions (`GET /api/v1/me/permissions`), never from the role in the session. Redirects to the
  * login bridge when the bearer is missing/expired and to `/` when the account is inactive (Home
  * then explains why). Returns `denied` when the caller is signed in but lacks the access, for the
- * caller to answer with `forbidden()` (HTTP 403 and the nearest `forbidden.tsx`), and `unavailable` when the gateway could not
- * be asked, so an outage is not dressed up as "you are not allowed here". The gateway still checks
+ * caller to answer with `forbidden()` (HTTP 403 and the nearest `forbidden.tsx`), and
+ * `unavailable` when the gateway could not be asked, so an outage is not dressed up as "you are not allowed here". The gateway still checks
  * every request the page makes.
  */
 export async function requireAccess(access: Access): Promise<AccessCheck> {
@@ -143,7 +145,7 @@ export async function requireAccess(access: Access): Promise<AccessCheck> {
 }
 
 /** The redirects every gate shares: signed in, active, and the gateway answered. */
-export async function requireActiveSession(): Promise<RoleCheck> {
+async function requireActiveSession(): Promise<RoleCheck> {
   const result = await checkSession();
 
   if (result.status === 'no-token' || result.status === 'unauthorized') {

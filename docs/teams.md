@@ -253,17 +253,14 @@ Its header names the organization and the caller's role in the team. The tabs ar
 | Settings | `/teams/<slug>/settings` | whoever holds `team.settings.manage` on the team (a team `LEAD` or `ADMIN`, an organization `ADMIN` of its organization), and a platform admin | The team's configuration: general details, the budget cap for those who may edit it, automation, secrets and the sandbox policy |
 
 The Manage, Governance and Settings tabs are hidden from everyone else. Someone who can see the team
-but opens one of their addresses gets HTTP 403 and is told what the tab needs (the roles that confer
-its capability, read from the catalog), their own role on the team, and whom to ask, not that the
-page does not exist. The Teams layout makes the check on the server and calls `forbidden()` (it sits above the team
-space's own client layout, because once that layout has begun streaming the status can no longer
-change); `app/forbidden.tsx` renders the explanation. The address of a team
-the person cannot see at all answers not found (404 on these three tabs), so a team's existence is
-not revealed. If the gateway cannot answer the server check, the tab's own client-side check decides
-instead and the status stays 200. The gateway answers the same way: a capability refusal on a team management route
-is `403 FORBIDDEN`, and only a route that reads a team the caller has no standing on answers `404`.
-Which sections of the Overview appear is decided by the server from the team role ([§2](#the-view-is-decided-by-the-team-role)),
-never by the tabs.
+but opens one of their addresses is told what the tab needs (the roles that confer its capability,
+read from the catalog), their own role on the team, and whom to ask, not that the page does not
+exist. The address of a team the person cannot see at all answers not found, so a team's existence
+is not revealed. Both are drawn in the browser by the team space's own layout, so the response
+status is `200` ([Limitations](#limitations)). The gateway answers the same way: a capability
+refusal on a team management route is `403 FORBIDDEN`, and only a route that reads a team the caller
+has no standing on answers `404`. Which sections of the Overview appear is decided by the server
+from the team role ([§2](#the-view-is-decided-by-the-team-role)), never by the tabs.
 
 ### Manage
 
@@ -1102,6 +1099,12 @@ The keys are declared in the setting registry and edited at `/admin/platform-set
 
 ## Limitations
 
+- **A refused team tab answers HTTP 200.** The team space's layout is a client component that
+  resolves the team and the person's permissions in the browser, so the server cannot see a refusal
+  before it starts streaming, and a refusal raised by a layout shared by every tab would outlive a
+  client-side navigation to another tab. The explanation (and the not-found page for a team the
+  person cannot see) therefore carries status `200`. Pages guarded by `AccessLayout` answer `403`
+  ([permissions.md](./permissions.md)).
 - **A skipped notification is never sent later.** `SKIPPED` is final and only `FAILED` rows can be
   retried. A row skipped as `transport_not_configured` (no SMTP or Resend, or no Slack bot token), or as
   `notifications_disabled`, stays skipped after an operator configures the transport or turns the setting

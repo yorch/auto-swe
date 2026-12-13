@@ -5,7 +5,6 @@ import { TeamGovernancePanel } from '@/components/teams/space/TeamGovernancePane
 import { useTeamSpace } from '@/components/teams/space/TeamSpaceContext';
 import { QueryBoundary } from '@/components/ui/QueryBoundary';
 import { useCanState } from '@/hooks/useCan';
-import { TEAM_TAB_ACCESS } from '@/lib/teamSpace';
 
 /** A team's governance, read-only: offered to whoever may read its policy or its security events. */
 export default function TeamGovernancePage() {
@@ -32,14 +31,13 @@ export default function TeamGovernancePage() {
     );
   }
   if (!policy.allowed && !events.allowed) {
-    // The server gate (`teams/layout.tsx`) answers 403 first; this covers a gateway outage there.
     // The layout already answered not-found for a team the person cannot see; here they can see
     // it, so say what the tab needs rather than deny the team exists.
     return (
       <TeamAccessNeeded
-        capability={TEAM_TAB_ACCESS.governance.capability}
+        capability="team.autonomy-policy.read"
         team={team}
-        what={TEAM_TAB_ACCESS.governance.what}
+        what="Reading this team's governance"
       />
     );
   }
