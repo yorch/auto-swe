@@ -185,6 +185,11 @@ usePlatformAdmin()                          // the person holds every capability
   entries equal to the layouts' guards. A team space's Manage, Governance and Settings tabs are not
   among them: they explain themselves in the browser with status 200 ([teams.md](./teams.md)). An
   inactive account is still sent Home, which explains it.
+- The server-side checks behind `AccessLayout` (the session and the permissions read) wait at most
+  five seconds for the gateway (`GATEWAY_CHECK_TIMEOUT_MS` in `web/src/lib/auth.server.ts`). A
+  gateway that does not answer in time, like one that is down or answers 5xx, gives "could not
+  verify your access" with a reload hint: the page is not shown, and the person is not told they
+  lack access.
 - The role selects offer the roles up to the person's effective rank on the team: all three for
   authority held through the organization or the platform, the person's own team role and below for
   authority held through a team role. The gateway applies the same rule and refuses the rest.

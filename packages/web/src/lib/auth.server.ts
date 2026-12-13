@@ -32,6 +32,45 @@ export type SessionCheck =
   | { status: 'forbidden' }
   | { status: 'unavailable'; detail: string };
 
+/**
+ * How long a server-side access check waits for the gateway. A render that gates on the answer
+ * must not hang behind a gateway that accepted the connection but never answers: past this, the
+ * check reads as `unavailable` (the page says it could not verify access and offers a reload),
+ * never as allowed and never as a 403 refusal.
+ */
+export const GATEWAY_CHECK_TIMEOUT_MS = 5_000;
+
+/**
+ * GET a gateway route with the caller's bearer, bounded by {@link GATEWAY_CHECK_TIMEOUT_MS}. The
+ * signal also bounds reading the body. A failure to connect or a timeout is returned as an
+ * `unavailable` result rather than thrown.
+ */
+async function gatewayGet(
+  path: string,
+  token: string | undefined
+): Promise<Response | { status: 'unavailable'; detail: string }> {
+  try {
+    return await fetch(`${apiInternalUrl()}${path}`, {
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(GATEWAY_CHECK_TIMEOUT_MS),
+    });
+  } catch (err) {
+    return isTimeout(err)
+      ? { detail: 'The gateway did not answer in time.', status: 'unavailable' }
+      : { detail: 'The gateway is unreachable.', status: 'unavailable' };
+  }
+}
+
+function isTimeout(err: unknown): boolean {
+  return err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+}
+
+/** Parse a JSON body; null when it is not JSON or the deadline elapsed while it was read. */
+async function readJson<T>(res: Response): Promise<T | null> {
+  return (await res.json().catch(() => null)) as T | null;
+}
+
 // Memoized per request: a layout and a page below it both ask, and the gateway is asked once.
 export const checkSession = cache(async (): Promise<SessionCheck> => {
   const cookieStore = await cookies();
@@ -44,14 +83,9 @@ export const checkSession = cache(async (): Promise<SessionCheck> => {
   // Server-side: this runs inside the web container, where the browser-facing
   // API URL (often http://localhost:8080) points at the container's own
   // loopback. API_INTERNAL_URL names the gateway on the compose network.
-  let res: Response;
-  try {
-    res = await fetch(`${apiInternalUrl()}/api/v1/auth/me`, {
-      cache: 'no-store',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  } catch {
-    return { detail: 'The gateway is unreachable.', status: 'unavailable' };
+  const res = await gatewayGet('/api/v1/auth/me', token);
+  if (!(res instanceof Response)) {
+    return res;
   }
 
   if (res.status === 401) {
@@ -64,7 +98,7 @@ export const checkSession = cache(async (): Promise<SessionCheck> => {
     return { detail: `The gateway answered HTTP ${res.status}.`, status: 'unavailable' };
   }
 
-  const json = (await res.json().catch(() => null)) as { data?: unknown } | null;
+  const json = await readJson<{ data?: unknown }>(res);
   const user = json?.data as SessionUser | undefined;
 
   if (!user || typeof user.role !== 'string') {
@@ -122,19 +156,14 @@ export async function requireAccess(access: Access): Promise<AccessCheck> {
     return result;
   }
   const token = (await cookies()).get(COOKIE_ACCESS_TOKEN)?.value;
-  let res: Response;
-  try {
-    res = await fetch(`${apiInternalUrl()}/api/v1/me/permissions`, {
-      cache: 'no-store',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  } catch {
-    return { detail: 'The gateway is unreachable.', status: 'unavailable' };
+  const res = await gatewayGet('/api/v1/me/permissions', token);
+  if (!(res instanceof Response)) {
+    return res;
   }
   if (!res.ok) {
     return { detail: `The gateway answered HTTP ${res.status}.`, status: 'unavailable' };
   }
-  const perms = (await res.json().catch(() => null)) as Permissions | null;
+  const perms = await readJson<Permissions>(res);
   if (!perms || !Array.isArray(perms.platformCapabilities)) {
     return { detail: 'The gateway returned an unexpected response.', status: 'unavailable' };
   }
@@ -178,21 +207,16 @@ export async function requireUsageScope(): Promise<RoleCheck> {
     return result;
   }
   const token = (await cookies()).get(COOKIE_ACCESS_TOKEN)?.value;
-  let res: Response;
-  try {
-    res = await fetch(`${apiInternalUrl()}/api/v1/platform/usage/scopes`, {
-      cache: 'no-store',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  } catch {
-    return { detail: 'The gateway is unreachable.', status: 'unavailable' };
+  const res = await gatewayGet('/api/v1/platform/usage/scopes', token);
+  if (!(res instanceof Response)) {
+    return res;
   }
   if (!res.ok) {
     return { detail: `The gateway answered HTTP ${res.status}.`, status: 'unavailable' };
   }
-  const json = (await res.json().catch(() => null)) as {
+  const json = await readJson<{
     data?: { platform?: boolean; teams?: unknown[]; orgs?: unknown[] };
-  } | null;
+  }>(res);
   const scopes = json?.data;
   if (!scopes) {
     return { detail: 'The gateway returned an unexpected response.', status: 'unavailable' };
