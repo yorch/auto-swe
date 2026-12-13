@@ -257,7 +257,9 @@ but opens one of their addresses is told what the tab needs (the roles that conf
 read from the catalog), their own role on the team, and whom to ask, not that the page does not
 exist. The address of a team the person cannot see at all answers not found, so a team's existence
 is not revealed. Both are drawn in the browser by the team space's own layout, so the response
-status is `200` ([Limitations](#limitations)). The gateway answers the same way: a capability
+status is `200` ([Limitations](#limitations)). The explanation re-reads the person's permissions
+when it appears and again on its **Check again** action, so a role granted since the answer was
+cached replaces it with the tab without a reload. The gateway answers the same way: a capability
 refusal on a team management route is `403 FORBIDDEN`, and only a route that reads a team the caller
 has no standing on answers `404`. Which sections of the Overview appear is decided by the server
 from the team role ([§2](#the-view-is-decided-by-the-team-role)), never by the tabs.

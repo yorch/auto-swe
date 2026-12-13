@@ -52,6 +52,8 @@ describe('team Settings page', () => {
         /Changing this team's settings needs a lead or admin of Payments, an admin of its organization or a platform admin\./
       )
     ).toBeTruthy();
+    // A role granted since the answer was cached shows without a reload.
+    expect(screen.getByRole('button', { name: /Check again/ })).toBeTruthy();
   });
 
   it('renders the panel for someone who holds the capability', () => {

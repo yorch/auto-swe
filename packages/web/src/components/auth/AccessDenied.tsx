@@ -1,3 +1,4 @@
+import { CheckPageAccessAgain } from '@/components/auth/CheckAccessAgain';
 import { SupportContact } from '@/components/SupportContact';
 import { ButtonLink } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
@@ -7,7 +8,8 @@ import { knownPageTitle } from '@/lib/navigation';
 
 /**
  * What a signed-in person sees on a page their access does not open: which page, what it needs in
- * plain words, and whom to ask. Shown in place, so the address stays the one they opened.
+ * plain words, and whom to ask. Shown in place, so the address stays the one they opened. "Check
+ * again" re-renders the route on the server, so a grant made since shows without a full reload.
  */
 export function AccessDenied({ access, path }: { access: Access; path: string | null }) {
   const page = (path && knownPageTitle(path.split('?')[0])) || 'this page';
@@ -37,6 +39,7 @@ export function AccessDenied({ access, path }: { access: Access; path: string | 
           <ButtonLink href="/settings" variant="ghost">
             See your access
           </ButtonLink>
+          <CheckPageAccessAgain />
         </div>
         <SupportContact className="mt-8" />
       </div>
