@@ -3071,3 +3071,22 @@ worker. Nothing else is needed.
 
 **Verify.** `_prisma_migrations` lists `20261213130000_agent_adversary_grounding` as finished, and the agent
 library's edit form shows the three switches, off, beside the adversary pairing.
+
+### Default workspace image is the published executor image (`this PR (see the merge commit)`)
+
+**Affected.** Every deployment that never sets `WORKSPACE_IMAGE`. Nothing breaks if the worker's Docker
+host can reach `ghcr.io`.
+
+**What changes.** The default `WORKSPACE_IMAGE` is `ghcr.io/yorch/auto-swe/executor-node:main` instead of
+`node:24-alpine`. Repositories with no `executorImage` and no per-stack image start their workspaces on it,
+so the first run after the upgrade pulls it. The image already carries git, bash, Corepack and Yarn.
+Deployments that set `WORKSPACE_IMAGE` are unchanged.
+
+**Actions.** Make sure workers can pull from `ghcr.io` (the `executor-node` package is public; see
+`deployment.md`), or set `WORKSPACE_IMAGE` before restarting workers: to a mirror of the image for an
+air-gapped deployment, or to `node:24-alpine` to keep the earlier behaviour. A mirror outside
+`ghcr.io/yorch/auto-swe/executor-*` also goes into `DOCKER_BROKER_ALLOWED_IMAGES`; the default allowlist
+already permits the published path. A fork that publishes its own images sets both for its own path.
+
+**Verify.** `docker pull` of the configured image succeeds on the worker's Docker host, and a new run starts
+its workspace without a pull error.

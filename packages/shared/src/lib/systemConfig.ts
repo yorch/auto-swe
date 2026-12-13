@@ -1286,6 +1286,14 @@ function isWorkspaceCidr(value: string): boolean {
   );
 }
 
+/**
+ * The default agent workspace image: the curated Node executor image CI builds from
+ * `defaults/Dockerfile.node` and publishes beside the app images. It already carries git, bash,
+ * Corepack and Yarn, so a run installs nothing at workspace creation. `main` is the tag every
+ * published build moves; pin a digest through `WORKSPACE_IMAGE` where a moving tag is not acceptable.
+ */
+export const DEFAULT_WORKSPACE_IMAGE = 'ghcr.io/yorch/auto-swe/executor-node:main';
+
 export function resolveWorkspaceInfra(): WorkspaceInfraConfig {
   const cpus = Number(process.env.WORKSPACE_CPUS);
   return {
@@ -1298,7 +1306,12 @@ export function resolveWorkspaceInfra(): WorkspaceInfraConfig {
     dns: workspaceDnsFromEnv(),
     egressProxy: resolveEgressProxy(),
     harnessModelProxy: resolveHarnessModelProxy(),
-    image: validatedEnv('WORKSPACE_IMAGE', 'node:24-alpine', DOCKER_IMAGE_REF_RE, IMAGE_HINT),
+    image: validatedEnv(
+      'WORKSPACE_IMAGE',
+      DEFAULT_WORKSPACE_IMAGE,
+      DOCKER_IMAGE_REF_RE,
+      IMAGE_HINT
+    ),
     kubernetes: {
       imagePullSecrets: (process.env.K8S_WORKSPACE_IMAGE_PULL_SECRETS ?? '')
         .split(',')

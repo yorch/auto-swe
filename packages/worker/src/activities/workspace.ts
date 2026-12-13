@@ -628,7 +628,7 @@ export function killTaggedProcessesScript(execId: string): string {
 // memory/CPU usage from a runaway agent-driven build/test process, and cap
 // process count to blunt fork-bomb-style failures) and the default base image
 // come from the environment — see `resolveWorkspaceInfra` and `createWorkspace`
-// (defaults: 4g / 2 CPU / 512 pids / node:24-alpine).
+// (defaults: 4g / 2 CPU / 512 pids / the published executor-node image).
 
 // The Docker driver installs and verifies the baseline before services or agent commands run.
 
@@ -862,7 +862,7 @@ export async function createWorkspace(
   defaultBranch: string,
   /**
    * Base image for the workspace container. When omitted, the DB-backed
-   * workflow default (`workspaceImage`, default `node:24-alpine`) is used, so a
+   * workflow default (`workspaceImage`, default the published `executor-node` image) is used, so a
    * caller that passes nothing gets the GLOBAL config image; callers passing an
    * explicit `executorImage` still override it.
    *
