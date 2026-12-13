@@ -44,6 +44,7 @@ import { useEntityTitle } from '@/hooks/useEntityTitle';
 import { useHoldsCapability } from '@/hooks/useFailureNextStep';
 import { useRunReRun } from '@/hooks/useRunReRun';
 import { useCancelWorkflowRun, useRetriedRun, useRunDetail } from '@/hooks/useRuns';
+import { launchFailureTitle } from '@/lib/agentRun';
 import { buildDagOverlay } from '@/lib/dagOverlay';
 import { errMsg } from '@/lib/errors';
 import { IMPLEMENTER_RUNTIME_LABELS } from '@/lib/evalRuntime';
@@ -483,7 +484,7 @@ export default function RunDetailPage({ params }: PageProps) {
               </Alert>
             )}
             {retryRun.errorView && (
-              <Alert title={`Re-run failed: ${retryRun.errorView.title}`}>
+              <Alert title={launchFailureTitle('Re-run', retryRun.errorView)}>
                 {retryRun.errorView.message}
                 {retryRun.errorView.hint ? ` ${retryRun.errorView.hint}` : ''}
                 {retryRun.errorView.runAnyway && !isAgentRun && (

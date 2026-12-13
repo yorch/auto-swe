@@ -157,8 +157,12 @@ attempt history. The panel fills narrow screens and offers the full run page for
 Technical logs and the diagram are behind a disclosure; trace payloads are fetched when opened.
 The engineer can retry eligible finished attempts with optional additional instructions. Each
 attempt preserves the request identity, while an agent attempt allocates a fresh delivery branch.
-**Retry with instructions** is disabled, with the reason beside it, when the attempt failed on
-something another attempt cannot get past whatever it is told: missing or unusable configuration or
+When the attempt failed on something another attempt cannot get past whatever it is told, the panel
+offers a plain **Retry** instead of **Retry with instructions**: no instructions field, and it
+re-runs the request as it was, with the reason beside it. Launch preflight refuses it up front
+(`422 PREFLIGHT_FAILED`, shown with the gateway's own wording) while the cause is still there. The
+run page's **Re-run** buttons behave the same way for every failure: they re-run as it was and have
+no instructions field. The withheld failures are: missing or unusable configuration or
 credentials (`CONFIG_MISSING`, `CREDENTIAL_UNREADABLE`, `REPO_CREDENTIAL_HOST_MISMATCH`,
 `REPO_HOST_MISCONFIGURED`, `REPO_NOT_VISIBLE_TO_INSTALLATION`, `MODEL_UNPRICED`,
 `MODEL_CONFIG_INVALID`, `PLUGIN_NOT_ENABLED`), a run the platform refuses to start
@@ -166,8 +170,9 @@ credentials (`CONFIG_MISSING`, `CREDENTIAL_UNREADABLE`, `REPO_CREDENTIAL_HOST_MI
 (`EGRESS_POLICY_UNENFORCEABLE`, `HARNESS_POLICY_UNENFORCEABLE`, `HARNESS_UNSUPPORTED_MODEL`,
 `SCM_PROVIDER_UNSUPPORTED`, `WORKSPACE_BACKEND_UNSUPPORTED`). The list is
 `retryCannotHelpReason` in `@auto-swe/shared/lib/agentRunFailure`, keyed on the recorded error type.
-Agent, test, model-output, push-policy and budget failures keep the retry, since instructions can
-change their outcome. Once the cause is fixed, **Re-run** on the run page starts another attempt.
+Agent, test, model-output, push-policy (`AGENT_RUN_PUSH_POLICY`), path-scope
+(`AGENT_RUN_PATH_OUT_OF_SCOPE`) and budget failures keep **Retry with instructions**, since
+instructions can change their outcome.
 Retrying a request that ran a workflow template applies the checks a fresh launch applies: the
 template must be `ACTIVE` and visible to the caller through team membership, and a recorded run
 input is validated against the template's input schema. This holds whether the request targeted a

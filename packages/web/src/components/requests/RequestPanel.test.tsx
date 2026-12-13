@@ -179,25 +179,117 @@ describe('request side panel', () => {
     });
   });
 
-  it('does not offer a retry for a configuration failure a retry cannot fix', async () => {
+  it('offers a plain retry, with no instructions, for a failure instructions cannot fix', async () => {
     const config = {
       ...failed,
       steps: [{ ...failed.steps[0], error: 'CONFIG_MISSING: GitHub token not configured.' }],
     };
-    setupFetchMock({
+    let retried = false;
+    const next = { ...success, id: 'run-retry', workflowId: 'wf-retry' };
+    const spy = setupFetchMock({
       'GET /api/v1/human-steps': () => ({ data: [] }),
-      'GET /api/v1/workflow-runs': () => ({ data: [config], meta: { total: 1 } }),
+      'GET /api/v1/workflow-runs': () => ({
+        data: retried ? [next, config] : [config],
+        meta: { total: retried ? 2 : 1 },
+      }),
       'GET /api/v1/workflow-runs/requests': () => ({ data: [], meta: { total: 0 } }),
       'GET /api/v1/workflow-runs/run-failed': () => ({ data: config }),
+      'GET /api/v1/workflow-runs/run-retry': () => ({ data: next }),
+      [`POST /api/v1/work-requests/${REQUEST}/retry`]: () => {
+        retried = true;
+        return {
+          data: { temporalWorkflowId: 'wf-retry', workflowIds: ['ledger'], workRequestId: REQUEST },
+        };
+      },
     });
     render(withQuery(<RequestPanel onClose={vi.fn()} requestId={REQUEST} />));
-    const retry = await screen.findByRole('button', { name: 'Retry with instructions' });
-    expect((retry as HTMLButtonElement).disabled).toBe(true);
-    expect(retry.getAttribute('aria-describedby')).toBeTruthy();
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Retry with instructions' })).toBeNull();
     expect(screen.getByText(/missing configuration this run needs/)).toBeTruthy();
     // The reader holds no integrations capability: told whom to ask, never linked to Admin.
     expect(screen.getByText(/Ask a platform admin to add the missing configuration/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open Integrations' })).toBeNull();
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: /Open full diagnostics/ }).getAttribute('href')).toBe(
+        '/runs/run-retry'
+      )
+    );
+    expect(screen.queryByLabelText('Additional instructions')).toBeNull();
+    const writes = spy.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(writes[0][1]?.body as string)).toEqual({});
+  });
+
+  it("words the gateway's preflight refusal when the cause is still there", async () => {
+    const config = {
+      ...failed,
+      steps: [{ ...failed.steps[0], error: 'CONFIG_MISSING: GitHub token not configured.' }],
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const json = (body: unknown, status = 200) =>
+          new Response(JSON.stringify(body), {
+            headers: { 'content-type': 'application/json' },
+            status,
+          });
+        if (init?.method === 'POST') {
+          return json(
+            {
+              error: {
+                code: 'PREFLIGHT_FAILED',
+                details: {
+                  issues: [
+                    {
+                      action: 'Ask a platform admin to add it.',
+                      code: 'GITHUB_NOT_CONFIGURED',
+                      message: 'No GitHub credential is configured.',
+                    },
+                  ],
+                },
+                message: 'Launch preflight failed',
+              },
+            },
+            422
+          );
+        }
+        if (url.includes('/workflow-runs/run-failed')) {
+          return json({ data: config });
+        }
+        if (url.includes('/workflow-runs/requests')) {
+          return json({ data: [], meta: { total: 0 } });
+        }
+        if (url.includes('/workflow-runs')) {
+          return json({ data: [config], meta: { total: 1 } });
+        }
+        return json({ data: [] });
+      })
+    );
+    render(withQuery(<RequestPanel onClose={vi.fn()} requestId={REQUEST} />));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    const alert = await screen.findByText(/Retry failed: This run can't start/);
+    expect(alert.parentElement?.textContent).toContain('No GitHub credential is configured.');
+    expect(alert.parentElement?.textContent).toContain('Ask a platform admin to add it.');
+  });
+
+  it('keeps Retry with instructions for a push-policy failure', async () => {
+    const pushPolicy = {
+      ...failed,
+      steps: [{ ...failed.steps[0], error: 'AGENT_RUN_PUSH_POLICY: pushing is not allowed' }],
+    };
+    setupFetchMock({
+      'GET /api/v1/human-steps': () => ({ data: [] }),
+      'GET /api/v1/workflow-runs': () => ({ data: [pushPolicy], meta: { total: 1 } }),
+      'GET /api/v1/workflow-runs/requests': () => ({ data: [], meta: { total: 0 } }),
+      'GET /api/v1/workflow-runs/run-failed': () => ({ data: pushPolicy }),
+    });
+    render(withQuery(<RequestPanel onClose={vi.fn()} requestId={REQUEST} />));
+    const retry = await screen.findByRole('button', { name: 'Retry with instructions' });
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 
   it('shows query failures instead of claiming a request has no attempts', async () => {

@@ -814,6 +814,10 @@ for the same standing, so a scoped token reports `platformRole` `USER` and no pl
 Only an unscoped token and a session carry the administrator's standing; the MCP endpoint takes only
 OAuth tokens and is not affected.
 
+`GET /users/lookup` (the platform user directory) is refused to a `read`-scoped token by design, even
+for a team lead: a platform-wide directory is a wider read than any team's data, so adding members
+needs an unscoped token or a session.
+
 Any other route answers `403 INSUFFICIENT_SCOPE`, naming the scope that would admit the call, or
 `403 SCOPED_TOKEN_NOT_ALLOWED` when no scope would (its message says when the call is a read beyond
 the `read` scope); a route stays closed to scoped tokens until it opts in. An admitted call is still the owner's: `request.user` is the person, and the route's capability

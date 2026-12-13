@@ -22,7 +22,12 @@ import { useApprovals } from '@/hooks/useApprovals';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { useRequestAttempts, useRequests } from '@/hooks/useRequests';
 import { useRetriedRun, useRetryWorkRequest, useWorkflowRun } from '@/hooks/useRuns';
-import { agentRunDeliver, describeLaunchError, rerunConsequence } from '@/lib/agentRun';
+import {
+  agentRunDeliver,
+  describeLaunchError,
+  launchFailureTitle,
+  rerunConsequence,
+} from '@/lib/agentRun';
 import { buildDagOverlay } from '@/lib/dagOverlay';
 import { findFailedStep } from '@/lib/runFailure';
 import { summarizeTitle } from '@/lib/runTitle';
@@ -367,7 +372,7 @@ function AttemptContent({
     retryLock.current = true;
     const input = {
       ...(acknowledgeUnchanged ? { acknowledgeUnchanged } : {}),
-      instructions: instructions.trim() || undefined,
+      instructions: retryBlocked ? undefined : instructions.trim() || undefined,
       workRequestId: run.workRequest.id,
     };
     if (run.isAgentRun) {
@@ -401,14 +406,33 @@ function AttemptContent({
       />
       {canRetry && !retryOpen && retryBlocked && (
         <div className="space-y-2">
-          <Button aria-describedby={retryBlockedId} disabled>
+          <Button
+            aria-describedby={retryBlockedId}
+            disabled={retry.isPending || retry.isSuccess}
+            onClick={() => launchRetry()}
+          >
             <Icon name="refresh" size={14} />
-            Retry with instructions
+            {retry.isPending ? 'Starting…' : 'Retry'}
           </Button>
           <p className="text-sm text-paper-400" id={retryBlockedId}>
-            {retryBlocked} Instructions to the agent cannot change that. Once it is fixed, re-run
-            from the run page.
+            {retryBlocked} Instructions to the agent cannot change that, so this retries the request
+            as it was. It is refused up front while the cause is still there.
+            {consequence ? ` ${consequence}` : ''}
           </p>
+          {retry.isSuccess && (
+            <Alert variant="success">
+              Another attempt has started.{' '}
+              {started.timedOut
+                ? 'It is taking longer to appear; the attempts list continues to refresh.'
+                : 'Waiting for execution to begin…'}
+            </Alert>
+          )}
+          {failure && (
+            <Alert title={launchFailureTitle('Retry', failure)}>
+              {failure.message}
+              {failure.hint ? ` ${failure.hint}` : ''}
+            </Alert>
+          )}
         </div>
       )}
       {canRetry && !retryOpen && !retryBlocked && (

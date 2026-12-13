@@ -82,4 +82,14 @@ describe('retryCannotHelpReason', () => {
   ])('keeps retry for %s', (error) => {
     expect(retryCannotHelpReason(error)).toBeNull();
   });
+
+  // Instructions to the agent can change what a push or path-scope refusal does, so these two
+  // keep "Retry with instructions" and are never in the withheld list.
+  it.each(['AGENT_RUN_PUSH_POLICY', 'AGENT_RUN_PATH_OUT_OF_SCOPE'])(
+    'never withholds the retry with instructions for %s',
+    (code) => {
+      expect(retryCannotHelpReason(`${code}: x`)).toBeNull();
+      expect(retryCannotHelpReason(code)).toBeNull();
+    }
+  );
 });
