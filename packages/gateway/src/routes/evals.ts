@@ -289,23 +289,8 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // capability, so whoever holds it may give a dataset any active team or none.
   const adminOnly = requireAuth({ capability: 'platform.catalog.manage' });
 
-  /** The names of the teams `ids` name, for the dataset DTOs. */
-  const teamNames = async (ids: (string | null)[]): Promise<Map<string, string>> => {
-    const wanted = [...new Set(ids.filter((id): id is string => id !== null))];
-    if (wanted.length === 0) {
-      return new Map();
-    }
-    const rows = await runUnscoped(
-      'names of the teams that own the listed eval datasets, for a platform admin',
-      ['Team'],
-      () =>
-        fastify.prisma.team.findMany({
-          select: { id: true, name: true },
-          where: { id: { in: wanted } },
-        })
-    );
-    return new Map(rows.map((t) => [t.id, t.name]));
-  };
+  /** The owning team's name for the dataset DTOs, read through the dataset's `team` relation. */
+  const withTeamName = { team: { select: { name: true } } } as const;
 
   /**
    * Whether `teamId` names a team a dataset may be given: one that exists and is active. A
@@ -484,13 +469,14 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
 
   // ── List datasets ──
   app.get('/evals', { onRequest: adminOnly }, async () => {
+    // The team names ride the same query: the relation is read per listed dataset, never as a
+    // separate listing of teams.
     const rows = await runUnscoped('admin dataset listing spans every team', ['EvalDataset'], () =>
       fastify.prisma.evalDataset.findMany({
-        include: { _count: { select: { cases: true } } },
+        include: { _count: { select: { cases: true } }, ...withTeamName },
         orderBy: { createdAt: 'desc' },
       })
     );
-    const names = await teamNames(rows.map((r) => r.teamId));
     const data: EvalDatasetSummary[] = rows.map((r) => ({
       caseCount: r._count.cases,
       createdAt: r.createdAt.toISOString(),
@@ -500,7 +486,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       scope: r.scope,
       slug: r.slug,
       teamId: r.teamId,
-      teamName: r.teamId ? (names.get(r.teamId) ?? null) : null,
+      teamName: r.team?.name ?? null,
     }));
     return { data };
   });
@@ -611,6 +597,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         include: {
           _count: { select: { cases: true } },
           setupSecretsConnection: { select: { teamId: true } },
+          ...withTeamName,
         },
         where: { id: request.params.id },
       });
@@ -705,7 +692,10 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       }
       const updated =
         Object.keys(data).length > 0
-          ? ((await fastify.prisma.evalDataset.findUnique({ where: { id: ds.id } })) ?? ds)
+          ? ((await fastify.prisma.evalDataset.findUnique({
+              include: withTeamName,
+              where: { id: ds.id },
+            })) ?? ds)
           : ds;
       if (Object.keys(data).length > 0) {
         await writeAuditLog(fastify, {
@@ -719,7 +709,6 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
           entityType: 'EvalDataset',
         });
       }
-      const names = await teamNames([updated.teamId]);
       const out: EvalDatasetSummary = {
         caseCount: ds._count.cases,
         createdAt: updated.createdAt.toISOString(),
@@ -729,7 +718,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         scope: updated.scope,
         slug: updated.slug,
         teamId: updated.teamId,
-        teamName: updated.teamId ? (names.get(updated.teamId) ?? null) : null,
+        teamName: updated.team?.name ?? null,
       };
       return { data: out };
     }
@@ -746,6 +735,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
           cases: { orderBy: { createdAt: 'asc' } },
           lessons: true,
           setupSecretsConnection: { select: { id: true, organizationName: true, repoName: true } },
+          ...withTeamName,
         },
         where: { id: request.params.id },
       });
@@ -776,7 +766,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
           : null,
         slug: ds.slug,
         teamId: ds.teamId,
-        teamName: ds.teamId ? ((await teamNames([ds.teamId])).get(ds.teamId) ?? null) : null,
+        teamName: ds.team?.name ?? null,
       };
       return { data };
     }

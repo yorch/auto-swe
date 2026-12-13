@@ -3275,3 +3275,28 @@ worker. Nothing else is needed.
 
 **Verify.** `_prisma_migrations` lists `20261214100000_agent_adversary_verifier` as finished, and the agent
 library's edit form shows a "Verifier agent key" field beside the adversary pairing.
+
+### An eval dataset's team becomes a foreign key (migration `20261213170000_eval_dataset_team_fk`)
+
+**Affected.** Deployments that gave an eval dataset a team (`eval_datasets.team_id` set) and have
+since hard-deleted a team row by hand. The dashboard and API only deactivate teams, so a deployment
+that never ran a `DELETE FROM teams` is not affected.
+
+**What changes.** `eval_datasets.team_id` references `teams.id` (`ON DELETE SET NULL`). Before adding
+the constraint, the migration clears every `team_id` that names no team. Such a dataset keeps its
+scope: a TEAM dataset left with no team is charged to nobody, which is already how its runs were
+charged, since its team could not be found.
+
+**Actions.** None required. To see beforehand which datasets the migration will clear:
+
+```sql
+SELECT d.id, d.slug, d.team_id
+FROM eval_datasets d
+WHERE d.team_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM teams t WHERE t.id = d.team_id);
+```
+
+To keep such a dataset with a team, give it an existing team afterwards (`PATCH
+/api/v1/platform/evals/:id` with `teamId`).
+
+**Verify.** The query above returns no rows after the migration.

@@ -1523,6 +1523,7 @@ model Team {
   memoryItems           MemoryItem[]           @relation("TeamMemoryItems")
   agentTraces           AgentTrace[]           @relation("TeamAgentTraces")
   attributedEvalRuns    EvalRun[]              @relation("EvalRunAttributedTeam")
+  evalDatasets          EvalDataset[]          @relation("EvalDatasetTeam")
   attributedAgentTraces AgentTrace[]           @relation("AgentTraceAttributedTeam")
   agentTranscripts      AgentTranscript[]      @relation("TeamAgentTranscripts")
   callbackEndpoints     CallbackEndpoint[]
@@ -3317,6 +3318,10 @@ model EvalDataset {
   slug        String
   scope       ConfigScope @default(GLOBAL)
   teamId      String?     @map("team_id") @db.Uuid
+  /// The team the dataset belongs to and its runs are charged to. Teams are soft-deleted, so this
+  /// clears only on a hard delete: the dataset and its run history outlive the team, as a TEAM
+  /// dataset with no team (which charges nobody and becomes GLOBAL when its team is cleared).
+  team        Team?       @relation("EvalDatasetTeam", fields: [teamId], references: [id], onDelete: SetNull)
   orgId       String?     @map("org_id") @db.Uuid
   name        String
   description String?

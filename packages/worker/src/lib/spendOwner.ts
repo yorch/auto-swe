@@ -96,15 +96,11 @@ export async function ownerOfUser(userId: string): Promise<SpendOwner> {
  */
 export async function ownerOfDataset(datasetId: string): Promise<SpendOwner> {
   const dataset = await prisma.evalDataset.findUnique({
-    select: { orgId: true, teamId: true },
+    select: { orgId: true, team: { select: { id: true, isActive: true, orgId: true } } },
     where: { id: datasetId },
   });
-  if (dataset?.teamId) {
-    const team = await prisma.team.findUnique({
-      select: { id: true, isActive: true, orgId: true },
-      where: { id: dataset.teamId },
-    });
-    return team?.isActive ? fromTeam(team) : {};
+  if (dataset?.team) {
+    return dataset.team.isActive ? fromTeam(dataset.team) : {};
   }
   return dataset?.orgId ? { orgId: dataset.orgId } : {};
 }

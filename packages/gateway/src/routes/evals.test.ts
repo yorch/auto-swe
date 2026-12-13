@@ -523,18 +523,41 @@ describe('evalRoutes', () => {
     it('lists each dataset with its team name', async () => {
       const { app, prisma } = await buildApp();
       prisma.evalDataset.findMany.mockResolvedValue([
-        row(),
-        row({ id: 'g', scope: 'GLOBAL', slug: 'g', teamId: null }),
+        row({ team: { name: 'Payments' } }),
+        row({ id: 'g', scope: 'GLOBAL', slug: 'g', team: null, teamId: null }),
       ]);
-      prisma.team.findMany.mockResolvedValue([{ id: TEAM, name: 'Payments' }]);
       const res = await app.inject({ headers: AUTH, method: 'GET', url: '/api/v1/platform/evals' });
       expect(res.json().data.map((d: { teamName: string | null }) => d.teamName)).toEqual([
         'Payments',
         null,
       ]);
-      expect(prisma.team.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: { in: [TEAM] } } })
+      // The names come through the dataset's team relation, in the same query.
+      expect(prisma.evalDataset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({ team: { select: { name: true } } }),
+        })
       );
+      expect(prisma.team.findMany).not.toHaveBeenCalled();
+    });
+
+    it("reads a dataset's team name through its team relation", async () => {
+      const { app, prisma } = await buildApp();
+      prisma.evalDataset.findUnique.mockResolvedValue({
+        ...row({ team: { name: 'Payments' } }),
+        cases: [],
+        lessons: [],
+      });
+      const res = await app.inject({
+        headers: AUTH,
+        method: 'GET',
+        url: `/api/v1/platform/evals/${DS}`,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data).toMatchObject({ teamId: TEAM, teamName: 'Payments' });
+      expect(prisma.evalDataset.findUnique.mock.calls[0][0].include.team).toEqual({
+        select: { name: true },
+      });
+      expect(prisma.team.findMany).not.toHaveBeenCalled();
     });
 
     const patch = (app: Awaited<ReturnType<typeof buildApp>>['app'], payload: object) =>
@@ -548,9 +571,8 @@ describe('evalRoutes', () => {
 
     it('gives a platform-wide dataset a team, making it a TEAM dataset, and audits it', async () => {
       const { app, prisma } = await buildApp();
-      before(prisma, row({ scope: 'GLOBAL', teamId: null }), row());
+      before(prisma, row({ scope: 'GLOBAL', teamId: null }), row({ team: { name: 'Payments' } }));
       prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'Payments' });
-      prisma.team.findMany.mockResolvedValue([{ id: TEAM, name: 'Payments' }]);
       const res = await patch(app, { teamId: TEAM });
       expect(res.statusCode).toBe(200);
       // Conditional on what was checked: the scope, team and setup-secrets link it read.
