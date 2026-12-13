@@ -301,7 +301,7 @@ pr-policy bot-approval <repoId> <on|off>
                                      unmet reason (exit 1); off needs a team lead or platform
                                      admin and withdraws the approvals
 
-evals list                           List eval datasets (admin token)
+evals list                           List the eval datasets you may read
 evals show <id>                      Print a dataset's cases
 evals rescreen <id> [--case=<case-id>]
                                      Reset a dataset's cases (or one) to unscreened and
@@ -323,9 +323,10 @@ help                                 Show usage
 `pr-policy mode` and `pr-policy bot-approval` call the gateway (see [`docs/pr-evaluation.md`](../../docs/pr-evaluation.md)).
 
 `bundle` (singular) is token-free local authoring over `@auto-swe/sdk`; `bundles`
-(plural) hits `/api/v1/platform/bundles` and needs an admin token. `evals` also needs an
-admin token; `evals run` is the regression gate a nightly CI job polls to completion
-(see [`docs/evals.md`](../../docs/evals.md)).
+(plural) hits `/api/v1/platform/bundles` and needs an admin token. `evals` reads the datasets of
+your teams (every dataset with a platform admin token), and `evals rescreen` and `evals run` need
+an admin of the dataset's team or a platform admin; `evals run` is the regression gate a nightly CI
+job polls to completion (see [`docs/evals.md`](../../docs/evals.md)).
 
 ## `auto-swe orchestrate`
 

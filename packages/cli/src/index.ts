@@ -167,7 +167,7 @@ COMMANDS
                                        Preview a GitHub repository's skills, then import them
                                        (unverified, pinned to the previewed commit)
 
-  evals list                           List eval datasets (admin token)
+  evals list                           List the eval datasets you may read
   evals show <id>                      Print a dataset's cases
   evals results [--source=…] [--run=…] Query captured eval signals
   evals run <slug> --candidate=<ref> --against=<ref>
