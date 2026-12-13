@@ -2194,7 +2194,7 @@ describe('team access to eval datasets', () => {
     });
 
     it.each([
-      ['platformAdmin', {}],
+      ['platformAdmin', undefined],
       ['managerA', { scope: 'TEAM', teamId: { in: [A, B] } }],
       ['memberA', { scope: 'TEAM', teamId: { in: [A] } }],
       ['memberB', { scope: 'TEAM', teamId: { in: [B] } }],
@@ -2202,9 +2202,9 @@ describe('team access to eval datasets', () => {
     ] as const)('lists the datasets %s may read, and no other', async (caller, where) => {
       const built = await app(caller);
       expect((await get(built, '/evals')).statusCode).toBe(200);
-      expect(built.prisma.evalDataset.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where })
-      );
+      // A platform admin's listing has no filter at all (it runs unscoped); every other caller's
+      // is narrowed to the TEAM datasets of the teams they may read.
+      expect(vi.mocked(built.prisma.evalDataset.findMany).mock.calls[0]?.[0]?.where).toEqual(where);
     });
 
     it.each([

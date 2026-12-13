@@ -84,20 +84,6 @@ const PLATFORM_EVALS = 'platform.catalog.manage';
 type EvalReadScope = { kind: 'all' } | { kind: 'teams'; teamIds: string[] };
 
 /**
- * The dataset filter for a read scope, and whether the query spans tenants (so must run unscoped).
- * Every list and aggregate narrows through it, so a dataset a caller cannot open never shows in a
- * list, a count or a mean.
- */
-function datasetFilter(scope: EvalReadScope): {
-  where: { scope?: 'TEAM'; teamId?: { in: string[] } };
-  spansTenants: boolean;
-} {
-  return scope.kind === 'all'
-    ? { spansTenants: true, where: {} }
-    : { spansTenants: false, where: { scope: 'TEAM', teamId: { in: scope.teamIds } } };
-}
-
-/**
  * The harness-run filter for a read scope that is not `all`. A run is read by the team it ran
  * under (`attributedTeamId`, written at launch), not by whichever team holds its dataset now, so a
  * dataset moved from one team to another takes its cases and corpus along but leaves its past runs
@@ -773,16 +759,19 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   app.get('/evals', { onRequest: reading }, async (request) => {
     // The team names ride the same query: the relation is read per listed dataset, never as a
     // separate listing of teams.
-    const filter = datasetFilter(await readScope(request));
-    const list = () =>
-      fastify.prisma.evalDataset.findMany({
-        include: { _count: { select: { cases: true } }, ...withTeamName },
-        orderBy: { createdAt: 'desc' },
-        where: filter.where,
-      });
-    const rows = filter.spansTenants
-      ? await runUnscoped('platform dataset listing spans every team', ['EvalDataset'], list)
-      : await list();
+    const scope = await readScope(request);
+    const include = { _count: { select: { cases: true } }, ...withTeamName };
+    // Written out per branch so the tenant filter (or the unscoped mark) reads off the page.
+    const rows =
+      scope.kind === 'all'
+        ? await runUnscoped('platform dataset listing spans every team', ['EvalDataset'], () =>
+            fastify.prisma.evalDataset.findMany({ include, orderBy: { createdAt: 'desc' } })
+          )
+        : await fastify.prisma.evalDataset.findMany({
+            include,
+            orderBy: { createdAt: 'desc' },
+            where: { scope: 'TEAM', teamId: { in: scope.teamIds } },
+          });
     const data: EvalDatasetSummary[] = rows.map((r) => ({
       caseCount: r._count.cases,
       createdAt: r.createdAt.toISOString(),
@@ -1599,15 +1588,17 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // defaults the gate uses.
   app.get('/evals/suite-health', { onRequest: reading }, async (request) => {
     const scope = await readScope(request);
-    const filter = datasetFilter(scope);
-    const listDatasets = () =>
-      fastify.prisma.evalDataset.findMany({
-        select: { id: true, name: true, slug: true },
-        where: filter.where,
-      });
-    const datasets = filter.spansTenants
-      ? await runUnscoped('platform suite health spans every team', ['EvalDataset'], listDatasets)
-      : await listDatasets();
+    const select = { id: true, name: true, slug: true };
+    // Written out per branch so the tenant filter (or the unscoped mark) reads off the page.
+    const datasets =
+      scope.kind === 'all'
+        ? await runUnscoped('platform suite health spans every team', ['EvalDataset'], () =>
+            fastify.prisma.evalDataset.findMany({ select })
+          )
+        : await fastify.prisma.evalDataset.findMany({
+            select,
+            where: { scope: 'TEAM', teamId: { in: scope.teamIds } },
+          });
     // The case counts of the listed datasets only, so no other dataset reaches the figures.
     const ofListed = scope.kind === 'all' ? {} : { datasetId: { in: datasets.map((d) => d.id) } };
     const [groups, neverGroups, defaults] = await Promise.all([
