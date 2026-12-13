@@ -81,14 +81,33 @@ async function buildApp(
   startEvalRunWorkflow: () => Promise<void> = async () => {},
   temporalState: 'connected' | 'connecting' = 'connected',
   /** The caller's team and organization standing, for a caller who is not a platform admin. */
-  standing: StandingState = emptyStanding()
+  standing: StandingState = emptyStanding(),
+  /** Authenticate with a personal access token carrying these scopes, owned by a `role` user. */
+  patScopes?: string[]
 ) {
   const app = Fastify();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
-  const prisma = newMockPrisma();
+  const prisma = Object.assign(newMockPrisma(), {
+    apiToken: {
+      findUnique: vi.fn(async () =>
+        patScopes
+          ? {
+              expiresAt: null,
+              id: 'tok-1',
+              revokedAt: null,
+              scopes: patScopes,
+              servicePrincipal: null,
+              user: { id: 'admin-1', isActive: true, role },
+            }
+          : null
+      ),
+      update: vi.fn(async () => ({})),
+    },
+  });
   app.decorate('prisma', withStanding(prisma, standing) as unknown as never);
   app.decorate('auth', {
+    hashToken: (token: string) => `hash:${token}`,
     verifyAccessToken: () => ({ exp: 9999999999, iat: 0, role, sub: 'admin-1' }),
   } as unknown as never);
   const startEvalScreenWorkflow = vi.fn(async (_id: string, _input: { datasetId: string }) => {});
@@ -2116,6 +2135,29 @@ describe('team access to eval datasets', () => {
   ) => built.app.inject({ headers: AUTH, method, payload, url: `/api/v1/platform${url}` });
 
   describe('reads', () => {
+    it("reads only the owner's teams' datasets through a platform admin's scoped token", async () => {
+      const standing = emptyStanding();
+      setTeam(standing, A, { role: 'MEMBER' });
+      setTeam(standing, B);
+      const built = await buildApp('ADMIN', async () => {}, 'connected', standing, ['read']);
+      const res = await built.app.inject({
+        headers: { authorization: 'Bearer ats_person' },
+        method: 'GET',
+        url: '/api/v1/platform/evals',
+      });
+      expect(res.statusCode).toBe(200);
+      expect(built.prisma.evalDataset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { scope: 'TEAM', teamId: { in: [A] } } })
+      );
+      built.prisma.evalDataset.findUnique.mockResolvedValue(dataset(GLOBAL));
+      const global = await built.app.inject({
+        headers: { authorization: 'Bearer ats_person' },
+        method: 'GET',
+        url: `/api/v1/platform/evals/${DS}`,
+      });
+      expect(global.statusCode).toBe(404);
+    });
+
     it.each([
       ['platformAdmin', {}],
       ['managerA', { scope: 'TEAM', teamId: { in: [A, B] } }],

@@ -540,10 +540,10 @@ CLI equivalents are `--candidate-memory=on` and `--against-memory=off` on `evals
   the trends therefore matches nothing for them.
 - **The pages stay under `/admin/evals`.** There is no Evals tab on a team's own page; a team member
   reaches the datasets from the Admin area's Evals entry, which lists every team of theirs together.
-- **A platform admin's scoped token reads every team's datasets but no platform-wide one.** A
-  personal access token with the `read` scope never exercises a platform capability, so through it
-  a platform admin reads the TEAM datasets of every team (which `team.evals.read` gives them) and
-  none of the GLOBAL or ORGANIZATION ones.
+- **A platform admin's scoped token reads only their own teams' datasets.** A personal access
+  token with the `read` scope never exercises a platform capability and withholds its owner's
+  platform role, so through it a platform admin reads the TEAM datasets of the teams they belong to,
+  as any member would, and none of the GLOBAL or ORGANIZATION ones or another team's.
 - **A repository's team move is not serialised with a dataset's corpus.** The corpus replacement
   and a dataset's team change share a lock, but moving a repository to another team takes no part
   in it: a corpus already imported from a repository keeps those lessons when the repository moves,

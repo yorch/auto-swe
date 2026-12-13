@@ -75,11 +75,12 @@ const PLATFORM_EVALS = 'platform.catalog.manage';
 
 /**
  * Which datasets a caller may read. `all`: a platform admin, every dataset. `teams`: the TEAM
- * datasets of these teams, where the caller holds `team.evals.read`. `anyTeam`: every team's TEAM
- * datasets, for a platform admin's scoped token, which holds every team capability but no platform
- * one. A platform-wide or organization dataset is read only under `all`.
+ * datasets of these teams, where the caller holds `team.evals.read`. A platform-wide or
+ * organization dataset is read only under `all`. A platform admin's scoped token is `teams`: it
+ * carries no platform capability and its owner's role is withheld, so it reads only the datasets of
+ * the teams its owner belongs to.
  */
-type EvalReadScope = { kind: 'all' } | { kind: 'anyTeam' } | { kind: 'teams'; teamIds: string[] };
+type EvalReadScope = { kind: 'all' } | { kind: 'teams'; teamIds: string[] };
 
 /**
  * The dataset filter for a read scope, and whether the query spans tenants (so must run unscoped).
@@ -87,17 +88,12 @@ type EvalReadScope = { kind: 'all' } | { kind: 'anyTeam' } | { kind: 'teams'; te
  * list, a count or a mean.
  */
 function datasetFilter(scope: EvalReadScope): {
-  where: { scope?: 'TEAM'; teamId?: { in: string[] } | { not: null } };
+  where: { scope?: 'TEAM'; teamId?: { in: string[] } };
   spansTenants: boolean;
 } {
-  switch (scope.kind) {
-    case 'all':
-      return { spansTenants: true, where: {} };
-    case 'anyTeam':
-      return { spansTenants: true, where: { scope: 'TEAM', teamId: { not: null } } };
-    case 'teams':
-      return { spansTenants: false, where: { scope: 'TEAM', teamId: { in: scope.teamIds } } };
-  }
+  return scope.kind === 'all'
+    ? { spansTenants: true, where: {} }
+    : { spansTenants: false, where: { scope: 'TEAM', teamId: { in: scope.teamIds } } };
 }
 
 /** The tenant fields a dataset's access is decided on. */
@@ -408,8 +404,10 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     if (await isPlatformEvals(request)) {
       return { kind: 'all' };
     }
+    // Only a platform admin holds `team.evals.read` everywhere, and they returned above; the
+    // teams listed are the whole of what anyone else reads.
     const held = await heldScope(request, 'team.evals.read');
-    return held.all ? { kind: 'anyTeam' } : { kind: 'teams', teamIds: held.teamIds };
+    return { kind: 'teams', teamIds: held.teamIds };
   };
 
   /** Whether the caller may read `ds`. */
