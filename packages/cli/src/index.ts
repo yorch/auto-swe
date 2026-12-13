@@ -170,7 +170,7 @@ COMMANDS
   evals list                           List the eval datasets you may read
   evals show <id>                      Print a dataset's cases
   evals results [--source=…] [--run=…] Query captured eval signals
-  evals run <slug> --candidate=<ref> --against=<ref>
+  evals run <slug|id> --candidate=<ref> --against=<ref>
                                        Run the regression gate (exit 1 on a regression,
                                        2 when the eval run fails without a verdict)
 
