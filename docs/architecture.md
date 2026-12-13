@@ -811,8 +811,11 @@ runs, members and security feed and is refused or filtered on every other team's
 is. The launch re-check (`currentLaunchActor` in `lib/workflowLaunch.ts`) re-reads the role from the
 database but never raises it above the standing the request acted with. `GET /me/permissions` answers
 for the same standing, so a scoped token reports `platformRole` `USER` and no platform capabilities.
-Only an unscoped token and a session carry the administrator's standing; the MCP endpoint takes only
-OAuth tokens and is not affected.
+Only an unscoped token and a session carry the administrator's standing. MCP read and write tokens
+follow the same rule: a bridged call acts as `USER` for an administrator, and only an `mcp:admin` token
+on the admin-tier routes keeps the standing ([permissions.md](./permissions.md#asking),
+[mcp-server.md](./mcp-server.md#how-a-tool-is-authorized)). An orchestration launched by either kind of
+token records it and keeps acting without the standing ([orchestrations.md](./orchestrations.md#8-the-orchestration-token)).
 
 `GET /users/lookup` (the platform user directory) is refused to a `read`-scoped token by design, even
 for a team lead: a platform-wide directory is a wider read than any team's data, so adding members

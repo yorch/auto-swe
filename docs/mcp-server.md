@@ -192,7 +192,8 @@ scope with a warning. It has no operator switch, unlike `mcp:write`, and `mcp.en
 `mcp.writeToolsEnabled` do not affect it. It implies `mcp:read` and does not imply `mcp:write`, and
 `mcp:write` does not imply it. The route's role gate still decides who may read: an organization
 administrator keeps `get_budget_report`, and a caller who administers no organization is refused.
-These four routes are the only ones on which a token acts with its user's platform-admin standing.
+These four routes, and the `/api/v1/admin` alias mounts of the agent library and skills routes, are the
+only ones on which a token acts with its user's platform-admin standing.
 
 A tool's output schema holds plain types only, because a JSON Schema cannot represent a transform: the
 sanitising schemas that read the REST body (`shortName`, `status`, `ticketId` in `projections.ts`) are
@@ -325,7 +326,10 @@ An administrator's role is `USER` on every route except the admin tier (`mcpScop
 scoped personal access token ([permissions.md](./permissions.md#asking)): a read or write
 tool sees only the teams and organizations the administrator belongs to, and a route gated by a
 platform-scoped capability refuses it. A leaked token of an administrator therefore does not read or
-act on every team.
+act on every team. An orchestration started with `orchestrations_start` records that it was launched
+without platform-admin standing, so the orchestrator's own later calls (spawning children, messaging and
+cancelling them, proposing a campaign) act with the administrator's current role less `ADMIN` as well
+([orchestrations.md](./orchestrations.md#8-the-orchestration-token)).
 A request with no bridge header is unchanged: an MCP token on a REST route is neither a personal access
 token nor an API JWT, so it is refused 401, and the secret alone, without a valid token, grants nothing.
 
@@ -439,8 +443,12 @@ There is no setting for `mcp:admin`. The scope is granted by consent alone (see 
   the people who initiated runs it can see. Any other name or email must come from the dashboard.
 - An administrator who wants another team's runs, pull requests or reports over MCP must be a member of
   that team: outside the admin tier an MCP token carries no platform-admin standing, and there is no
-  consent that restores it. Within the admin tier it does: an administrator's `mcp:admin` token reads
-  the agent library, the skills and every organization's budget report.
+  consent that restores it. Within the admin tier it does, which is the exposure of a leaked
+  `mcp:admin` token of an administrator: it reads the agent library, the agent versions, the skills and
+  every organization's budget report (month-to-date spend, caps, projections, and the five costliest
+  runs with their costs), but no team's runs, pull requests or other data.
+- An orchestration an administrator launched through MCP before launches recorded
+  `launchedWithoutPlatformAdmin` still acts with the administrator's full current role until it ends.
 - Consent is a tier (read, admin read or write), not per repository or per tool: a token reads everything its user can read as a member of their own teams, and admin read adds the admin-tier reads, each still checked by its route's role.
 - `list_repositories` filters out the connections that are not git repositories after the route has
   counted them, so its `total` can exceed the rows a client can ever page through.
