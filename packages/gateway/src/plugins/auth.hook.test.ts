@@ -685,6 +685,8 @@ describe("requireAuth — a person's scoped token", () => {
     expect(reply.statusCode).toBeUndefined();
     expect(request.user).toMatchObject({ role: 'USER', sub: 'user-7' });
     expect(request.patScopes).toEqual(['read']);
+    // Recorded by a launch that outlives the request (an orchestration).
+    expect(request.platformAdminWithheld).toBe(true);
   });
 
   it("an administrator's unscoped token keeps platform-admin standing", async () => {
@@ -695,6 +697,7 @@ describe("requireAuth — a person's scoped token", () => {
     expect(reply.statusCode).toBeUndefined();
     expect(request.user).toMatchObject({ role: 'ADMIN', sub: 'user-7' });
     expect(request.patScopes).toBeUndefined();
+    expect(request.platformAdminWithheld).toBeUndefined();
   });
 
   it("an administrator's scoped token does not pass a team capability on a team they are not in", async () => {

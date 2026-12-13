@@ -315,6 +315,12 @@ describe('orchestration routes', () => {
               consentId: 'test',
               scopes: ['mcp:read', 'mcp:write'],
             };
+            // As the bridge marks every call outside the admin tier.
+            request.platformAdminWithheld = true;
+          }
+          // As `requireAuth` marks a scoped personal access token.
+          if (request.headers['x-test-withheld']) {
+            request.platformAdminWithheld = true;
           }
         });
         a.decorate('temporal', temporal as never);
@@ -403,6 +409,65 @@ describe('orchestration routes', () => {
       expect(launcher.launch.mock.calls[0]?.[2].caller).toMatchObject({
         kind: 'user',
         user: { role: 'LEAD', sub: USER_ID },
+      });
+    });
+
+    describe('an orchestration launched without platform-admin standing', () => {
+      const withheld = (over: Record<string, unknown> = {}) =>
+        orchRow({
+          workRequest: {
+            activeWorkflows: [{ costUsdAccrued: 0.5 }],
+            payload: { launchedWithoutPlatformAdmin: true, mcpLaunched: true, pinned: PINS },
+          },
+          ...over,
+        });
+      const intent = { agent: 'reader', label: 'l', role: 'reader', task: 't' };
+      // The launch's own membership decision, as `validateRunConnection` makes it: a platform
+      // ADMIN passes without belonging to the repository's team, anyone else must belong.
+      const member = { now: false };
+      beforeEach(() => {
+        member.now = false;
+        prisma.user.findUnique.mockResolvedValue({ isActive: true, role: 'ADMIN', slackId: null });
+        launcher.launch.mockImplementation(
+          async (
+            _req: unknown,
+            reply: { status: (n: number) => { send: (b: unknown) => unknown } },
+            input: { caller: { user: { role: string } } }
+          ) =>
+            input.caller.user.role === 'ADMIN' || member.now
+              ? reply.status(201).send({ data: {} })
+              : reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found' } })
+        );
+      });
+
+      it("acts with the launcher's current role less ADMIN", async () => {
+        state.orch = withheld();
+        await call('POST', `/${ORCH}/children`, token(), { intent, turnKey: 'k' });
+        expect(launcher.launch.mock.calls[0]?.[2].caller).toMatchObject({
+          kind: 'user',
+          user: { role: 'USER', sub: USER_ID },
+        });
+      });
+
+      it('cannot spawn on the repository once the administrator has left its team', async () => {
+        state.orch = withheld();
+        member.now = true;
+        expect(
+          (await call('POST', `/${ORCH}/children`, token(), { intent, turnKey: 'a' })).statusCode
+        ).toBe(201);
+        member.now = false;
+        const res = await call('POST', `/${ORCH}/children`, token(), { intent, turnKey: 'b' });
+        expect(res.statusCode).toBe(404);
+      });
+
+      it('leaves an orchestration a session or unscoped token launched with the current role', async () => {
+        // No flag: a session launch, or one from before the flag existed.
+        state.orch = orchRow();
+        const res = await call('POST', `/${ORCH}/children`, token(), { intent, turnKey: 'k' });
+        expect(res.statusCode).toBe(201);
+        expect(launcher.launch.mock.calls[0]?.[2].caller).toMatchObject({
+          user: { role: 'ADMIN', sub: USER_ID },
+        });
       });
     });
 
@@ -2706,6 +2771,22 @@ describe('orchestration routes', () => {
       );
       expect(payloads[0]).toMatchObject({ mcpLaunched: true, pinned: PINS });
       expect(payloads[1]).not.toHaveProperty('mcpLaunched');
+    });
+
+    it('records a launch without platform-admin standing, and only then', async () => {
+      fresh();
+      await call('POST', '/', person(), launchBody, keyed);
+      await call('POST', '/', person(), launchBody, { 'x-test-withheld': '1' });
+      await call('POST', '/', person(USER_ID, 'ADMIN'), launchBody);
+      const payloads = tracked.rows.map(
+        (r) => (r as { runInput: { payload: Record<string, unknown> } }).runInput.payload
+      );
+      // An MCP token, then a scoped personal access token.
+      expect(payloads[0]).toMatchObject({ launchedWithoutPlatformAdmin: true });
+      expect(payloads[1]).toMatchObject({ launchedWithoutPlatformAdmin: true });
+      expect(payloads[1]).not.toHaveProperty('mcpLaunched');
+      // A session (or an unscoped token) keeps the launcher's standing.
+      expect(payloads[2]).not.toHaveProperty('launchedWithoutPlatformAdmin');
     });
 
     it('never reaches the replay lookup when the bridged write is refused', async () => {

@@ -1077,9 +1077,12 @@ export const orchestrationRoutes: FastifyPluginAsync = async (fastify) => {
               externalTicketId: `orchestration-${id.replace(/-/g, '').slice(0, 8)}`,
               id: workRequestId,
               // The bounds this orchestration launched under; spawn validation reads them here.
-              // `mcpLaunched` keeps the MCP delivery and concurrency limits on every later spawn.
+              // `mcpLaunched` keeps the MCP delivery and concurrency limits on every later spawn;
+              // `launchedWithoutPlatformAdmin` keeps a credential's withheld platform-admin
+              // standing (an MCP token, a scoped token) off every later orchestration-token call.
               payload: {
                 ...(request.mcpBridge ? { mcpLaunched: true } : {}),
+                ...(request.platformAdminWithheld ? { launchedWithoutPlatformAdmin: true } : {}),
                 orchestrationId: id,
                 pinned,
                 requestDigest,

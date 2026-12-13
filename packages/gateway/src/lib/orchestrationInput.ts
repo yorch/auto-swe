@@ -22,3 +22,17 @@ export interface OrchestrationWorkflowInput {
   teamId: string;
   userId: string | null;
 }
+
+/**
+ * Whether an orchestration's root work-request payload records that a credential without
+ * platform-admin standing launched it (`launchedWithoutPlatformAdmin`, written at launch). Its
+ * orchestration token then acts with the launcher's role less `ADMIN`. A payload from before the
+ * flag existed carries nothing, and reads as `false`.
+ */
+export function launchedWithoutPlatformAdmin(payload: unknown): boolean {
+  return (
+    typeof payload === 'object' &&
+    payload !== null &&
+    (payload as { launchedWithoutPlatformAdmin?: unknown }).launchedWithoutPlatformAdmin === true
+  );
+}

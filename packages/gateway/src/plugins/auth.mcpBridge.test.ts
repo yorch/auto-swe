@@ -69,11 +69,13 @@ describe('requireAuth and the MCP bridge', () => {
       user?: { sub: string; role: string };
       mcpBridge?: unknown;
       authMethod?: string;
+      platformAdminWithheld?: true;
     }) => ({
       authMethod: request.authMethod,
       bridge: request.mcpBridge,
       role: request.user?.role,
       sub: request.user?.sub,
+      withheld: request.platformAdminWithheld ?? false,
     });
     app.get(
       '/probe/read',
@@ -170,6 +172,7 @@ describe('requireAuth and the MCP bridge', () => {
       bridge: { clientId: 'client-abc', consentId: 'consent-1', scopes: ['mcp:read'] },
       role: 'USER',
       sub: TEST_USER,
+      withheld: true,
     });
   });
 
@@ -367,6 +370,22 @@ describe('requireAuth and the MCP bridge', () => {
       const res = await bridged('/probe/admin', adminToken);
       expect(res.statusCode).toBe(200);
       expect(res.json().role).toBe('ADMIN');
+      expect(res.json().withheld).toBe(false);
+    });
+
+    // What a launch that outlives the request (an orchestration) records, so its later calls
+    // never act with more than this request had.
+    it('marks the request as acting without platform-admin standing outside the admin tier', async () => {
+      state.user = { isActive: true, role: 'ADMIN' };
+      expect((await bridged('/probe/read', readToken)).json().withheld).toBe(true);
+      expect((await bridged('/probe/write', writeToken, secret(), 'POST')).json().withheld).toBe(
+        true
+      );
+      // The same person signed in acts with their full standing.
+      expect((await asAdminSession('/probe/read')).json()).toMatchObject({
+        role: 'ADMIN',
+        withheld: false,
+      });
     });
 
     it('leaves a non-admin as they were', async () => {
