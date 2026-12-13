@@ -102,9 +102,7 @@ export type RoleCheck =
   | { status: 'unavailable'; detail: string };
 
 /** {@link RoleCheck}, plus a signed-in person who lacks the page's access. */
-export type AccessCheck =
-  | RoleCheck
-  | { status: 'denied'; access: Access; path: string | null; user: SessionUser };
+export type AccessCheck = RoleCheck | { status: 'denied'; access: Access; user: SessionUser };
 
 /**
  * Gate a server-rendered subtree on `access`: any signed-in person, a platform administrator, or a
@@ -112,7 +110,7 @@ export type AccessCheck =
  * permissions (`GET /api/v1/me/permissions`), never from the role in the session. Redirects to the
  * login bridge when the bearer is missing/expired and to `/` when the account is inactive (Home
  * then explains why). Returns `denied` when the caller is signed in but lacks the access, for the
- * caller to render the access-denied page in place, and `unavailable` when the gateway could not
+ * caller to answer with `forbidden()` (HTTP 403 and the nearest `forbidden.tsx`), and `unavailable` when the gateway could not
  * be asked, so an outage is not dressed up as "you are not allowed here". The gateway still checks
  * every request the page makes.
  */
@@ -139,14 +137,13 @@ export async function requireAccess(access: Access): Promise<AccessCheck> {
     return { detail: 'The gateway returned an unexpected response.', status: 'unavailable' };
   }
   if (!holdsAccess(perms, access)) {
-    const headerStore = await headers();
-    return { access, path: headerStore.get(PATHNAME_HEADER), status: 'denied', user: result.user };
+    return { access, status: 'denied', user: result.user };
   }
   return result;
 }
 
 /** The redirects every gate shares: signed in, active, and the gateway answered. */
-async function requireActiveSession(): Promise<RoleCheck> {
+export async function requireActiveSession(): Promise<RoleCheck> {
   const result = await checkSession();
 
   if (result.status === 'no-token' || result.status === 'unauthorized') {

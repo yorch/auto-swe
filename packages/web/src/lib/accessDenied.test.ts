@@ -1,5 +1,8 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { accessRequirement, deniedMessage, deniedReasonHref } from './accessDenied';
+import { accessForPath, accessRequirement, deniedMessage, deniedReasonHref } from './accessDenied';
 
 describe('access denied notice', () => {
   it('explains which page needs the platform admin role', () => {
@@ -65,5 +68,45 @@ describe('accessRequirement', () => {
 
   it('says a settings grant is what a settings page needs', () => {
     expect(accessRequirement('settings-writer').needs).toContain('platform setting');
+  });
+});
+
+describe('accessForPath', () => {
+  it('reads what a page needs from the navigation entry that owns it', () => {
+    expect(accessForPath('/admin/users')).toBe('platform-admin');
+    expect(accessForPath('/admin/users/some-id?tab=x')).toBe('platform-admin');
+    expect(accessForPath('/admin/baselines')).toBe('org.baselines.read');
+    expect(accessForPath('/teams')).toBe('any');
+  });
+
+  it('is any for a missing or unclaimed path', () => {
+    expect(accessForPath(null)).toBe('any');
+    expect(accessForPath('/nowhere-at-all')).toBe('any');
+  });
+
+  it('agrees with the strictest AccessLayout on the way to every gated route', () => {
+    const appDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'app');
+    const gated: [string, string][] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          walk(join(dir, entry.name));
+        } else if (entry.name === 'layout.tsx') {
+          const match = readFileSync(join(dir, entry.name), 'utf8').match(
+            /<AccessLayout access="([^"]+)"/
+          );
+          if (match && match[1] !== 'any') {
+            gated.push([`/${relative(appDir, dir).split(sep).join('/')}`, match[1]]);
+          }
+        }
+      }
+    };
+    walk(appDir);
+    expect(gated.length).toBeGreaterThan(0);
+    // A route whose guard the forbidden page cannot name would say "more access than your
+    // account has" instead of what it needs.
+    for (const [path, access] of gated) {
+      expect([path, accessForPath(path)]).toEqual([path, access]);
+    }
   });
 });

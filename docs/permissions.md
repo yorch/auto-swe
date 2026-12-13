@@ -176,10 +176,13 @@ usePlatformAdmin()                          // the person holds every capability
 - Server pages (`AccessLayout`) gate on the same answer: a platform admin, a capability held
   anywhere, or any signed-in person where the API narrows what the page shows. The navigation
   entries carry the same access, so a page is offered to exactly the people its layout admits.
-  A signed-in person who opens a page they lack access to stays at that address and sees an
-  access-denied page instead: which page, what it needs in plain words (the platform admin role, a
-  settings grant, or the roles that confer the capability, read from the catalog), and whom to ask.
-  An inactive account is still sent Home, which explains it.
+  A signed-in person who opens a page they lack access to stays at that address, and the response is
+  HTTP 403 (`AccessLayout` calls Next's `forbidden()`, enabled by `experimental.authInterrupts`).
+  `app/forbidden.tsx` renders the access-denied page: which page, what it needs in plain words (the
+  platform admin role, a settings grant, or the roles that confer the capability, read from the
+  catalog), and whom to ask. A `forbidden.tsx` receives no props, so it reads the path the proxy
+  forwards and takes the requirement from the navigation entry that owns it; a test keeps those
+  entries equal to the layouts' guards. An inactive account is still sent Home, which explains it.
 - The role selects offer the roles up to the person's effective rank on the team: all three for
   authority held through the organization or the platform, the person's own team role and below for
   authority held through a team role. The gateway applies the same rule and refuses the rest.

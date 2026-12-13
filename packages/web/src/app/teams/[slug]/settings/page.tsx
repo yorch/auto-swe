@@ -6,6 +6,7 @@ import { TeamSettingsPanel } from '@/components/teams/space/TeamSettingsPanel';
 import { useTeamSpace } from '@/components/teams/space/TeamSpaceContext';
 import { QueryBoundary } from '@/components/ui/QueryBoundary';
 import { useCanState } from '@/hooks/useCan';
+import { TEAM_TAB_ACCESS } from '@/lib/teamSpace';
 
 export default function TeamSettingsPage() {
   const { canSeeSettings, team } = useTeamSpace();
@@ -26,13 +27,14 @@ export default function TeamSettingsPage() {
     );
   }
   if (!canSeeSettings && !settings.allowed) {
+    // The server gate (`teams/layout.tsx`) answers 403 first; this covers a gateway outage there.
     // The layout already answered not-found for a team the person cannot see; here they can see
     // it, so say what the tab needs rather than deny the team exists.
     return (
       <TeamAccessNeeded
-        capability="team.settings.manage"
+        capability={TEAM_TAB_ACCESS.settings.capability}
         team={team}
-        what="Changing this team's settings"
+        what={TEAM_TAB_ACCESS.settings.what}
       />
     );
   }

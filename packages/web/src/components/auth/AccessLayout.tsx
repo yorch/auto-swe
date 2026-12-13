@@ -1,8 +1,8 @@
+import { forbidden } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { Alert } from '@/components/ui/Alert';
 import { requireAccess } from '@/lib/auth.server';
 import type { Access } from '@/lib/capabilities';
-import { AccessDenied } from './AccessDenied';
 
 interface AccessLayoutProps {
   access: Access;
@@ -11,8 +11,8 @@ interface AccessLayoutProps {
 
 /**
  * A server-side gate for a route's pages: `access` is a platform administrator, a capability held
- * anywhere, or `'any'` for a page the API narrows itself. A signed-in person without it sees what
- * the page needs and whom to ask, not the page.
+ * anywhere, or `'any'` for a page the API narrows itself. A signed-in person without it gets HTTP
+ * 403 and the nearest `forbidden.tsx`, which says what the page needs and whom to ask, not the page.
  */
 export async function AccessLayout({ access, children }: AccessLayoutProps) {
   const result = await requireAccess(access);
@@ -26,8 +26,9 @@ export async function AccessLayout({ access, children }: AccessLayoutProps) {
     );
   }
   if (result.status === 'denied') {
-    // Said in place, at the address the person opened, instead of a redirect Home.
-    return <AccessDenied access={result.access} path={result.path} />;
+    // Answered 403 at the address the person opened, instead of a redirect Home or a 200 page.
+    // `app/forbidden.tsx` re-derives what the page needs from the path.
+    forbidden();
   }
   return <>{children}</>;
 }
