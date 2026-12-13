@@ -88,14 +88,23 @@ export async function ownerOfUser(userId: string): Promise<SpendOwner> {
   return teams.size === 1 && only ? fromTeam(only) : { orgId };
 }
 
-/** The owner of an eval dataset: its team, else its organization, else nobody (GLOBAL). */
+/**
+ * The owner of an eval dataset: its team, else its organization, else nobody (GLOBAL). A
+ * deactivated team owns nothing: a dataset cannot be given one, and one that was given a team
+ * later deactivated is charged to nobody (nor to that team's organization) rather than to a
+ * retired team's spend and cap.
+ */
 export async function ownerOfDataset(datasetId: string): Promise<SpendOwner> {
   const dataset = await prisma.evalDataset.findUnique({
     select: { orgId: true, teamId: true },
     where: { id: datasetId },
   });
   if (dataset?.teamId) {
-    return ownerOfTeam(dataset.teamId);
+    const team = await prisma.team.findUnique({
+      select: { id: true, isActive: true, orgId: true },
+      where: { id: dataset.teamId },
+    });
+    return team?.isActive ? fromTeam(team) : {};
   }
   return dataset?.orgId ? { orgId: dataset.orgId } : {};
 }

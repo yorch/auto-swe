@@ -171,7 +171,13 @@ describe('owner lookups', () => {
 
     // A team dataset is charged to its team (and the team's organization), whatever orgId says.
     h.dataset.mockResolvedValue({ orgId: null, teamId: 't' });
+    h.team.mockResolvedValue({ ...team('t'), isActive: true });
     expect(await ownerOfDataset('d')).toEqual({ orgId: 'org-of-t', teamId: 't' });
+    // ...unless the team was deactivated: then nobody is charged, not even its organization.
+    h.team.mockResolvedValue({ ...team('t'), isActive: false });
+    expect(await ownerOfDataset('d')).toEqual({});
+    h.team.mockResolvedValue(null);
+    expect(await ownerOfDataset('d')).toEqual({});
 
     h.dataset.mockResolvedValue({ orgId: 'org-only', teamId: null });
     expect(await ownerOfDataset('d')).toEqual({ orgId: 'org-only' });
