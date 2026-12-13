@@ -243,7 +243,11 @@ these rules:
 - **Launch preflight** refuses a run that is certain to fail before anything is written or started,
   with `422 PREFLIGHT_FAILED` and the reasons in `error.details.issues` (each a stable `code`, a
   `message`, an `action`, and an `href` only for a caller who can open that page). It applies on
-  `POST /work-requests`, the template-run route and agent runs, and only to a run that clones a
+  every launch a person makes: `POST /work-requests` and its retry (`POST /work-requests/:id/retry`),
+  the template-run route, agent runs, the Slack run modal (which shows the reason on the repository
+  field), approving a run plan, and launching an epic or a campaign. An epic or campaign launch judges
+  every repository it names and refuses once for all of them, each issue naming its repository (its
+  `message` starts `org/repo:` and it carries `repositoryId`). It applies only to a run that clones a
   repository: a work request, an agent run, or a template on the git workspace whose
   `connectionId` is a `git_repo` connection. A run with no repository, or on another workspace, is
   never judged on one. It blocks `PLACEHOLDER_REPOSITORY`, the sample `your-org/your-repo`
@@ -256,6 +260,27 @@ these rules:
   own token where per-user credentials are enabled. The launch form asks
   `GET /api/v1/workflow-templates/:id/preflight?connectionId=` once a connection is chosen, shows the
   reasons and warnings, and keeps **Launch workflow** disabled while a reason stands.
+- **Saving something that launches later** is judged by the same preflight while a person is there
+  to fix it: creating an active schedule, editing or resuming one so that it runs as the editor,
+  firing one by hand, saving or switching on an event automation (judged with the platform
+  credential alone, since an automation's run carries no launcher), and adding targets to a
+  campaign (a target certain to fail is listed under `refused` with the reason, the rest are added).
+- **Unattended launches are skipped, not started, when preflight blocks them**, and the reason is
+  recorded where that kind of launch already records its decisions. A run that would only fail is
+  never created, and nothing retries it on a loop:
+  - A **schedule's fire** is refused by the worker before the run's row exists, with the reason
+    `placeholder-repository` or `no-git-credential`, judged as the schedule's acting user (whose
+    saved token counts). The refusal is written to the schedule's decision history
+    (`SUPPRESSED_PRECONDITION`, one row an hour per reason) and its audit log, like every other
+    refused fire. The next tick asks again, so fixing the configuration resumes the schedule.
+  - An **event automation** (CI failure, pull-request feedback, Jira poll, push, labels, inbound
+    events) records the occurrence as `SUPPRESSED_PRECONDITION` with a reason starting
+    `launch preflight:` in its run history. It is recorded once under the occurrence's key: a
+    redelivery answers duplicate, and a manager takes the decision again with **Decide again**
+    once the configuration is fixed.
+  - A **campaign's child** whose run is certain to fail is refused by the attempt route as
+    `LAUNCH_REFUSED`; the reconciler marks that target `SKIPPED` with the reason (`not started:
+    launch preflight: …`) and carries on with the other targets.
 
 Other workspace providers keep their own inputs. Free-text schema fields
 named description, brief, instructions, message or prdContent use multi-line inputs unless
@@ -384,10 +409,13 @@ Guided paths build on those pieces:
   whether the repository exists, so an App whose token request fails, a revoked PAT, or a renamed
   repository still fail in the worker. It reads the gateway's own GitHub configuration, so an
   environment-variable fallback (`GITHUB_TOKEN`) set on the worker but not on the gateway refuses
-  launches the worker could run. It runs on `POST /work-requests`, the template-run route and agent
-  runs (agent re-runs, and an orchestration's repository, its children and an attached repository included); a work-request retry, schedules,
-  automations, campaigns, epics and run plans are not checked and still fail in the worker. Its
-  warnings are shown only by the launch form, not in a launch's `201` response.
+  launches the worker could run. Runs a
+  workflow starts by itself are not checked on their own: an epic's children (started by the epic
+  workflow) and a legacy campaign's children (the campaign workflow before the reconciler) are judged
+  only through the launch that started their parent, so a credential removed after that launch still
+  fails them in the worker. An automation's preflight judges only the repository it acts on, not
+  other connections its payload names. Its warnings are shown only by the launch form, not in a
+  launch's `201` response.
 - **The Description scan is advisory and pattern-based.** It applies only the INJECTION patterns, not
   the EXFILTRATION set, which matches ordinary prose such as URLs. A reworded instruction can pass it, so it is not a security boundary, and the typed text
   still reaches the agent as the brief in the user message, unchanged.

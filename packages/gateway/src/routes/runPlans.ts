@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { writeAuditLog } from '../lib/auditLog.js';
 import { sendError } from '../lib/httpErrors.js';
 import { IdempotencyHeaderSchema } from '../lib/idempotency.js';
+import { preflightAudienceFor } from '../lib/launchPreflight.js';
 import { paginationQuery } from '../lib/pagination.js';
 import { describeNode, type NodeDetail, nodesFeedingImplementer } from '../lib/runPlanNodeView.js';
 import { createRunPlanQuotaPolicy, reserveRouteSlot } from '../lib/runPlanQuotas.js';
@@ -307,6 +308,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
   const deps = (request: FastifyRequest) => ({
     gate: request.repoAccessGate,
     log: request.log,
+    preflightAudience: preflightAudienceFor(request),
     prisma: fastify.prisma,
     quotas,
   });
@@ -919,7 +921,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
           return sendError(reply, 422, result.code, result.message);
         }
         const drift = DRIFT_KINDS[result.code];
-        return sendRefusal(reply, result, drift ? { drift } : undefined);
+        return sendRefusal(reply, result, drift ? { drift } : result.details);
       }
       await audit({
         action: 'UPDATE',

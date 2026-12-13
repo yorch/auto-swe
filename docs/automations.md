@@ -252,7 +252,7 @@ host. The engine (`handleOccurrence`) then:
 
    | Outcome | When |
    |---|---|
-   | `SUPPRESSED_PRECONDITION` | The source says the occurrence cannot start a run (for CI, a pull-request failure with no open pull request) |
+   | `SUPPRESSED_PRECONDITION` | The source says the occurrence cannot start a run (for CI, a pull-request failure with no open pull request); or launch preflight finds the run certain to fail on its repository (the seeded placeholder, or no platform GitHub credential for its host), with a reason starting `launch preflight:` ([concepts](./concepts.md)) |
    | `SUPPRESSED_BUDGET` | The owning team's organization is over its monthly budget |
    | `SUPPRESSED_OWN_OUTPUT` | The occurrence's subject is something a run of the platform produced (for CI, a fix commit it pushed): acting on it would answer the platform's own output with more of it |
    | `SUPPRESSED_SAME_SUBJECT` | A run was already started on the owner for this subject (for CI, the commit), by any automation |

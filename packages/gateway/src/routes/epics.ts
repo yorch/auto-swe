@@ -15,6 +15,11 @@ import { campaignIdOfEpicWorkflowId, campaignStatusAsEpic } from '../lib/campaig
 import { sendError } from '../lib/httpErrors.js';
 import { uuidFromIdempotencyKey } from '../lib/idempotency.js';
 import { allOfTeams, authorizeLaunch, sendLaunchRefusal } from '../lib/launchAuthorization.js';
+import {
+  loadRepositoriesPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+} from '../lib/launchPreflight.js';
 import { paginationQuery } from '../lib/pagination.js';
 import {
   type ConnectionScopeGate,
@@ -519,6 +524,16 @@ export const epicRoutes: FastifyPluginAsync = async (fastify) => {
       });
       if (!authorization.ok) {
         return sendLaunchRefusal(reply, authorization.refusal);
+      }
+      // Each child clones its repository: one certain to fail (the seeded placeholder, no usable
+      // GitHub credential) refuses the epic now, naming every such repository.
+      const preflight = await loadRepositoriesPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user.sub,
+        repositories: repos,
+      });
+      if (refuseFailedPreflight(reply, preflight)) {
+        return reply;
       }
 
       // With the campaign reconciler on, an epic is a PLANNED campaign (docs/campaigns.md). It is

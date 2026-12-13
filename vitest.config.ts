@@ -380,6 +380,10 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/seedPlaceholder.ts'),
       },
       {
+        find: '@auto-swe/shared/lib/gitCredentialState',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/gitCredentialState.ts'),
+      },
+      {
         find: '@auto-swe/shared/lib/ciLogScreen',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/ciLogScreen.ts'),
       },

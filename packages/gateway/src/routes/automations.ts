@@ -67,6 +67,11 @@ import { loadTargetConnection, TARGET_UNAVAILABLE } from '../lib/automations/inb
 import { hasBalancedParentheses, wrapJqlInProjects } from '../lib/automations/jiraPoller.js';
 import { sendError } from '../lib/httpErrors.js';
 import { authorizeLaunch, sendLaunchRefusal } from '../lib/launchAuthorization.js';
+import {
+  loadLaunchPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+} from '../lib/launchPreflight.js';
 import { queueReviewFixRetry } from '../lib/reviewFixRetry.js';
 import { EXCLUDE_SYSTEM_TEMPLATES } from '../lib/systemTemplate.js';
 import { teamMembershipFilter, templateWriteFilter } from '../lib/templateLaunch.js';
@@ -268,11 +273,24 @@ export const automationRoutes: FastifyPluginAsync = async (fastify) => {
           }),
       runIdentity: 'platform',
     });
-    if (decision.ok) {
+    if (!decision.ok) {
+      await sendLaunchRefusal(reply, decision.refusal);
+      return false;
+    }
+    // Every fire clones the repository with the platform credential (an automation's run carries
+    // no launcher), so one it is certain to fail on is refused while a person is here to fix it,
+    // not only skipped on each fire later.
+    const repository = access.kind === 'repository' ? access.repo : target;
+    if (!repository) {
       return true;
     }
-    await sendLaunchRefusal(reply, decision.refusal);
-    return false;
+    const preflight = await loadLaunchPreflight(fastify.prisma, {
+      audience: preflightAudienceFor(request),
+      launcherId: null,
+      needsRepository: true,
+      repository,
+    });
+    return !refuseFailedPreflight(reply, preflight);
   }
 
   /**

@@ -69,8 +69,10 @@ import {
   evaluateLaunchPreflight,
   type GitCredentialState,
   loadLaunchPreflight,
+  loadRepositoriesPreflight,
   type PreflightRepository,
   platformTokenConfigured,
+  preflightSkipReason,
   refuseFailedPreflight,
   resolveGitCredentialState,
   templateRunPreflightTarget,
@@ -360,6 +362,53 @@ describe('loadLaunchPreflight', () => {
       repository: repo({ organizationName: 'your-org', repoName: 'your-repo' }),
     });
     expect(result.blocking.map((i) => i.code)).toEqual(['PLACEHOLDER_REPOSITORY']);
+  });
+});
+
+describe('loadRepositoriesPreflight', () => {
+  it('judges every repository and names each one in its issues', async () => {
+    const audience = vi.fn(async () => 'member' as const);
+    const result = await loadRepositoriesPreflight(prisma, {
+      audience,
+      launcherId: 'user-1',
+      repositories: [
+        repo({ id: 'repo-ok' }),
+        repo({ id: 'repo-seed', organizationName: 'your-org', repoName: 'your-repo' }),
+        repo({
+          githubApiUrl: 'https://ghe.example.com/api/v3',
+          githubUrl: 'https://ghe.example.com',
+          id: 'repo-ghe',
+          repoName: 'ledger',
+        }),
+      ],
+    });
+    expect(result.blocking.map((i) => [i.code, i.repositoryId])).toEqual([
+      ['PLACEHOLDER_REPOSITORY', 'repo-seed'],
+      ['NO_GIT_CREDENTIAL', 'repo-ghe'],
+    ]);
+    expect(result.blocking[1].message).toMatch(/^acme\/ledger: No GitHub credential/);
+    // The audience is asked once for the whole launch, not once per repository.
+    expect(audience).toHaveBeenCalledOnce();
+  });
+
+  it('is clean when every repository is', async () => {
+    const result = await loadRepositoriesPreflight(prisma, {
+      audience: async () => 'member',
+      launcherId: null,
+      repositories: [repo(), repo({ id: 'repo-2' })],
+    });
+    expect(result).toEqual({ blocking: [], warnings: [] });
+  });
+});
+
+describe('preflightSkipReason', () => {
+  const issue = (message: string) => ({ action: 'a', code: 'NO_GIT_CREDENTIAL' as const, message });
+
+  it('names every blocking issue and ignores warnings', () => {
+    expect(
+      preflightSkipReason({ blocking: [issue('One.'), issue('Two.')], warnings: [issue('W.')] })
+    ).toBe('launch preflight: One. Two.');
+    expect(preflightSkipReason({ blocking: [], warnings: [issue('W.')] })).toBeNull();
   });
 });
 

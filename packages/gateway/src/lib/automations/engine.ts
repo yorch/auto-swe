@@ -39,6 +39,7 @@ import type { RepoWorkRequest } from '@auto-swe/shared/types/workflow';
 import type { FastifyInstance } from 'fastify';
 import { getErrorName } from '../../plugins/auth.js';
 import { authorizeLaunch } from '../launchAuthorization.js';
+import { loadLaunchPreflight, preflightSkipReason } from '../launchPreflight.js';
 import { isOrgOverBudget, isTeamOverBudget } from '../orgAccess.js';
 import { webhookRepositoryWhere } from '../repositoryHost.js';
 import { runProvenance } from '../runProvenance.js';
@@ -139,7 +140,8 @@ export function ownerLockKey(ownerKey: string): string {
 /** What the engine loads of a repository row. */
 export const connectionInclude = {
   automations: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
-  installation: { select: { isActive: true } },
+  // `host` and `installationId` are what launch preflight resolves the run's credential from.
+  installation: { select: { host: true, installationId: true, isActive: true } },
   // Whether the team an automation acts for may START work through its share.
   shares: { select: { canLaunch: true, teamId: true } },
   team: {
@@ -346,6 +348,24 @@ export async function decideAndStart<F, X>(
     const own = await args.ownOutput?.();
     if (own) {
       return recordDecision(prisma, fireBase, 'SUPPRESSED_OWN_OUTPUT', own);
+    }
+    // A run certain to fail (the seeded placeholder, no usable GitHub credential for the
+    // repository's host) is not started. Recorded once, under the occurrence's own key, as a
+    // precondition: a redelivery answers duplicate rather than failing again, and once the
+    // configuration is fixed a manager takes the decision again with Decide again. The run would
+    // carry no launcher, so only the platform credential is judged; an uncertain lookup proceeds.
+    if (connection) {
+      const skip = preflightSkipReason(
+        await loadLaunchPreflight(prisma, {
+          audience: async () => 'member',
+          launcherId: null,
+          needsRepository: true,
+          repository: connection,
+        })
+      );
+      if (skip) {
+        return recordDecision(prisma, fireBase, 'SUPPRESSED_PRECONDITION', skip.slice(0, 500));
+      }
     }
     // A team automation acting on a repository another team owns (shared with it): the
     // repository's own team must allow the source too, and its organization must have budget.

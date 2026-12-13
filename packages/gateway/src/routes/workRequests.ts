@@ -1203,6 +1203,17 @@ export const workRequestRoutes: FastifyPluginAsync = async (fastify) => {
       if (!isGitRepoConnection(repo)) {
         return sendError(reply, 400, 'NOT_A_GIT_REPO', 'Work request target is not a git_repo');
       }
+      // A re-run clones and pushes like a fresh submission, so a repository it is certain to fail
+      // on (the seeded placeholder, no usable GitHub credential) is refused the same way.
+      const preflight = await loadLaunchPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user.sub,
+        needsRepository: true,
+        repository: repo,
+      });
+      if (refuseFailedPreflight(reply, preflight)) {
+        return reply;
+      }
       const baseWorkflowId = generateWorkflowId(
         workRequest.externalTicketId,
         repo.organizationName,

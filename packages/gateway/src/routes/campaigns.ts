@@ -44,6 +44,11 @@ import {
 import { sendError } from '../lib/httpErrors.js';
 import { IdempotencyHeaderSchema, uuidFromIdempotencyKey } from '../lib/idempotency.js';
 import { authorizeLaunch, sendLaunchRefusal } from '../lib/launchAuthorization.js';
+import {
+  loadRepositoriesPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+} from '../lib/launchPreflight.js';
 import { isOrgMember } from '../lib/orgAccess.js';
 import { paginationQuery } from '../lib/pagination.js';
 import { isTerminalSignalError } from '../lib/temporalErrors.js';
@@ -578,6 +583,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify) => {
       });
       if (!authorization.ok) {
         return sendLaunchRefusal(reply, authorization.refusal);
+      }
+      // Each child clones its repository: a target certain to fail (the seeded placeholder, no
+      // usable GitHub credential) refuses the launch now, naming every such repository, rather
+      // than being skipped later by the reconciler.
+      const preflight = await loadRepositoriesPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user.sub,
+        repositories: repos,
+      });
+      if (refuseFailedPreflight(reply, preflight)) {
+        return reply;
       }
 
       // Writes. The Campaign and its targets are created inside the launch ledger transaction,

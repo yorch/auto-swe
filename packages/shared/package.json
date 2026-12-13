@@ -74,6 +74,7 @@
     "./lib/needsInputAsk": "./dist/lib/needsInputAsk.js",
     "./lib/skillSourceSync": "./dist/lib/skillSourceSync.js",
     "./lib/seedPlaceholder": "./dist/lib/seedPlaceholder.js",
+    "./lib/gitCredentialState": "./dist/lib/gitCredentialState.js",
     "./lib/regexSafety": "./dist/lib/regexSafety.js",
     "./lib/gitRef": "./dist/lib/gitRef.js",
     "./lib/automationLedger": "./dist/lib/automationLedger.js",

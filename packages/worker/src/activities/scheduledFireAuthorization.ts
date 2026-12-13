@@ -30,12 +30,17 @@ import {
 } from '@auto-swe/shared/lib/automationLedger';
 import { isTeamOverBudget, orgMonthSpend, usdToCents } from '@auto-swe/shared/lib/billing';
 import {
+  missingGitCredentialMessage,
+  resolveGitCredentialState,
+} from '@auto-swe/shared/lib/gitCredentialState';
+import {
   decideRepoAccess,
   REPO_ACCESS_REFUSAL_MESSAGE,
 } from '@auto-swe/shared/lib/repoAccessDecision';
 import { resolveRepoAccessGateOrLastKnown } from '@auto-swe/shared/lib/repoAccessGate';
 import { canTeamLaunchOnRepo, repoMembersSelect } from '@auto-swe/shared/lib/repoMembership';
 import { liveInFlightExecution, type SettledLookup } from '@auto-swe/shared/lib/requestInFlight';
+import { isSeedPlaceholderRepository } from '@auto-swe/shared/lib/seedPlaceholder';
 import { isPlatformAdmin, userActor } from '@auto-swe/shared/permissions';
 import { ApplicationFailure, log } from '@temporalio/activity';
 import { workflowSettledStatus } from '../lib/agentRunSlots.js';
@@ -68,6 +73,8 @@ export type ScheduledFireRefusalReason =
   | 'team-budget-exceeded'
   | 'request-in-flight'
   | 'template-unreviewed'
+  | 'placeholder-repository'
+  | 'no-git-credential'
   | keyof typeof REPO_ACCESS_REFUSAL_MESSAGE;
 
 export interface ScheduledFireRefusal {
@@ -334,6 +341,23 @@ export async function scheduledFireRefusal(
       'team-budget-exceeded',
       'the team that owns the repository has exceeded its monthly budget cap'
     );
+  }
+
+  // Launch preflight, as the gateway takes it for an interactive launch: a fire certain to fail
+  // is not started. The seeded placeholder has nothing to clone; with no GitHub credential the
+  // run could use (the platform's for the repository's host, or the acting user's own saved
+  // token), its first git call would fail. An uncertain lookup lets the fire through, as a
+  // warning lets a launch through. The next tick asks again, so fixing the configuration resumes
+  // the schedule with no other action.
+  if (isSeedPlaceholderRepository(repo)) {
+    return refuse(
+      'placeholder-repository',
+      `${repo.organizationName}/${repo.repoName} is the sample repository created by the database seed, not a real repository; point the schedule at a real one or delete it`
+    );
+  }
+  const credential = await resolveGitCredentialState(db, repo, owner.id);
+  if (credential.kind === 'missing') {
+    return refuse('no-git-credential', missingGitCredentialMessage(credential));
   }
 
   // A re-run of the standing request pushes the schedule's one branch too. A

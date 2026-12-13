@@ -42,6 +42,19 @@ vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
   },
 }));
 
+// The credential a fire would use: the platform's, unless a test says otherwise.
+const credential = vi.hoisted(() => ({
+  resolve: vi.fn(),
+  state: { kind: 'available', source: 'platform' } as Record<string, unknown>,
+}));
+vi.mock('@auto-swe/shared/lib/gitCredentialState', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveGitCredentialState: (...args: unknown[]) => {
+    credential.resolve(...args);
+    return Promise.resolve(credential.state);
+  },
+}));
+
 vi.mock('@auto-swe/shared/db', () => ({
   prisma: {
     $queryRaw: vi.fn(async () => [{ id: 'repo-1' }]),
@@ -152,6 +165,7 @@ beforeEach(() => {
   db.activeWorkflow.findMany.mockResolvedValue([]);
   db.activeWorkflow.updateMany.mockResolvedValue({ count: 1 });
   temporal.running.mockResolvedValue(null);
+  credential.state = { kind: 'available', source: 'platform' };
 });
 
 describe('scheduledFireRefusal', () => {
@@ -204,6 +218,42 @@ describe('scheduledFireRefusal', () => {
   });
 
   it('lets an owner who still has access fire', async () => {
+    expect(await scheduledFireRefusal(db, FIRE)).toBeNull();
+  });
+
+  it('refuses a fire on the seeded placeholder repository', async () => {
+    db.connection.findUnique.mockResolvedValueOnce({
+      ...repo(),
+      organizationName: 'your-org',
+      repoName: 'your-repo',
+    });
+    expect(await scheduledFireRefusal(db, FIRE)).toMatchObject({
+      reason: 'placeholder-repository',
+      scheduleId: SCHEDULE_ID,
+    });
+    expect(credential.resolve).not.toHaveBeenCalled();
+  });
+
+  it('refuses a fire with no GitHub credential it could use, judged as the acting user', async () => {
+    credential.state = {
+      host: 'github.com',
+      kind: 'missing',
+      reason: 'not-configured',
+      userCredentialsEnabled: false,
+    };
+    expect(await scheduledFireRefusal(db, FIRE)).toMatchObject({
+      message: expect.stringContaining('No GitHub token or GitHub App installation'),
+      reason: 'no-git-credential',
+    });
+    expect(credential.resolve).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ id: 'repo-1' }),
+      OWNER
+    );
+  });
+
+  it('lets a fire through when the credential lookup is uncertain', async () => {
+    credential.state = { kind: 'unknown', reason: 'lookup-failed' };
     expect(await scheduledFireRefusal(db, FIRE)).toBeNull();
   });
 
