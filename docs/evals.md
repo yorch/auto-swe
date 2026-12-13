@@ -199,6 +199,17 @@ deactivated team, whose members still read it. Every check above (`REPO_NOT_IN_D
 `LESSONS_NOT_IN_DATASET_TEAM`, `DATASET_SETUP_SECRETS_LINKED`, `DATASET_CHANGED`, the launch budget
 check) applies to a team admin as to a platform admin, and every change is audited the same way.
 
+**Past runs stay with the team they ran under.** A harness run records the team it ran under
+(`EvalRun.attributedTeamId`, the dataset's team at launch), and every run read — the runs list, a
+run's detail, and the `results` and `trends` built from its rows — follows that team, not the team
+the dataset belongs to now. Moving a dataset from team A to team B therefore moves its cases and
+lesson corpus to B, while the runs made under A stay readable by A's members and hidden from B's;
+B's members read the runs made after the move. A's members keep a run's detail too, including the
+dataset's name in it, though they can no longer open the dataset itself. A run with no recorded
+team (one older than the attribution, or of a dataset that had no team at launch) follows the
+dataset's current team. A dataset made platform-wide takes all its runs with it: a team reads runs
+only of a dataset that is still a TEAM dataset.
+
 **A case's repository URL never reads back with credentials.** A private fixture repository is
 cloned with the credential written into its URL (`https://x-access-token:<token>@host/…`), the only
 way a case authenticates; the harness, the flake screen and re-validation clone it as stored. Only a

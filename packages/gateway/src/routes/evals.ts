@@ -96,6 +96,28 @@ function datasetFilter(scope: EvalReadScope): {
     : { spansTenants: false, where: { scope: 'TEAM', teamId: { in: scope.teamIds } } };
 }
 
+/**
+ * The harness-run filter for a read scope that is not `all`. A run is read by the team it ran
+ * under (`attributedTeamId`, written at launch), not by whichever team holds its dataset now, so a
+ * dataset moved from one team to another takes its cases and corpus along but leaves its past runs
+ * with the team that ran them. A run with no attribution (older than the column, or of a dataset
+ * that had no team) follows its dataset's current team. Only runs of a dataset that is still a TEAM
+ * dataset are read by a team: a dataset made platform-wide takes its runs with it.
+ */
+function runFilter(teamIds: string[]) {
+  return {
+    AND: [
+      { dataset: { scope: 'TEAM' as const } },
+      {
+        OR: [
+          { attributedTeamId: { in: teamIds } },
+          { attributedTeamId: null, dataset: { teamId: { in: teamIds } } },
+        ],
+      },
+    ],
+  };
+}
+
 /** The tenant fields a dataset's access is decided on. */
 interface DatasetTenant {
   scope: string;
@@ -1377,9 +1399,9 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       const { evalRunId, limit, offset, runId, scorer, source } = request.query;
       const scope = await readScope(request);
       const where = {
-        // Anyone but a platform admin reads only the harness rows of datasets they may read;
+        // Anyone but a platform admin reads only the harness rows of runs they may read;
         // online rows (a workflow run's, no harness run) are read on that run.
-        ...(scope.kind === 'all' ? {} : { evalRun: { dataset: datasetFilter(scope).where } }),
+        ...(scope.kind === 'all' ? {} : { evalRun: runFilter(scope.teamIds) }),
         ...(runId ? { runId } : {}),
         ...(evalRunId ? { evalRunId } : {}),
         ...(source ? { source } : {}),
@@ -1411,9 +1433,8 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       const { by, source, templateId } = request.query;
       const scope = await readScope(request);
       // As the results list: anyone but a platform admin aggregates only the harness rows of the
-      // datasets they may read.
-      const visible =
-        scope.kind === 'all' ? {} : { evalRun: { dataset: datasetFilter(scope).where } };
+      // runs they may read.
+      const visible = scope.kind === 'all' ? {} : { evalRun: runFilter(scope.teamIds) };
       const custom = resolveCustomRange(request.query);
       const windowDays = custom?.days ?? request.query.window;
       // Whole UTC days closed at the end of today, as the usage report does.
@@ -1610,7 +1631,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       const scope = await readScope(request);
       const where = {
         ...(datasetId ? { datasetId } : {}),
-        ...(scope.kind === 'all' ? {} : { dataset: datasetFilter(scope).where }),
+        ...(scope.kind === 'all' ? {} : runFilter(scope.teamIds)),
       };
       const [rows, total] = await Promise.all([
         fastify.prisma.evalRun.findMany({
@@ -1637,7 +1658,16 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         include: { dataset: { select: { name: true, scope: true, slug: true, teamId: true } } },
         where: { id: request.params.id },
       });
-      if (!(run && (await mayRead(request, run.dataset)))) {
+      // As the list: the team the run ran under reads it, wherever its dataset is now.
+      const readable =
+        run &&
+        ((await isPlatformEvals(request)) ||
+          (run.dataset.scope === 'TEAM' &&
+            (await mayRead(request, {
+              scope: 'TEAM',
+              teamId: run.attributedTeamId ?? run.dataset.teamId,
+            }))));
+      if (!readable) {
         return sendError(reply, 404, 'EVAL_RUN_NOT_FOUND', 'Eval run not found');
       }
       return {
@@ -1707,6 +1737,9 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       const corpusHash = evalCorpusHash(corpus);
       const run = await fastify.prisma.evalRun.create({
         data: {
+          // Attributed now rather than when the harness starts, so a team change in between
+          // cannot hand the run to the dataset's next team. The harness fills it in otherwise.
+          attributedTeamId: datasetTeam(ds),
           baselineMemoryMode: request.body.baselineMemoryMode.toUpperCase() as
             | 'ON'
             | 'SHADOW'

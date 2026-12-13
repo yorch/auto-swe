@@ -1458,7 +1458,17 @@ describe('evalRoutes', () => {
       });
       expect(res.statusCode).toBe(200);
       for (const [args] of prisma.evalResult.groupBy.mock.calls) {
-        expect(args.where.evalRun).toEqual({ dataset: { scope: 'TEAM', teamId: { in: [] } } });
+        expect(args.where.evalRun).toEqual({
+          AND: [
+            { dataset: { scope: 'TEAM' } },
+            {
+              OR: [
+                { attributedTeamId: { in: [] } },
+                { attributedTeamId: null, dataset: { teamId: { in: [] } } },
+              ],
+            },
+          ],
+        });
       }
     });
   });
@@ -1543,7 +1553,17 @@ describe('evalRoutes', () => {
         url: '/api/v1/platform/evals/runs',
       });
       expect(res.statusCode).toBe(200);
-      const where = { dataset: { scope: 'TEAM', teamId: { in: [] } } };
+      const where = {
+        AND: [
+          { dataset: { scope: 'TEAM' } },
+          {
+            OR: [
+              { attributedTeamId: { in: [] } },
+              { attributedTeamId: null, dataset: { teamId: { in: [] } } },
+            ],
+          },
+        ],
+      };
       expect(prisma.evalRun.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
       expect(prisma.evalRun.count).toHaveBeenCalledWith({ where });
     });
@@ -2221,22 +2241,28 @@ describe('team access to eval datasets', () => {
 
     it("narrows results, trends, runs and suite health to a member's own team", async () => {
       const built = await app('memberA');
-      const datasetWhere = { scope: 'TEAM', teamId: { in: [A] } };
+      const runWhere = {
+        AND: [
+          { dataset: { scope: 'TEAM' } },
+          {
+            OR: [
+              { attributedTeamId: { in: [A] } },
+              { attributedTeamId: null, dataset: { teamId: { in: [A] } } },
+            ],
+          },
+        ],
+      };
       expect((await get(built, '/evals/results')).statusCode).toBe(200);
       expect(built.prisma.evalResult.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ evalRun: { dataset: datasetWhere } }),
-        })
+        expect.objectContaining({ where: expect.objectContaining({ evalRun: runWhere }) })
       );
       expect((await get(built, '/evals/trends?window=7')).statusCode).toBe(200);
       expect(built.prisma.evalResult.groupBy).toHaveBeenCalled();
       for (const [args] of built.prisma.evalResult.groupBy.mock.calls) {
-        expect(args.where.evalRun).toEqual({ dataset: datasetWhere });
+        expect(args.where.evalRun).toEqual(runWhere);
       }
       expect((await get(built, '/evals/runs')).statusCode).toBe(200);
-      expect(built.prisma.evalRun.count).toHaveBeenCalledWith({
-        where: { dataset: datasetWhere },
-      });
+      expect(built.prisma.evalRun.count).toHaveBeenCalledWith({ where: runWhere });
       built.prisma.evalDataset.findMany.mockResolvedValue([
         { id: DS, name: 'Team A set', slug: 'team-a-set' },
       ]);
@@ -2244,6 +2270,84 @@ describe('team access to eval datasets', () => {
       for (const [args] of built.prisma.evalCase.groupBy.mock.calls) {
         expect(args.where.datasetId).toEqual({ in: [DS] });
       }
+    });
+
+    describe('after the dataset moves from team A to team B', () => {
+      /** Whether a run row satisfies a Prisma `where` of the shape the run filter builds. */
+      const matches = (where: unknown, row: Record<string, unknown>): boolean =>
+        Object.entries(where as Record<string, unknown>).every(([key, cond]) => {
+          if (key === 'AND') {
+            return (cond as unknown[]).every((c) => matches(c, row));
+          }
+          if (key === 'OR') {
+            return (cond as unknown[]).some((c) => matches(c, row));
+          }
+          const value = row[key];
+          if (cond === null) {
+            return value === null;
+          }
+          if (typeof cond === 'object' && cond !== null && 'in' in cond) {
+            return (cond.in as unknown[]).includes(value);
+          }
+          if (typeof cond === 'object' && cond !== null) {
+            return matches(cond, value as Record<string, unknown>);
+          }
+          return value === cond;
+        });
+      const movedDataset = { name: 'Team A set', scope: 'TEAM', slug: 'team-a-set', teamId: B };
+      const runs = {
+        // Ran while the dataset was A's.
+        ranUnderA: { attributedTeamId: A, dataset: movedDataset, id: RUN },
+        // Ran after the move.
+        ranUnderB: { attributedTeamId: B, dataset: movedDataset, id: 'run-b' },
+        // Older than attribution: follows the dataset's current team.
+        unattributed: { attributedTeamId: null, dataset: movedDataset, id: 'run-old' },
+      };
+      const visibleTo = async (caller: Caller) => {
+        const built = await app(caller);
+        await get(built, '/evals/runs');
+        const where = built.prisma.evalRun.count.mock.calls[0]?.[0].where;
+        return Object.entries(runs)
+          .filter(([, row]) => matches(where, row))
+          .map(([name]) => name);
+      };
+
+      it("leaves A's runs with A and gives B only its own and the unattributed ones", async () => {
+        expect(await visibleTo('memberA')).toEqual(['ranUnderA']);
+        expect(await visibleTo('memberB')).toEqual(['ranUnderB', 'unattributed']);
+        expect(await visibleTo('outsider')).toEqual([]);
+      });
+
+      it.each([
+        ['memberA', 200],
+        ['memberB', 404],
+      ] as const)(
+        "answers %s on a run A made, now under B's dataset, with %i",
+        async (caller, status) => {
+          const built = await app(caller);
+          built.prisma.evalRun.findUnique.mockResolvedValue({
+            ...runs.ranUnderA,
+            baselineRef: 'main',
+            candidateRef: 'feat',
+            datasetId: DS,
+            endedAt: null,
+            startedAt: new Date('2026-06-24T00:00:00Z'),
+            status: 'SUCCESS',
+            summary: null,
+          });
+          expect((await get(built, `/evals/runs/${RUN}`)).statusCode).toBe(status);
+        }
+      );
+
+      it('hides a run of a dataset made platform-wide from the team it ran under', async () => {
+        const built = await app('memberA');
+        built.prisma.evalRun.findUnique.mockResolvedValue({
+          attributedTeamId: A,
+          dataset: { name: 'Now global', ...GLOBAL, slug: 'g' },
+          id: RUN,
+        });
+        expect((await get(built, `/evals/runs/${RUN}`)).statusCode).toBe(404);
+      });
     });
 
     it('leaves results, trends and runs unfiltered for a platform admin', async () => {
@@ -2341,6 +2445,10 @@ describe('team access to eval datasets', () => {
         datasetId: DS,
       });
       expect(launch.statusCode).toBe(202);
+      // Attributed at launch, so a later move of the dataset leaves the run with team A.
+      expect(built.prisma.evalRun.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ attributedTeamId: A }),
+      });
       expect(built.prisma.configAuditLog.create).toHaveBeenCalled();
     });
 
