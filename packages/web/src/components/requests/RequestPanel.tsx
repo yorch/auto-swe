@@ -1,6 +1,6 @@
 'use client';
 
-import { retryCannotHelpReason } from '@auto-swe/shared/lib/agentRunFailure';
+import { retryAdvice } from '@auto-swe/shared/lib/agentRunFailure';
 import type { WorkflowRunDetail } from '@auto-swe/shared/types/api';
 import { parseWorkflowSpec } from '@auto-swe/shared/workflow';
 import Link from 'next/link';
@@ -11,6 +11,7 @@ import { RunSummary } from '@/components/runs/RunSummary';
 import { Alert } from '@/components/ui/Alert';
 import { Button, ButtonLink } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { Icon } from '@/components/ui/Icon';
 import { Pagination } from '@/components/ui/Pagination';
 import { QueryBoundary } from '@/components/ui/QueryBoundary';
@@ -327,7 +328,9 @@ function AttemptContent({
   const failedStep = findFailedStep(run.status, run.steps);
   // A failure the platform's configuration or policy causes fails the next attempt the same way,
   // whatever instructions it carries: say so instead of offering a retry that cannot help.
-  const retryBlocked = retryCannotHelpReason(failedStep?.error);
+  const advice = retryAdvice(failedStep?.error);
+  const retryBlocked = advice?.reason ?? null;
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const retryBlockedId = useId();
   const approvalQuery = useApprovals('ALL', 'requestedAt:desc', false, run.id);
   const pending = (approvalQuery.data ?? []).filter((step) => step.status === 'PENDING');
@@ -338,6 +341,8 @@ function AttemptContent({
   const consequence = run.isAgentRun
     ? rerunConsequence(agentRunDeliver(run))
     : 'This starts another attempt and may update the branch or pull request. Platform checks and approvals still apply.';
+  // An agent run that delivers (or whose delivery is unknown) asks first, as the run page does.
+  const agentConfirm = run.isAgentRun ? rerunConsequence(agentRunDeliver(run)) : null;
   const canRetry =
     isLatest &&
     !!run.workRequest &&
@@ -404,19 +409,26 @@ function AttemptContent({
         run={run}
         variant="compact"
       />
-      {canRetry && !retryOpen && retryBlocked && (
+      {canRetry && !retryOpen && advice?.permanent && (
+        <p className="text-sm text-paper-400">
+          {advice.reason} Instructions to the agent cannot change that, so no retry is offered.
+        </p>
+      )}
+      {canRetry && !retryOpen && advice && !advice.permanent && (
         <div className="space-y-2">
           <Button
             aria-describedby={retryBlockedId}
             disabled={retry.isPending || retry.isSuccess}
-            onClick={() => launchRetry()}
+            onClick={() => (agentConfirm ? setConfirmOpen(true) : launchRetry())}
           >
             <Icon name="refresh" size={14} />
             {retry.isPending ? 'Starting…' : 'Retry'}
           </Button>
           <p className="text-sm text-paper-400" id={retryBlockedId}>
-            {retryBlocked} Instructions to the agent cannot change that, so this retries the request
-            as it was. It is refused up front while the cause is still there.
+            {advice.reason} Instructions to the agent cannot change that.{' '}
+            {advice.refusedUpFront
+              ? `Retry runs the request again${run.isAgentRun ? ' at the default budget tier and under today’s policy' : ''}, and is refused with the reason while the cause is still there.`
+              : `Retry starts a new attempt${run.isAgentRun ? ' at the default budget tier and under today’s policy' : ' as the request was'}, which fails the same way until the cause is fixed. Retry once an administrator has fixed it.`}
             {consequence ? ` ${consequence}` : ''}
           </p>
           {retry.isSuccess && (
@@ -431,8 +443,35 @@ function AttemptContent({
             <Alert title={launchFailureTitle('Retry', failure)}>
               {failure.message}
               {failure.hint ? ` ${failure.hint}` : ''}
+              {failure.runAnyway && !run.isAgentRun && (
+                <div className="mt-3 flex flex-wrap items-center gap-4">
+                  <Button
+                    disabled={retry.isPending}
+                    onClick={() => launchRetry(true)}
+                    variant="secondary"
+                  >
+                    Run anyway
+                  </Button>
+                  {failure.previousRunId && (
+                    <Link className="underline" href={`/runs/${failure.previousRunId}`}>
+                      View the earlier run
+                    </Link>
+                  )}
+                </div>
+              )}
             </Alert>
           )}
+          <ConfirmModal
+            confirmLabel="Retry"
+            message={agentConfirm ?? ''}
+            onClose={() => setConfirmOpen(false)}
+            onConfirm={() => {
+              setConfirmOpen(false);
+              void launchRetry();
+            }}
+            open={confirmOpen}
+            title="Retry this agent run?"
+          />
         </div>
       )}
       {canRetry && !retryOpen && !retryBlocked && (

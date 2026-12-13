@@ -3,6 +3,7 @@ import {
   classifyAgentRunFailure,
   failureNextStep,
   failureTypeCode,
+  retryAdvice,
   retryCannotHelpReason,
 } from './agentRunFailure.js';
 
@@ -92,4 +93,50 @@ describe('retryCannotHelpReason', () => {
       expect(retryCannotHelpReason(code)).toBeNull();
     }
   );
+});
+
+describe('retryAdvice', () => {
+  const PERMANENT = [
+    'AGENT_NOT_LAUNCHABLE',
+    'EGRESS_POLICY_UNENFORCEABLE',
+    'HARNESS_POLICY_UNENFORCEABLE',
+    'SCM_PROVIDER_UNSUPPORTED',
+    'WORKSPACE_BACKEND_UNSUPPORTED',
+  ];
+  const UP_FRONT = [
+    'AGENT_NOT_LAUNCHABLE',
+    'AGENT_RUNS_DISABLED',
+    'REPO_CREDENTIAL_HOST_MISMATCH',
+    'REPO_HOST_MISCONFIGURED',
+  ];
+  const ALL = [
+    'AGENT_NOT_LAUNCHABLE',
+    'AGENT_RUNS_DISABLED',
+    'CONFIG_MISSING',
+    'CREDENTIAL_UNREADABLE',
+    'EGRESS_POLICY_UNENFORCEABLE',
+    'HARNESS_POLICY_UNENFORCEABLE',
+    'HARNESS_UNSUPPORTED_MODEL',
+    'MODEL_CONFIG_INVALID',
+    'MODEL_UNPRICED',
+    'PLUGIN_NOT_ENABLED',
+    'REPO_CREDENTIAL_HOST_MISMATCH',
+    'REPO_HOST_MISCONFIGURED',
+    'REPO_NOT_VISIBLE_TO_INSTALLATION',
+    'SCM_PROVIDER_UNSUPPORTED',
+    'WORKSPACE_BACKEND_UNSUPPORTED',
+  ];
+
+  it.each(ALL)('classifies %s', (code) => {
+    const advice = retryAdvice(`${code}: x`);
+    expect(advice?.reason).toBe(retryCannotHelpReason(`${code}: x`));
+    expect(advice?.permanent).toBe(PERMANENT.includes(code));
+    expect(advice?.refusedUpFront).toBe(UP_FRONT.includes(code));
+  });
+
+  it('knows exactly the withheld codes', () => {
+    expect(ALL).toHaveLength(15);
+    expect(retryAdvice('AGENT_RUN_PUSH_POLICY: x')).toBeNull();
+    expect(retryAdvice('AGENT_RUN_PATH_OUT_OF_SCOPE: x')).toBeNull();
+  });
 });

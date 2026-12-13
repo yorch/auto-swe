@@ -230,10 +230,56 @@ const NOT_FIXED_BY_RETRY: Record<string, string> = {
 };
 
 /**
+ * Codes whose cause no administrator action removes: the run's own definition or its workspace
+ * cannot satisfy what it needs. A retry is not offered for these at all.
+ */
+const PERMANENT: ReadonlySet<string> = new Set([
+  'AGENT_NOT_LAUNCHABLE',
+  'EGRESS_POLICY_UNENFORCEABLE',
+  'HARNESS_POLICY_UNENFORCEABLE',
+  'SCM_PROVIDER_UNSUPPORTED',
+  'WORKSPACE_BACKEND_UNSUPPORTED',
+]);
+
+/**
+ * Codes a re-run is refused for before any attempt starts: launch preflight for the repository
+ * host conditions (`gateway/lib/launchPreflight.ts`: no credential for the host, inconsistent
+ * URLs), and the agent-run launch for `AGENT_NOT_LAUNCHABLE` and `AGENT_RUNS_DISABLED`. Every other
+ * withheld code is not checked up front, so a retry starts an attempt that fails the same way.
+ */
+const REFUSED_UP_FRONT: ReadonlySet<string> = new Set([
+  'AGENT_NOT_LAUNCHABLE',
+  'AGENT_RUNS_DISABLED',
+  'REPO_CREDENTIAL_HOST_MISMATCH',
+  'REPO_HOST_MISCONFIGURED',
+]);
+
+export interface RetryAdvice {
+  reason: string;
+  /** A re-run is refused before it starts (422 preflight, or the launch's own 400/403). */
+  refusedUpFront: boolean;
+  /** No fix of the cause is available to anyone, so no retry is offered. */
+  permanent: boolean;
+}
+
+/** Why instructions cannot help, and what a plain retry would do; null when they can. */
+export function retryAdvice(error: string | null | undefined): RetryAdvice | null {
+  const code = failureTypeCode(error);
+  const reason = code ? NOT_FIXED_BY_RETRY[code] : undefined;
+  if (!code || !reason) {
+    return null;
+  }
+  return {
+    permanent: PERMANENT.has(code),
+    reason,
+    refusedUpFront: REFUSED_UP_FRONT.has(code),
+  };
+}
+
+/**
  * Why another attempt cannot help, or null when it can (or the error is not one this knows).
  * Keyed on the recorded TYPE token only, like {@link classifyAgentRunFailure}.
  */
 export function retryCannotHelpReason(error: string | null | undefined): string | null {
-  const code = failureTypeCode(error);
-  return (code && NOT_FIXED_BY_RETRY[code]) || null;
+  return retryAdvice(error)?.reason ?? null;
 }
