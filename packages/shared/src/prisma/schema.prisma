@@ -2675,6 +2675,13 @@ model WorkflowRun {
   /// (cutting a new version) does not change an in-flight run. Null for runs
   /// created before this column existed (they resolve the latest version).
   agentVersions     Json?             @map("agent_versions")
+  /// `{ agentKey: { id, scope, version } }`: the Agent row each agent key resolved to the first
+  /// time the run resolved it, at whatever scope won the cascade — written compare-and-set at
+  /// first use, never overwritten within one execution (the map names its Temporal run id under
+  /// `__execution`; a later execution reusing the workflow id starts afresh). A follow-up (a stored review fix, a pull-request feedback run)
+  /// resolves its original run's rows by id from here. Null until the run resolves an agent, and
+  /// for runs created before the column existed (their follow-ups read `agentVersions`).
+  agentResolutions  Json?             @map("agent_resolutions")
   /// Snapshot of every run-pinned registry setting, taken when the run began.
   /// `resolveSetting` reads these instead of the live cascade for keys marked
   /// `runPinned`, so changing a knob mid-run cannot alter a decision the run

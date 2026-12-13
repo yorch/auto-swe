@@ -2012,8 +2012,10 @@ Current constraints of the system as built. Deliberate product boundaries are in
   `Agent` row (`agent_id`, `agent_version`) that resolved for the call, and
   `GET /api/v1/platform/agent-library/:id/version-stats` sums them per version and model. The
   figures are not a controlled comparison and carry no run-outcome rate: the runs behind two
-  versions differ in more than the version. `WorkflowRun.agentVersions` is still only a snapshot of
-  the GLOBAL active versions at run start, not a record of what ran. Embeddings and
+  versions differ in more than the version. `WorkflowRun.agentVersions` is a snapshot of the GLOBAL
+  active versions at run start, not a record of what ran; `WorkflowRun.agentResolutions` records the
+  row each agent key first resolved to in the run's latest execution (best effort, so a key whose
+  write failed has no entry), but not later resolutions of the same key. Embeddings and
   every row written before the columns have a null `agent_id`, and the rollup days built from
   those rows carry none and are not rewritten. See [agents.md §8.6](./agents.md#86-agent-version-attribution).
 - **A run's branch name is recomputed by every activity, not pinned.** `branchPrefix` lives on the
