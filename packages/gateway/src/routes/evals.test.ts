@@ -27,6 +27,7 @@ import { evalRoutes } from './evals.js';
 
 function newMockPrisma() {
   const prisma = {
+    $executeRaw: vi.fn().mockResolvedValue(1),
     // Interactive transactions run against the same double.
     $transaction: vi.fn(
       async (fn: (tx: unknown) => Promise<unknown>): Promise<unknown> => fn(prisma)
@@ -794,6 +795,58 @@ describe('evalRoutes', () => {
         select: { sourceMemoryItemId: true },
         where: { datasetId: DS, source: 'IMPORTED' },
       });
+    });
+
+    it("decides a team move's lesson check under the corpus lock the worker's import takes", async () => {
+      const { app, prisma } = await buildApp();
+      prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'Other' });
+      const order: string[] = [];
+      prisma.$executeRaw.mockImplementation(async (sql: TemplateStringsArray, ...values) => {
+        order.push(`lock:${sql.join('?')}:${values.join(',')}`);
+        return 1;
+      });
+      prisma.evalLesson.findMany.mockImplementation(async () => {
+        order.push('check');
+        return [];
+      });
+      prisma.evalDataset.updateMany.mockImplementation(async () => {
+        order.push('move');
+        return { count: 1 };
+      });
+      before(prisma, row());
+      expect((await patch(app, { teamId: OTHER })).statusCode).toBe(200);
+      expect(order).toEqual([
+        expect.stringMatching(/^lock:SELECT pg_advisory_xact_lock.*:eval-corpus:/),
+        'check',
+        'move',
+      ]);
+      expect(order[0]).toContain(DS);
+      expect(prisma.$transaction).toHaveBeenCalledOnce();
+    });
+
+    it('answers 409 when the worker refuses an import whose team changed after the check', async () => {
+      const { app, prisma, replaceEvalLessons } = await buildApp();
+      prisma.evalDataset.findUnique.mockResolvedValue(row());
+      prisma.connection.findUnique.mockResolvedValue({ teamId: TEAM });
+      prisma.memoryItem.findMany.mockResolvedValue([
+        { content: 'c', failureType: null, id: 'm1', lessonSummary: null, tags: [] },
+      ]);
+      // WorkflowFailedError → ActivityFailure → ApplicationFailure, as the client throws it.
+      const failure = Object.assign(new Error('refused'), { type: 'LESSONS_NOT_IN_DATASET_TEAM' });
+      replaceEvalLessons.mockRejectedValueOnce(
+        Object.assign(new Error('Workflow execution failed'), {
+          cause: Object.assign(new Error('Activity task failed'), { cause: failure }),
+        })
+      );
+      const res = await app.inject({
+        headers: AUTH,
+        method: 'POST',
+        payload: { repoId: OTHER },
+        url: `/api/v1/platform/evals/${DS}/lessons/import`,
+      });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error.code).toBe('LESSONS_NOT_IN_DATASET_TEAM');
+      expect(prisma.configAuditLog.create).not.toHaveBeenCalled();
     });
 
     it("refuses importing another team's repository lessons into a team dataset", async () => {

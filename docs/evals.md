@@ -194,7 +194,11 @@ the platform page, so the repository's team could no longer see or clear the lin
 with the dataset, so a dataset whose corpus was imported from repository memory moves only to the
 team owning every source repository; one whose source lesson or repository is gone does not move
 until its corpus is replaced (`LESSONS_NOT_IN_DATASET_TEAM`). A TEAM dataset likewise imports
-lessons only from its own team's repositories (`REPO_NOT_IN_DATASET_TEAM`). A TEAM dataset created
+lessons only from its own team's repositories (`REPO_NOT_IN_DATASET_TEAM`). The worker decides that
+again when it writes the corpus (`replaceEvalLessons`), under a per-dataset lock that a team change
+of the dataset also takes, against the dataset's team and the source repositories' teams as they
+are then: an import whose dataset or repository changed team after the route's check writes nothing
+and answers `409 LESSONS_NOT_IN_DATASET_TEAM`. A TEAM dataset created
 with no team becomes GLOBAL when its team is cleared. The edit, the platform setup-secrets link and
 the repository panel's link each write only if the dataset still has the team, scope and link they
 checked; one that changed in between answers `409 DATASET_CHANGED`. Each change is audited. The dataset list and detail
@@ -497,9 +501,11 @@ CLI equivalents are `--candidate-memory=on` and `--against-memory=off` on `evals
 - **Only a platform admin authors or reads datasets.** A dataset can belong to a team, but every
   eval route needs `platform.catalog.manage`, so a team's own members cannot create, edit, list or
   run their team's datasets; they see its runs only through the Governance tab and the spend.
-- **A lesson import is not conditional on the dataset's team.** The import route checks a TEAM
-  dataset's team and then starts the corpus replacement on Temporal; a team change committed between
-  the two leaves another team's lessons in the moved dataset. Both are platform-admin actions.
+- **A repository's team move is not serialised with a dataset's corpus.** The corpus replacement
+  and a dataset's team change share a lock, but moving a repository to another team takes no part
+  in it: a corpus already imported from a repository keeps those lessons when the repository moves,
+  and only the dataset's next team change (`LESSONS_NOT_IN_DATASET_TEAM`) or a replacement of the
+  corpus notices.
 - **The launch budget check is best-effort under concurrency.** `POST /api/v1/platform/evals/runs`
   reads the team's and the organization's spend as every launch path does, so runs started together
   read the same total, and a run already going spends until the mid-run guard stops it at its next

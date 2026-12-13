@@ -8,7 +8,12 @@
  * cases, and result/run reads.
  */
 
-import { evalCorpusHash } from '@auto-swe/shared';
+import {
+  evalCorpusHash,
+  evalCorpusLockKey,
+  LESSONS_NOT_IN_DATASET_TEAM,
+  type PrismaClient,
+} from '@auto-swe/shared';
 import { resolveWorkflowDefaults } from '@auto-swe/shared/lib/systemConfig';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import { evalScreenWorkflowId } from '@auto-swe/shared/lib/workflowId';
@@ -59,6 +64,24 @@ import { type JwtPayload, requireAuth, requireUser } from '../plugins/auth.js';
 import { projectEvalResult } from './workflowProjections.js';
 
 const IdParam = z.object({ id: z.string().uuid() });
+
+/** A Prisma client or the interactive transaction one hands its callback. */
+type Tx = Pick<PrismaClient, 'evalLesson' | 'memoryItem'>;
+
+/**
+ * Whether a Temporal failure carries the ApplicationFailure `type` anywhere in its cause chain
+ * (`WorkflowFailedError` → `ActivityFailure` → `ApplicationFailure`).
+ */
+function hasFailureType(err: unknown, type: string): boolean {
+  let cur: unknown = err;
+  for (let i = 0; i < 6 && cur instanceof Error; i++) {
+    if ((cur as { type?: unknown }).type === type) {
+      return true;
+    }
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
+}
 const CaseParams = z.object({ caseId: z.string().uuid(), id: z.string().uuid() });
 
 /** What a re-screen answers 404 with, by code. */
@@ -370,10 +393,11 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   /**
    * Whether every lesson the dataset's corpus imported from repository memory came from a
    * repository of `teamId`. An imported lesson whose source memory item or repository is gone
-   * counts as from elsewhere: its provenance can no longer be shown.
+   * counts as from elsewhere: its provenance can no longer be shown. Read through `db`, the
+   * transaction holding the corpus lock when a team change decides on it.
    */
-  const importedLessonsBelongTo = async (datasetId: string, teamId: string) => {
-    const imported = await fastify.prisma.evalLesson.findMany({
+  const importedLessonsBelongTo = async (db: Tx, datasetId: string, teamId: string) => {
+    const imported = await db.evalLesson.findMany({
       select: { sourceMemoryItemId: true },
       where: { datasetId, source: 'IMPORTED' },
     });
@@ -389,7 +413,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       "checks the provenance of a dataset's imported lessons across teams",
       ['MemoryItem'],
       () =>
-        fastify.prisma.memoryItem.findMany({
+        db.memoryItem.findMany({
           select: { id: true, repository: { select: { teamId: true } } },
           where: { id: { in: wanted } },
         })
@@ -506,7 +530,22 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         sourceMemoryItemId: row.id,
         tags: row.tags,
       }));
-      const count = await fastify.temporal.replaceEvalLessons(datasetId, lessons);
+      let count: number;
+      try {
+        count = await fastify.temporal.replaceEvalLessons(datasetId, lessons);
+      } catch (err) {
+        // The worker re-checks provenance under the corpus lock: the dataset's team, or the
+        // repository's, changed after the check above.
+        if (hasFailureType(err, LESSONS_NOT_IN_DATASET_TEAM)) {
+          return sendError(
+            reply,
+            409,
+            LESSONS_NOT_IN_DATASET_TEAM,
+            "The dataset's team or the repository's changed during the import; nothing was imported"
+          );
+        }
+        throw err;
+      }
       await writeAuditLog(fastify, {
         action: 'UPDATE',
         actor: requireUser(request),
@@ -689,17 +728,6 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
             "The dataset reads another team's repository's setup secrets; unlink it first"
           );
         }
-        // Lessons imported from a repository's memory carry that repository's team's knowledge;
-        // they may move only to that team. One whose source is gone cannot be placed, so it holds
-        // the move too: replace the corpus first.
-        if (!(await importedLessonsBelongTo(ds.id, target))) {
-          return sendError(
-            reply,
-            400,
-            'LESSONS_NOT_IN_DATASET_TEAM',
-            "The dataset's lesson corpus was imported from a repository outside that team; replace it first"
-          );
-        }
         data.teamId = target;
         data.scope = 'TEAM';
         data.orgId = null;
@@ -721,18 +749,42 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
       if (Object.keys(data).length > 0) {
-        // Conditional on what was checked: a concurrent link of setup secrets, or another team
-        // change, between the read and this write answers 409 instead of being overwritten.
-        const { count } = await fastify.prisma.evalDataset.updateMany({
-          data,
-          where: {
-            id: ds.id,
-            scope: ds.scope,
-            setupSecretsConnectionId: ds.setupSecretsConnectionId,
-            teamId: ds.teamId,
-          },
+        const outcome = await fastify.prisma.$transaction(async (tx) => {
+          const target = data.teamId;
+          if (target) {
+            // Lessons imported from a repository's memory carry that repository's team's
+            // knowledge; they may move only to that team. One whose source is gone cannot be
+            // placed, so it holds the move too: replace the corpus first. Decided under the
+            // corpus lock the worker's replacement takes, so a lesson import cannot land between
+            // this check and the move.
+            // CLAUDE.md §7 exception: serialize a team change with the corpus replacement.
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${evalCorpusLockKey(ds.id)}, 0))`;
+            if (!(await importedLessonsBelongTo(tx, ds.id, target))) {
+              return 'LESSONS' as const;
+            }
+          }
+          // Conditional on what was checked: a concurrent link of setup secrets, or another team
+          // change, between the read and this write answers 409 instead of being overwritten.
+          const { count } = await tx.evalDataset.updateMany({
+            data,
+            where: {
+              id: ds.id,
+              scope: ds.scope,
+              setupSecretsConnectionId: ds.setupSecretsConnectionId,
+              teamId: ds.teamId,
+            },
+          });
+          return count === 0 ? ('CHANGED' as const) : ('DONE' as const);
         });
-        if (count === 0) {
+        if (outcome === 'LESSONS') {
+          return sendError(
+            reply,
+            400,
+            LESSONS_NOT_IN_DATASET_TEAM,
+            "The dataset's lesson corpus was imported from a repository outside that team; replace it first"
+          );
+        }
+        if (outcome === 'CHANGED') {
           return sendError(
             reply,
             409,
