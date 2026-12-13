@@ -269,6 +269,20 @@ original run (`409`) instead of starting a second one. Without one, each request
 idempotency is opt-in, because a schedule or a manual retry often *wants* to run the same payload
 again.
 
+**Launch bodies refuse unknown top-level fields.** A launch route does not strip a field it does not
+define: it answers `400` with `{ error: { code: 'UNKNOWN_FIELD', message, details } }`, so a value sent
+in the wrong place is never silently dropped. `details.fields` lists the unknown names,
+`details.suggestions` maps each to the likely intended place, and `details.accepted` lists the
+top-level fields the route takes. The message names the field and the suggestion: a key the
+template's `inputSchema` declares gets "`budgetTier` is not a top-level field; did you mean
+`payload.budgetTier`?", and a near miss of a top-level key gets "did you mean `budgetTier`?" (closest
+spelling by edit distance). The rule covers `POST /work-requests` and `POST /work-requests/:id/retry`,
+`POST /workflow-templates/:id/runs`, `POST /agent-runs` and `POST /agent-runs/:workRequestId/rerun`,
+`POST /epics`, `POST /prd-runs`, `POST /orchestrations`, `POST /campaigns` and the run-plan
+routes (`/run-plans`, `/route`, `/:id/approve`, `/:id/save-as-template`). Only top-level fields are
+checked: the contents of `payload` are validated against the template's `inputSchema`, as before.
+Other routes keep ignoring extra fields.
+
 `POST /api/v1/work-requests` takes the same header but does not derive its workflow ID from it: a work request
 already has a ticket-derived ID, and the in-flight guard on it (one running execution per ticket and repository,
 `409`) must keep holding whatever key arrives. The key is stored on the `RunInput` and is unique per submitter, so

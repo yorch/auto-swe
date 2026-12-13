@@ -72,6 +72,7 @@ import { reachableConnections } from '../lib/tenantScope.js';
 import { ExternalTicketIdSchema, MAX_DESCRIPTION_LENGTH } from '../lib/ticketId.js';
 import { isTicketReadInScope } from '../lib/ticketLookup.js';
 import { refuseUnchangedRerun } from '../lib/unchangedRerun.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { allocateWorkflowId, launchTrackedWorkflow } from '../lib/workflowLaunch.js';
 import { requireAuth, requireUser } from '../plugins/auth.js';
 
@@ -380,21 +381,31 @@ function replayDescriptionMatches(
   return prior.description === replayed;
 }
 
-const CreateWorkRequestSchema = z.object({
-  /** Launch a request that is unchanged since a not-actionable stop (docs/agents.md §3.8). */
-  acknowledgeUnchanged: z.boolean().optional(),
-  budgetTier: z.enum(BUDGET_TIERS).optional().default('STANDARD'),
-  /**
-   * What the agent should implement. Optional: left blank, the brief is built from the tracker
-   * ticket named by `externalTicketId` (400 `DESCRIPTION_REQUIRED` when it cannot be read).
-   */
-  description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
-  /** Network egress for this run's containers; can only be stricter than the configured policy. */
-  egressPolicy: egressPolicySchema.optional(),
-  externalTicketId: ExternalTicketIdSchema,
-  knowledgeBases: KnowledgeBaseOverridesSchema.optional(),
-  repoIds: z.array(z.string().uuid()).min(1).max(1), // MVP: single repo only
-});
+const CreateWorkRequestSchema = z
+  .object({
+    /** Launch a request that is unchanged since a not-actionable stop (docs/agents.md §3.8). */
+    acknowledgeUnchanged: z.boolean().optional(),
+    budgetTier: z.enum(BUDGET_TIERS).optional().default('STANDARD'),
+    /**
+     * What the agent should implement. Optional: left blank, the brief is built from the tracker
+     * ticket named by `externalTicketId` (400 `DESCRIPTION_REQUIRED` when it cannot be read).
+     */
+    description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
+    /** Network egress for this run's containers; can only be stricter than the configured policy. */
+    egressPolicy: egressPolicySchema.optional(),
+    externalTicketId: ExternalTicketIdSchema,
+    knowledgeBases: KnowledgeBaseOverridesSchema.optional(),
+    repoIds: z.array(z.string().uuid()).min(1).max(1), // MVP: single repo only
+  })
+  .strict();
+
+const RetryWorkRequestBody = z
+  .object({
+    acknowledgeUnchanged: z.boolean().optional(),
+    instructions: z.string().trim().max(4000).optional(),
+  })
+  .strict()
+  .nullish();
 
 const ListWorkRequestsQuery = paginationQuery({ defaultLimit: 50, maxLimit: 100 }).extend({
   /** Substring match on the external ticket ID. */
@@ -466,7 +477,10 @@ export const workRequestRoutes: FastifyPluginAsync = async (fastify) => {
       config: { mcpScope: 'write' },
       onRequest: requireAuth(),
       onSend: mcpWriteAuditHook,
-      preValidation: mcpWriteBegin('submit_work_request'),
+      preValidation: [
+        mcpWriteBegin('submit_work_request'),
+        rejectUnknownFields(CreateWorkRequestSchema),
+      ],
       schema: {
         body: CreateWorkRequestSchema,
         headers: IdempotencyHeaderSchema,
@@ -1022,13 +1036,9 @@ export const workRequestRoutes: FastifyPluginAsync = async (fastify) => {
     '/:id/retry',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(RetryWorkRequestBody),
       schema: {
-        body: z
-          .object({
-            acknowledgeUnchanged: z.boolean().optional(),
-            instructions: z.string().trim().max(4000).optional(),
-          })
-          .nullish(),
+        body: RetryWorkRequestBody,
         params: z.object({ id: z.string().uuid() }),
       },
     },

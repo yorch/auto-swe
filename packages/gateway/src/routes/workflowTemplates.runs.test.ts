@@ -524,6 +524,71 @@ describe('POST /workflow-templates/:id/runs', () => {
   });
 });
 
+describe('POST /workflow-templates/:id/runs: unknown top-level fields', () => {
+  const send = (h: Harness, payload: Record<string, unknown>) =>
+    h.app.inject({
+      headers: { authorization: 'Bearer t' },
+      method: 'POST',
+      payload,
+      url: `/api/v1/workflow-templates/${TEMPLATE_ID}/runs`,
+    });
+
+  it('answers UNKNOWN_FIELD and suggests payload.<key> for a field the input schema declares', async () => {
+    const h = buildHarness({
+      inputSchema: {
+        properties: { budgetTier: { type: 'string' }, description: { type: 'string' } },
+        type: 'object',
+      },
+    });
+    await h.app.ready();
+
+    const res = await send(h, { budgetTier: 'LARGE', payload: { description: 'x' } });
+
+    expect(res.statusCode).toBe(400);
+    const error = res.json().error;
+    expect(error.code).toBe('UNKNOWN_FIELD');
+    expect(error.message).toContain('`budgetTier` is not a top-level field');
+    expect(error.message).toContain('did you mean `payload.budgetTier`?');
+    expect(error.details.fields).toEqual(['budgetTier']);
+    expect(error.details.suggestions).toEqual({ budgetTier: 'payload.budgetTier' });
+    expect(h.started).toHaveLength(0);
+  });
+
+  it('suggests the closest top-level key for a typo', async () => {
+    const h = buildHarness();
+    await h.app.ready();
+
+    const res = await send(h, { lable: 'nightly', payload: {} });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('UNKNOWN_FIELD');
+    expect(res.json().error.details.suggestions).toEqual({ lable: 'label' });
+    expect(res.json().error.message).toContain('did you mean `label`?');
+  });
+
+  it('names every unknown field and lists the accepted ones when nothing is near', async () => {
+    const h = buildHarness();
+    await h.app.ready();
+
+    const res = await send(h, { payload: {}, qqqqqqqq: 1, zzzzzzzz: 2 });
+
+    expect(res.statusCode).toBe(400);
+    const error = res.json().error;
+    expect(error.details.fields).toEqual(['qqqqqqqq', 'zzzzzzzz']);
+    expect(error.details.suggestions).toEqual({});
+    expect(error.message).toContain('Accepted fields:');
+  });
+
+  it('still launches a body with only known fields', async () => {
+    const h = buildHarness();
+    await h.app.ready();
+
+    const res = await send(h, { label: 'nightly', payload: { description: 'x' } });
+
+    expect(res.statusCode).toBe(201);
+  });
+});
+
 describe('POST /workflow-templates/:id/runs with a callback', () => {
   it('stores the sealed callback with the request, and not in its raw payload', async () => {
     const h = buildHarness();

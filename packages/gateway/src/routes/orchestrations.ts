@@ -94,6 +94,7 @@ import {
   replyIfTemporalUnavailable,
   sendTemporalUnavailable,
 } from '../lib/temporalErrors.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { type LaunchGuard, launchTrackedWorkflow } from '../lib/workflowLaunch.js';
 import { requireAuth, requireCaller, requireUser } from '../plugins/auth.js';
 
@@ -212,6 +213,8 @@ type OrchestrationAction =
   | 'approval'
   | 'cancel'
   | 'propose';
+
+const StrictOrchestrationLaunch = OrchestrationLaunchSchema.strict();
 
 export const orchestrationRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
@@ -752,8 +755,11 @@ export const orchestrationRoutes: FastifyPluginAsync = async (fastify) => {
       config: { mcpScope: 'write', serviceScopes: ['runs:agent'] },
       onRequest: requireAuth(),
       onSend: mcpWriteAuditHook,
-      preValidation: mcpWriteBegin('orchestrations_launch'),
-      schema: { body: OrchestrationLaunchSchema, headers: IdempotencyHeaderSchema },
+      preValidation: [
+        mcpWriteBegin('orchestrations_launch'),
+        rejectUnknownFields(StrictOrchestrationLaunch),
+      ],
+      schema: { body: StrictOrchestrationLaunch, headers: IdempotencyHeaderSchema },
     },
     async (request, reply) => {
       const caller = requireCaller(request);

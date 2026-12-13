@@ -155,6 +155,7 @@ import { isValidTicketId } from '../lib/ticketId.js';
 import { launchTrackedTemplateRun } from '../lib/trackedTemplateLaunch.js';
 import { loadLaunchTrackerContexts } from '../lib/trackerLaunchContexts.js';
 import { refuseUnchangedRerun } from '../lib/unchangedRerun.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { planWindow } from '../lib/usageWindows.js';
 import {
   resolveWorkflowRunAttributionScope,
@@ -2385,17 +2386,42 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
   // active version. The request body is the generic payload validated against
   // the template's declared inputSchema (if any). Non-SWE templates that don't
   // need a connectionId may omit it; externalTicketId is auto-generated.
-  const RunTemplateBody = z.object({
-    /** Launch a request that is unchanged since a not-actionable stop (docs/agents.md §3.8). */
-    acknowledgeUnchanged: z.boolean().optional(),
-    /** Where to report the run's outcome (docs/run-callbacks.md). */
-    callback: CallbackRequestSchema.optional(),
-    /** Network egress for this run's containers; can only be stricter than the configured policy. */
-    egressPolicy: egressPolicySchema.optional(),
-    knowledgeBases: KnowledgeBaseOverridesSchema.optional(),
-    label: z.string().max(200).optional(),
-    payload: z.record(z.string(), z.unknown()).optional().default({}),
-  });
+  const RunTemplateBody = z
+    .object({
+      /** Launch a request that is unchanged since a not-actionable stop (docs/agents.md §3.8). */
+      acknowledgeUnchanged: z.boolean().optional(),
+      /** Where to report the run's outcome (docs/run-callbacks.md). */
+      callback: CallbackRequestSchema.optional(),
+      /** Network egress for this run's containers; can only be stricter than the configured policy. */
+      egressPolicy: egressPolicySchema.optional(),
+      knowledgeBases: KnowledgeBaseOverridesSchema.optional(),
+      label: z.string().max(200).optional(),
+      payload: z.record(z.string(), z.unknown()).optional().default({}),
+    })
+    .strict();
+
+  /**
+   * The keys of the template's input schema, for the "did you mean `payload.x`?" suggestion on an
+   * unknown top-level field. Read under the launcher's own visibility filter, so a template the
+   * caller cannot launch yields no hint.
+   */
+  const payloadKeysFor = async (request: FastifyRequest) => {
+    const id = (request.params as { id?: unknown }).id;
+    if (typeof id !== 'string' || !z.string().uuid().safeParse(id).success) {
+      return null;
+    }
+    const caller = requireCaller(request);
+    const tpl = await fastify.prisma.workflowTemplate.findFirst({
+      select: { inputSchema: true },
+      where:
+        caller.kind === 'service'
+          ? serviceLaunchableTemplateWhere(caller.principal, id)
+          : launchableTemplateWhere(caller.user, id),
+    });
+    return tpl && isInputSchema(tpl.inputSchema)
+      ? { keys: Object.keys(tpl.inputSchema.properties), prefix: 'payload' }
+      : null;
+  };
 
   app.post(
     '/:id/runs',
@@ -2405,7 +2431,10 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
       config: { mcpScope: 'write', serviceScopes: ['runs:launch'] },
       onRequest: requireAuth(),
       onSend: mcpWriteAuditHook,
-      preValidation: mcpWriteBegin('start_template_run'),
+      preValidation: [
+        mcpWriteBegin('start_template_run'),
+        rejectUnknownFields(RunTemplateBody, { nestedKeys: payloadKeysFor }),
+      ],
       schema: {
         body: RunTemplateBody,
         headers: IdempotencyHeaderSchema,

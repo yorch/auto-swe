@@ -3412,7 +3412,7 @@ describe('system templates are hidden and locked', () => {
     const response = await reviewApp.inject({
       headers: { authorization: 'Bearer fake' },
       method: 'POST',
-      payload: { payload: {}, repoId: SYSTEM_ID },
+      payload: { payload: {} },
       url: `/api/v1/workflow-templates/${SYSTEM_ID}/runs`,
     });
     expect(response.statusCode, response.body).toBe(409);
@@ -3490,7 +3490,7 @@ describe('system templates are hidden and locked', () => {
     ['PATCH', '', { description: 'x' }],
     ['POST', '/versions', { spec: VALID_SPEC }],
     ['POST', '/promote', { version: 1 }],
-    ['POST', '/runs', { payload: {}, repoId: SYSTEM_ID }],
+    ['POST', '/runs', { payload: {} }],
     ['POST', '/refine', { prompt: 'make it do something else' }],
     ['POST', '/webhook/regenerate', undefined],
     ['GET', '/versions/1', undefined],
@@ -3506,7 +3506,7 @@ describe('system templates are hidden and locked', () => {
     ['PATCH', '', { description: 'x' }],
     ['POST', '/versions', { spec: VALID_SPEC }],
     ['POST', '/promote', { version: 1 }],
-    ['POST', '/runs', { payload: {}, repoId: PLANNED_ID }],
+    ['POST', '/runs', { payload: {} }],
     ['POST', '/refine', { prompt: 'make it do something else' }],
     ['POST', '/webhook/regenerate', undefined],
     ['GET', '/versions/1', undefined],

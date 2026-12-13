@@ -18084,10 +18084,10 @@
       "title": "A bridged agent-run launch passes the MCP write guards, then the delivery-mode allowlist"
     },
     {
-      "anchor": "preValidation: mcpWriteBegin('start_agent_run'),",
-      "before": 6,
+      "anchor": "mcpWriteBegin('start_agent_run'),",
+      "before": 7,
       "id": "agentRunMcpRoute",
-      "lines": 10,
+      "lines": 12,
       "path": "packages/gateway/src/routes/agentRuns.ts",
       "title": "POST /agent-runs is reachable from MCP with the write scope, and audited as start_agent_run"
     },

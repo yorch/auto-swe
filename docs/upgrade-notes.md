@@ -3090,3 +3090,23 @@ already permits the published path. A fork that publishes its own images sets bo
 
 **Verify.** `docker pull` of the configured image succeeds on the worker's Docker host, and a new run starts
 its workspace without a pull error.
+
+### Launch routes refuse unknown top-level body fields (`this PR (see the merge commit)`)
+
+**Affected.** API clients, CI scripts and integrations of a deployment built before this change that
+call a launch route with a field the route does not define: `POST /api/v1/work-requests`,
+`POST /api/v1/work-requests/:id/retry`, `POST /api/v1/workflow-templates/:id/runs`,
+`POST /api/v1/agent-runs`, `POST /api/v1/agent-runs/:workRequestId/rerun`, `POST /api/v1/epics`,
+`POST /api/v1/prd-runs`, `POST /api/v1/orchestrations`, `POST /api/v1/campaigns` and the run-plan
+routes. The dashboard, the `auto-swe` CLI and the MCP tools send no such fields.
+
+**What changes.** These routes used to drop an unknown top-level field and launch anyway, so a
+`budgetTier` placed beside `payload` instead of inside it was lost without a trace. They now answer
+`400 UNKNOWN_FIELD` naming the field and, where one is near, the place it was probably meant for
+(`payload.budgetTier`, or the closest top-level key). Nothing is launched.
+
+**Actions.** Run the client once against the new gateway and move or remove each field the error
+names. A template input belongs inside `payload`.
+
+**Verify.** A launch with only documented fields answers as before; one with a stray field answers
+`400` with `error.code` `UNKNOWN_FIELD` and the field in `error.details.fields`.

@@ -28,18 +28,21 @@ import {
   reachableConnections,
 } from '../lib/tenantScope.js';
 import { ExternalTicketIdSchema, MAX_DESCRIPTION_LENGTH } from '../lib/ticketId.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { launchTrackedWorkflow } from '../lib/workflowLaunch.js';
 import { requireAuth, requireUser } from '../plugins/auth.js';
 import { resolveDefaultTemplate } from './workRequests.js';
 
-const CreateEpicSchema = z.object({
-  description: z
-    .string()
-    .min(1, 'description is required — tell the agent what to build across repos')
-    .max(MAX_DESCRIPTION_LENGTH),
-  externalTicketId: ExternalTicketIdSchema,
-  repoIds: z.array(z.string().uuid()).min(1),
-});
+const CreateEpicSchema = z
+  .object({
+    description: z
+      .string()
+      .min(1, 'description is required — tell the agent what to build across repos')
+      .max(MAX_DESCRIPTION_LENGTH),
+    externalTicketId: ExternalTicketIdSchema,
+    repoIds: z.array(z.string().uuid()).min(1),
+  })
+  .strict();
 
 const ListEpicsQuery = paginationQuery({ defaultLimit: 50, maxLimit: 100 }).extend({
   // MINE narrows to epics the caller requested; TEAM is everything visible to them.
@@ -434,6 +437,7 @@ export const epicRoutes: FastifyPluginAsync = async (fastify) => {
     '/',
     {
       onRequest: requireAuth({ handlerChecked: ['team.launch.multi-repo'] }),
+      preValidation: rejectUnknownFields(CreateEpicSchema),
       schema: {
         body: CreateEpicSchema,
       },

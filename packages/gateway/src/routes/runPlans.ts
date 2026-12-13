@@ -32,6 +32,7 @@ import { planIdForJob, RunPlanMemoSchema, startRunPlan, user8Of } from '../lib/r
 import { planSaveBlock, saveRunPlanAsTemplate } from '../lib/runPlanTemplate.js';
 import { EXCLUDE_SYSTEM_TEMPLATES } from '../lib/systemTemplate.js';
 import { teamMembershipFilter } from '../lib/templateLaunch.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { requireAuth, requireUser } from '../plugins/auth.js';
 
 /**
@@ -361,6 +362,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
     '/route',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(RouteBody),
       schema: { body: RouteBody },
     },
     async (request, reply) => {
@@ -468,6 +470,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
     '/',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(CreateBody),
       schema: { body: CreateBody, headers: IdempotencyHeaderSchema },
     },
     async (request, reply) => {
@@ -824,6 +827,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
     '/:id/approve',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(ApproveBody),
       schema: { body: ApproveBody, headers: IdempotencyHeaderSchema, params: IdParam },
     },
     async (request, reply) => {
@@ -989,6 +993,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
     '/:id/save-as-template',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(SaveAsTemplateBody),
       schema: { body: SaveAsTemplateBody, params: IdParam },
     },
     async (request, reply) => {

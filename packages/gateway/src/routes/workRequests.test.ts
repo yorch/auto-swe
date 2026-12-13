@@ -438,6 +438,40 @@ describe('POST /api/v1/work-requests', () => {
     expect(res.statusCode).toBe(400);
   });
 
+  describe('unknown top-level fields', () => {
+    const base = {
+      description: 'Add health endpoint',
+      externalTicketId: 'JIRA-1',
+      repoIds: ['00000000-0000-4000-8000-000000000001'],
+    };
+    const send = (extra: Record<string, unknown>) =>
+      app.inject({
+        headers: { authorization: 'Bearer test-token' },
+        method: 'POST',
+        payload: { ...base, ...extra },
+        url: '/api/v1/work-requests',
+      });
+
+    it('answers 400 UNKNOWN_FIELD naming a typo and the field it was probably meant to be', async () => {
+      const before = startedWorkflowIds.length;
+      const res = await send({ budgetTeir: 'LARGE' });
+      expect(res.statusCode).toBe(400);
+      const error = res.json().error;
+      expect(error.code).toBe('UNKNOWN_FIELD');
+      expect(error.message).toContain('`budgetTeir`');
+      expect(error.message).toContain('did you mean `budgetTier`?');
+      expect(error.details.fields).toEqual(['budgetTeir']);
+      expect(error.details.suggestions).toEqual({ budgetTeir: 'budgetTier' });
+      expect(startedWorkflowIds).toHaveLength(before);
+    });
+
+    it('lists the accepted fields when nothing is close', async () => {
+      const res = await send({ qqqqqqqq: true });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.message).toContain('Accepted fields:');
+    });
+  });
+
   describe('Idempotency-Key replay and egressPolicy', () => {
     const body = {
       description: 'Add health endpoint',

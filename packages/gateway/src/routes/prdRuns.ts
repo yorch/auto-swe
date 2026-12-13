@@ -9,25 +9,28 @@ import { sendError } from '../lib/httpErrors.js';
 import { IdempotencyHeaderSchema, workflowIdFromIdempotencyKey } from '../lib/idempotency.js';
 import { allOfTeams, authorizeLaunch, sendLaunchRefusal } from '../lib/launchAuthorization.js';
 import { runProvenance } from '../lib/runProvenance.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { launchTrackedWorkflow } from '../lib/workflowLaunch.js';
 import { requireAuth, requireUser } from '../plugins/auth.js';
 
-const CreatePrdRunSchema = z.object({
-  /** Full content of the PRD document (copied from Confluence / Google Docs). */
-  prdContent: z.string().min(1, 'prdContent is required'),
-  /** Title of the PRD. */
-  prdTitle: z.string().min(1, 'prdTitle is required'),
-  /**
-   * Jira project key, Linear team id, or GitHub "owner/repo" string used when
-   * creating tracker items. Optional — omit if the tracker is not configured.
-   */
-  projectKey: z.string().optional(),
-  /**
-   * IDs of the git_repo Connections that the PRD spans. Used by
-   * `submitPrdWorkRequests` to route stories to the correct repository.
-   */
-  repoIds: z.array(z.string().uuid()).min(1, 'at least one repoId is required'),
-});
+const CreatePrdRunSchema = z
+  .object({
+    /** Full content of the PRD document (copied from Confluence / Google Docs). */
+    prdContent: z.string().min(1, 'prdContent is required'),
+    /** Title of the PRD. */
+    prdTitle: z.string().min(1, 'prdTitle is required'),
+    /**
+     * Jira project key, Linear team id, or GitHub "owner/repo" string used when
+     * creating tracker items. Optional — omit if the tracker is not configured.
+     */
+    projectKey: z.string().optional(),
+    /**
+     * IDs of the git_repo Connections that the PRD spans. Used by
+     * `submitPrdWorkRequests` to route stories to the correct repository.
+     */
+    repoIds: z.array(z.string().uuid()).min(1, 'at least one repoId is required'),
+  })
+  .strict();
 
 const PRD_WORKFLOW_ID_PREFIX = 'prd-';
 
@@ -46,6 +49,7 @@ export const prdRunRoutes: FastifyPluginAsync = async (fastify) => {
     '/',
     {
       onRequest: requireAuth({ handlerChecked: ['team.launch.multi-repo'] }),
+      preValidation: rejectUnknownFields(CreatePrdRunSchema),
       schema: { body: CreatePrdRunSchema, headers: IdempotencyHeaderSchema },
     },
     async (request, reply) => {

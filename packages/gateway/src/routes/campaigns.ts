@@ -53,6 +53,7 @@ import { isOrgMember } from '../lib/orgAccess.js';
 import { paginationQuery } from '../lib/pagination.js';
 import { isTerminalSignalError } from '../lib/temporalErrors.js';
 import { memberTeams, permissionRequirement } from '../lib/tenantScope.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { launchTrackedWorkflow } from '../lib/workflowLaunch.js';
 import { requireAuth, requireUser } from '../plugins/auth.js';
 import { campaignControlRoutes } from './campaignControl.js';
@@ -95,6 +96,8 @@ function planFailureOf(row: {
   return at ? { at: at.toISOString(), reason: row.planFailureReason ?? '' } : null;
 }
 
+const StrictCampaignCreateBody = CampaignCreateBodySchema.strict();
+
 export const campaignRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
 
@@ -105,7 +108,8 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify) => {
     '/',
     {
       onRequest: requireAuth({ handlerChecked: ['team.launch.multi-repo'] }),
-      schema: { body: CampaignCreateBodySchema, headers: IdempotencyHeaderSchema },
+      preValidation: rejectUnknownFields(StrictCampaignCreateBody),
+      schema: { body: StrictCampaignCreateBody, headers: IdempotencyHeaderSchema },
     },
     async (request, reply) => {
       const body = request.body;
