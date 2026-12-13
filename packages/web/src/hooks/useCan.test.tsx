@@ -306,6 +306,32 @@ describe('useCanState', () => {
     expect(failed.result.current).toMatchObject({ allowed: false, pending: false });
   });
 
+  it('stays settled while a refused per-team answer is refetched', async () => {
+    // A refusal view invalidates the permissions when it mounts. The refused per-team query has no
+    // data, so its refetch reads as loading again; that must not swap the view for a spinner, or
+    // the view would remount, invalidate again, and loop.
+    let release: () => void = () => undefined;
+    let narrowedCalls = 0;
+    get.mockImplementation(async (url: string) => {
+      if (url.includes('?teamId=')) {
+        narrowedCalls += 1;
+        if (narrowedCalls > 1) {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        throw Object.assign(new Error('refused'), { status: 403 });
+      }
+      return ORG_ADMIN_ANSWER;
+    });
+    const { result } = renderHook(() => useCanState('team.members.manage', scope), { wrapper });
+    await waitFor(() => expect(result.current.pending).toBe(false));
+    void client.invalidateQueries({ queryKey: ['me', 'permissions'] });
+    await waitFor(() => expect(narrowedCalls).toBe(2));
+    expect(result.current).toMatchObject({ allowed: false, pending: false });
+    release();
+  });
+
   it('is not pending for a member team, which needs no per-team request', async () => {
     respond(MEMBER_ANSWER);
     const { result } = renderHook(

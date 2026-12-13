@@ -4,7 +4,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CheckAccessAgain, CheckPageAccessAgain } from './CheckAccessAgain';
+import {
+  CheckAccessAgain,
+  CheckPageAccessAgain,
+  MOUNT_RECHECK_COOLDOWN_MS,
+} from './CheckAccessAgain';
 
 const refresh = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }));
@@ -41,6 +45,38 @@ describe('CheckAccessAgain', () => {
     expect(invalidate).toHaveBeenLastCalledWith({ queryKey: ['teams'] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['me', 'permissions'] });
     expect(refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('the automatic recheck', () => {
+  it('runs once across remounts within the cooldown, so a standing refusal cannot loop', async () => {
+    const { invalidate, qc } = renderWith(<CheckAccessAgain />);
+    await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(2));
+    for (let i = 0; i < 3; i += 1) {
+      cleanup();
+      render(
+        <QueryClientProvider client={qc}>
+          <CheckAccessAgain />
+        </QueryClientProvider>
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs again once the cooldown has passed', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const { invalidate, qc } = renderWith(<CheckAccessAgain />);
+    await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(2));
+    cleanup();
+    now.mockReturnValue(1_000_000 + MOUNT_RECHECK_COOLDOWN_MS);
+    render(
+      <QueryClientProvider client={qc}>
+        <CheckAccessAgain />
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(4));
+    now.mockRestore();
   });
 });
 

@@ -69,7 +69,7 @@ export interface CanState {
  * and a not-found page there would be wrong for as long as the request is in flight or failed.
  */
 export function useCanState(capability: CapabilityKey, scope: CapabilityScope = {}): CanState {
-  const { data: perms, isLoading } = useEffectivePermissions();
+  const { data: perms, isLoading, isFetched } = useEffectivePermissions();
   const teamId = scope.teamId ?? null;
   const needsNarrowed =
     !!perms &&
@@ -85,7 +85,11 @@ export function useCanState(capability: CapabilityKey, scope: CapabilityScope = 
   return {
     allowed: holdsCapability(perms, capability, scope, narrowed.data),
     error: failed ? narrowed.error : null,
-    pending: isLoading || (needsNarrowed && narrowed.isLoading),
+    // Only the first answer is "pending": a refetch of a settled answer (a refusal view rechecking
+    // after a 403, which leaves no data and so reads as loading again) keeps showing what it had,
+    // instead of swapping the view for a spinner and remounting it.
+    pending:
+      (isLoading && !isFetched) || (needsNarrowed && narrowed.isLoading && !narrowed.isFetched),
     retry: () => void narrowed.refetch(),
   };
 }

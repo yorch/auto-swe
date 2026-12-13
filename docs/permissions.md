@@ -186,8 +186,10 @@ usePlatformAdmin()                          // the person holds every capability
   among them: they explain themselves in the browser with status 200 ([teams.md](./teams.md)). An
   inactive account is still sent Home, which explains it.
 - A refusal does not outlive a grant. The access-denied page and a team tab's explanation re-read
-  the cached permissions when they appear, so the navigation and controls catch up with a grant
-  made since; their **Check again** action does it on demand, and on the access-denied page also
+  the cached permissions when they appear (at most once every 30 seconds, however often they
+  remount), so the navigation and controls catch up with a grant made since; a refetch of an
+  answer already given keeps showing it rather than a loading state. Their **Check again** action
+  re-reads on demand, and on the access-denied page also
   re-renders the route on the server, whose check reads the gateway afresh.
 - The server-side checks behind `AccessLayout` (the session and the permissions read) wait at most
   five seconds for the gateway (`GATEWAY_CHECK_TIMEOUT_MS` in `web/src/lib/auth.server.ts`). A
