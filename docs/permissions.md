@@ -140,6 +140,11 @@ decide(standing, capability, resource?)    // Decision, with no database
   organization memberships they hold, and `GET /me/permissions` reports that standing. Platform-scoped
   capabilities are refused to any scoped token besides. An unscoped token and a session keep the
   administrator's standing ([architecture.md §5](./architecture.md#5-authentication)).
+- An **MCP OAuth token** follows the same rule: on a bridged tool call the gateway sets an
+  administrator's `request.user.role` to `USER` on every route except the admin tier (routes that
+  declare `mcpScope: 'admin'`, reached only with the separately consented `mcp:admin` scope), so a read
+  or write tool sees only the caller's own teams and organizations, and a platform-scoped capability
+  check refuses it ([mcp-server.md](./mcp-server.md#how-a-tool-is-authorized)).
 - The gateway caches a decision for the life of a request and never across requests. Memberships
   are read on each check.
 

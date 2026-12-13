@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { heldScope } from '../lib/authz.js';
 import { MCP_BRIDGE_HEADER, mcpBridgePlugin } from '../lib/mcp/bridge.js';
 import { createMcpTokenVerifier, type McpGrant } from '../lib/mcpTokenVerifier.js';
 import {
@@ -37,8 +38,19 @@ describe('requireAuth and the MCP bridge', () => {
     const app = Fastify();
     app.decorate('prisma', {
       apiToken: { findUnique: async () => null, update: async () => ({}) },
+      organizationMembership: { findMany: async () => [] },
+      team: { findMany: async () => [] },
+      // The token user is a member of one team, whatever their platform role.
+      teamMembership: {
+        findMany: async () => [{ role: 'MEMBER', team: { id: 'own-team', isActive: true } }],
+      },
+      // The same person through a session or API token, as the verifier sees them.
       user: {
-        findUnique: async () => ({ isActive: true, role: 'USER', slackId: null }),
+        findUnique: async () => ({
+          isActive: true,
+          role: state.user?.role ?? 'USER',
+          slackId: null,
+        }),
       },
     } as never);
     await app.register(authPlugin);
@@ -85,6 +97,12 @@ describe('requireAuth and the MCP bridge', () => {
         onRequest: requireAuth({ capability: 'platform.users.manage' }),
       },
       async (request) => probe(request)
+    );
+    // The teams a list would be filtered by: every team for a platform ADMIN, else their own.
+    app.get(
+      '/probe/teams',
+      { config: { mcpScope: 'read' }, onRequest: requireAuth({ handlerChecked: ['team.read'] }) },
+      async (request) => heldScope(request, 'team.read')
     );
     // A route that never opted in: the REST surface as it is today.
     app.get('/probe/undeclared', { onRequest: requireAuth() }, async (request) => probe(request));
@@ -306,8 +324,58 @@ describe('requireAuth and the MCP bridge', () => {
     state.user = { isActive: false, role: 'USER' };
     expect((await bridged('/probe/read', readToken)).statusCode).toBe(401);
     state.user = { isActive: true, role: 'ADMIN' };
-    const res = await bridged('/probe/read', readToken);
-    expect(res.json().role).toBe('ADMIN');
+    // Promoted since the token was issued: read at call time, and on the admin tier it is ADMIN.
+    expect((await bridged('/probe/admin', adminToken)).json().role).toBe('ADMIN');
+  });
+
+  // The rule a scoped personal access token follows: a leaked token of an administrator must not
+  // read every team. Only the admin tier, behind its own `mcp:admin` consent, keeps the standing.
+  describe('platform-admin standing', () => {
+    const asCaller = (token: string, scopes: string[], path: string) =>
+      app.mcpBridge?.get(app, { clientIp: '203.0.113.9', scopes, token, userId: TEST_USER }, path);
+    const asAdminSession = (path: string) =>
+      call('GET', path, {
+        authorization: `Bearer ${app.auth.signAccessToken({ role: 'ADMIN', sub: TEST_USER })}`,
+      });
+
+    it('never lets an ADMIN read or write token call a platform-admin route through a tool', async () => {
+      state.user = { isActive: true, role: 'ADMIN' };
+      // The same person signed in passes the route's platform capability check.
+      expect((await asAdminSession('/probe/lead-only')).statusCode).toBe(200);
+      for (const token of [readToken, writeToken, adminToken]) {
+        const res = await asCaller(token, ['mcp:read'], '/probe/lead-only');
+        expect(res?.status).toBe(403);
+      }
+    });
+
+    it('gives an ADMIN read or write token only the teams its user belongs to', async () => {
+      state.user = { isActive: true, role: 'ADMIN' };
+      expect((await asAdminSession('/probe/teams')).json()).toMatchObject({ all: true });
+      for (const token of [readToken, writeToken, adminToken]) {
+        const res = await asCaller(token, ['mcp:read'], '/probe/teams');
+        expect(res?.status).toBe(200);
+        expect(res?.body).toEqual({ all: false, orgIds: [], teamIds: ['own-team'] });
+      }
+      expect((await bridged('/probe/read', readToken)).json().role).toBe('USER');
+      expect((await bridged('/probe/write', writeToken, secret(), 'POST')).json().role).toBe(
+        'USER'
+      );
+    });
+
+    it('keeps an ADMIN on the admin tier, which only an mcp:admin token reaches', async () => {
+      state.user = { isActive: true, role: 'ADMIN' };
+      const res = await bridged('/probe/admin', adminToken);
+      expect(res.statusCode).toBe(200);
+      expect(res.json().role).toBe('ADMIN');
+    });
+
+    it('leaves a non-admin as they were', async () => {
+      const res = await asCaller(readToken, ['mcp:read'], '/probe/teams');
+      expect(res?.body).toEqual({ all: false, orgIds: [], teamIds: ['own-team'] });
+      expect((await bridged('/probe/read', readToken)).json().role).toBe('USER');
+      expect((await bridged('/probe/admin', adminToken)).json().role).toBe('USER');
+      expect((await asCaller(readToken, ['mcp:read'], '/probe/lead-only'))?.status).toBe(403);
+    });
   });
 
   it('refuses a token whose consent was revoked, with the secret in hand', async () => {

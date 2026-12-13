@@ -325,6 +325,10 @@ describe.skipIf(!enabled)('MCP read tools against Postgres', () => {
       await prisma.teamMembership.create({
         data: { teamId: ids.teama as string, userId: gone.id },
       });
+      // An administrator who is also a member of one team: through MCP, that team is all they see.
+      await prisma.teamMembership.create({
+        data: { teamId: ids.teamb as string, userId: admin.id },
+      });
     });
     people.alice = { ...alice, role: 'USER', token: (await issueToken(alice.cookie)).token };
     people.outsider = {
@@ -427,8 +431,12 @@ describe.skipIf(!enabled)('MCP read tools against Postgres', () => {
     for (const who of ['alice', 'outsider', 'admin'] as const) {
       it(`${who}: every list tool returns the rows REST returns, no more`, async () => {
         const p = people[who];
+        // An MCP token carries no platform-admin standing, so the administrator's REST twin is a
+        // regular member of the same one team (REST reads the role from the user row, not the
+        // token, so the administrator cannot be asked as a member directly).
+        const restAs = who === 'admin' ? people.outsider : p;
         const repos = await callTool(p.token, 'list_repositories');
-        const restRepos = await rest(p, '/api/v1/repositories');
+        const restRepos = await rest(restAs, '/api/v1/repositories');
         const ours = repos.json.result.structuredContent.repositories as Array<{ id: string }>;
         expect(idsOf(ours)).toEqual(
           idsOf(
@@ -439,19 +447,19 @@ describe.skipIf(!enabled)('MCP read tools against Postgres', () => {
         );
 
         const wrs = await callTool(p.token, 'list_work_requests');
-        const restWrs = await rest(p, '/api/v1/work-requests');
+        const restWrs = await rest(restAs, '/api/v1/work-requests');
         expect(idsOf(wrs.json.result.structuredContent.workRequests)).toEqual(
           idsOf(restWrs.body.data)
         );
         expect(wrs.json.result.structuredContent.total).toBe(restWrs.body.meta.total);
 
         const runs = await callTool(p.token, 'list_runs');
-        const restRuns = await rest(p, '/api/v1/workflow-runs');
+        const restRuns = await rest(restAs, '/api/v1/workflow-runs');
         expect(idsOf(runs.json.result.structuredContent.runs)).toEqual(idsOf(restRuns.body.data));
         expect(runs.json.result.structuredContent.total).toBe(restRuns.body.meta.total);
 
         const humans = await callTool(p.token, 'list_pending_human_steps');
-        const restHumans = await rest(p, '/api/v1/human-steps');
+        const restHumans = await rest(restAs, '/api/v1/human-steps');
         expect(idsOf(humans.json.result.structuredContent.humanSteps)).toEqual(
           idsOf(restHumans.body.data)
         );
@@ -480,15 +488,21 @@ describe.skipIf(!enabled)('MCP read tools against Postgres', () => {
       expect(missing.json.result.content[0].text).toBe('Run not found.');
     });
 
-    it('an ADMIN sees every team', async () => {
+    it('an ADMIN sees only the teams they belong to, as a scoped personal access token does', async () => {
       const { json } = await callTool(people.admin.token, 'list_runs');
-      const seen = idsOf(json.result.structuredContent.runs);
-      expect(seen).toEqual(expect.arrayContaining([ids.runa as string, ids.runb as string]));
+      expect(idsOf(json.result.structuredContent.runs)).toEqual([ids.runb]);
+      const signedIn = await rest(people.admin, '/api/v1/workflow-runs');
+      expect(idsOf(signedIn.body.data)).toEqual(
+        expect.arrayContaining([ids.runa as string, ids.runb as string])
+      );
       const run = await callTool(people.admin.token, 'get_run', { runId: ids.runb as string });
       expect(run.json.result.structuredContent.result).toEqual({
         prNumber: 22,
         prUrl: 'https://github.com/acme/api/pull/22',
       });
+      const other = await callTool(people.admin.token, 'get_run', { runId: ids.runa as string });
+      expect(other.json.result.isError).toBe(true);
+      expect(other.json.result.content[0].text).toBe('Run not found.');
     });
 
     it('get_run for a visible run is the allowlist and nothing else', async () => {

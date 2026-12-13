@@ -929,7 +929,8 @@ const MCP_ROLES: readonly string[] = PLATFORM_ROLES;
  * 4. the shared MCP verifier must accept it, which re-reads consent, client and user (else 401);
  * 5. its effective scopes must cover the route's `mcpScope` (else 403 `INSUFFICIENT_SCOPE`).
  *
- * The caller is the verified token's user, with their current role.
+ * The caller is the verified token's user, with their current role, less platform `ADMIN` on every
+ * route outside the admin tier (`withoutPlatformAdmin`, as for a scoped personal access token).
  */
 async function authenticateBridgedCall(
   request: FastifyRequest,
@@ -979,7 +980,11 @@ async function authenticateBridgedCall(
     payload: {
       exp: authInfo.expiresAt ?? now + 60,
       iat: now,
-      role: role as PlatformRole,
+      // Like a scoped personal access token, an MCP token carries no platform-admin standing: a
+      // leaked token of an administrator reads and writes only what a member of the same teams
+      // could. The one exception is the admin tier (`mcpScope: 'admin'`), which a token reaches
+      // only with `mcp:admin`, consented to separately, and whose routes are the operator's.
+      role: (mcpScope === 'admin' ? role : withoutPlatformAdmin(role)) as PlatformRole,
       sub: userId,
     },
   };

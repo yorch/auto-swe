@@ -3132,3 +3132,24 @@ full-access token, so keep it to where that is acceptable). Tokens are listed at
 **Verify.** With an administrator's `read` token, `GET /api/v1/me/permissions` returns
 `"platformRole": "USER"`, and `GET /api/v1/teams/<id>/members` for a team the owner does not belong
 to answers `403`.
+
+### An MCP token no longer carries platform-admin standing outside the admin tier (`this PR (see the merge commit)`)
+
+**Affected.** Deployments with `mcp.enabled` on where a platform administrator has connected an MCP
+client (an MCP OAuth grant listed under **Settings → Connected apps**). Other users' MCP clients are
+unaffected.
+
+**What changes.** A tool call now acts as its user would without platform `ADMIN`, as a scoped
+personal access token does, on every tool except the four admin-tier tools (`list_agent_library`,
+`list_agent_versions`, `list_skills`, `get_budget_report`, which need `mcp:admin`). Before, an
+administrator's MCP client read every team's runs, work requests, repositories, human steps, pull
+requests, epics, schedules, orchestrations and reports, and could launch or cancel on any team. Now
+those tools return only what the administrator's own team and organization memberships reach, and
+`get_run` on another team's run answers as for a run that does not exist. Nothing is
+stored differently; grants, consents and tokens are unchanged.
+
+**Actions.** An administrator whose MCP client reads or acts on teams they do not belong to joins
+those teams, or uses the dashboard or the REST API for that work.
+
+**Verify.** With an administrator's MCP client, `list_teams` returns only the teams the administrator
+belongs to, and `get_run` on a run of another team answers `Run not found.`
