@@ -58,7 +58,7 @@ import {
   resolveDefaults,
   writeCapableRefs,
 } from '../lib/orchestrationDefaults.js';
-import type { OrchestrationWorkflowInput } from '../lib/orchestrationInput.js';
+import { launchMarkers, type OrchestrationWorkflowInput } from '../lib/orchestrationInput.js';
 import {
   buildDetail,
   CHILD_LIVE_STATUSES,
@@ -2044,10 +2044,9 @@ export const orchestrationRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // 4b. An orchestration launched through MCP stays inside the MCP delivery policy for every
-      // child: the live allowlist of modes, and never more than the launch default allowed.
-      const mcpLaunched =
-        (orch.workRequest?.payload as { mcpLaunched?: unknown } | null | undefined)?.mcpLaunched ===
-        true;
+      // child: the live allowlist of modes, and never more than the launch default allowed. A
+      // missing root work request fails closed and is held to the policy too (`launchMarkers`).
+      const { mcpLaunched } = launchMarkers(orch.workRequest);
       if (mcpLaunched && writer) {
         const modes = (await resolveSettings(['mcp.agentRunAllowedDeliverModes']))[
           'mcp.agentRunAllowedDeliverModes'

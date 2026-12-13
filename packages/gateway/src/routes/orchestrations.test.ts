@@ -474,6 +474,16 @@ describe('orchestration routes', () => {
         });
       });
 
+      it('treats an orchestration whose root work request is gone as withheld', async () => {
+        // The flag lives on the root work request; without it nothing says how the orchestration
+        // was launched, so admission fails closed rather than granting the launcher's full role.
+        state.orch = orchRow({ workRequest: null, workRequestId: null });
+        await call('POST', `/${ORCH}/children`, token(), { intent, turnKey: 'k' });
+        expect(launcher.launch.mock.calls[0]?.[2].caller).toMatchObject({
+          user: { role: 'USER', sub: USER_ID },
+        });
+      });
+
       it('leaves an orchestration a session or unscoped token launched with the current role', async () => {
         // No flag: a session launch, or one from before the flag existed.
         state.orch = orchRow();
@@ -3175,6 +3185,21 @@ describe('orchestration routes', () => {
         state.orch = orchRow({ deliveryDefault: 'none' });
         expect((await spawn(writer('draft_pr'))).statusCode).toBe(201);
         expect(launcher.launch.mock.calls[0]?.[2].orchestration.guard).toBeUndefined();
+      });
+
+      it('holds an orchestration whose root work request is gone to the MCP policy', async () => {
+        // Nothing then says how it was launched, so it fails closed: the delivery allowlist and
+        // the concurrency cap guard apply as for an MCP launch.
+        state.orch = orchRow({
+          deliveryDefault: 'draft_pr',
+          workRequest: null,
+          workRequestId: null,
+        });
+        const res = await spawn(writer('draft_pr'));
+        expect(res.statusCode).toBe(409);
+        expect(res.json().error.message).toContain('MCP delivery restriction');
+        expect((await spawn(writer('branch'))).statusCode).toBe(201);
+        expect(typeof launcher.launch.mock.calls[0]?.[2].orchestration.guard).toBe('function');
       });
 
       it('passes an MCP-launched child the cap guard, which refuses at the cap', async () => {

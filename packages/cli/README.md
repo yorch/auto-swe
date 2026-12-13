@@ -301,14 +301,14 @@ pr-policy bot-approval <repoId> <on|off>
                                      unmet reason (exit 1); off needs a team lead or platform
                                      admin and withdraws the approvals
 
-evals list                           List eval datasets (admin token)
+evals list                           List the eval datasets you may read
 evals show <id>                      Print a dataset's cases
 evals rescreen <id> [--case=<case-id>]
                                      Reset a dataset's cases (or one) to unscreened and
                                      start its flake screen
 evals results [--run=<id>] [--source=GATE|REVIEW|MERGE] [--scorer=<s>] [--limit=N]
                                      Query captured eval signals
-evals run <dataset-slug> --candidate=<ref> --against=<ref>
+evals run <dataset-slug|dataset-id> --candidate=<ref> --against=<ref>
           [--candidate-runtime=mastra|claude-code] [--against-runtime=mastra|claude-code]
                                      Run the regression gate; exits 1 on a regression,
                                      2 when the eval run fails without a verdict, is
@@ -323,9 +323,13 @@ help                                 Show usage
 `pr-policy mode` and `pr-policy bot-approval` call the gateway (see [`docs/pr-evaluation.md`](../../docs/pr-evaluation.md)).
 
 `bundle` (singular) is token-free local authoring over `@auto-swe/sdk`; `bundles`
-(plural) hits `/api/v1/platform/bundles` and needs an admin token. `evals` also needs an
-admin token; `evals run` is the regression gate a nightly CI job polls to completion
-(see [`docs/evals.md`](../../docs/evals.md)).
+(plural) hits `/api/v1/platform/bundles` and needs an admin token. `evals` reads the datasets of
+your teams (every dataset with a platform admin token), and `evals rescreen` and `evals run` need
+an admin of the dataset's team or a platform admin; `evals run` is the regression gate a nightly CI
+job polls to completion (see [`docs/evals.md`](../../docs/evals.md)). A slug is unique only within
+its scope and team, so a team's dataset may share one with a platform-wide benchmark; `evals run`
+then refuses to guess, lists the datasets with that slug by id, scope and team, and takes the id in
+the slug's place.
 
 ## `auto-swe orchestrate`
 

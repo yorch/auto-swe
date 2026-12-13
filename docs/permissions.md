@@ -185,6 +185,19 @@ usePlatformAdmin()                          // the person holds every capability
   entries equal to the layouts' guards. A team space's Manage, Governance and Settings tabs are not
   among them: they explain themselves in the browser with status 200 ([teams.md](./teams.md)). An
   inactive account is still sent Home, which explains it.
+- A refusal does not outlive a grant. The access-denied page and a team tab's explanation re-read
+  the cached permissions when they appear (at most once every 30 seconds, however often they
+  remount), so the navigation and controls catch up with a grant made since; a refetch of an
+  answer already given keeps showing it rather than a loading state. Their **Check again** action
+  re-reads on demand, and on the access-denied page also
+  re-renders the route on the server, whose check reads the gateway afresh.
+- The server-side checks in `web/src/lib/auth.server.ts` — the session read every gate makes, the
+  permissions read behind `AccessLayout` (`requireAccess`), and the
+  `/api/v1/platform/usage/scopes` read behind `requireUsageScope` — share one deadline per request:
+  together they wait at most five seconds for the gateway (`GATEWAY_CHECK_TIMEOUT_MS`), reading the
+  response bodies included. A gateway that does not answer in time, like one that is down or
+  answers 5xx, gives "could not verify your access" with a reload hint: the page is not shown, and
+  the person is not told they lack access.
 - The role selects offer the roles up to the person's effective rank on the team: all three for
   authority held through the organization or the platform, the person's own team role and below for
   authority held through a team role. The gateway applies the same rule and refuses the rest.
@@ -269,7 +282,7 @@ _Generated from `packages/shared/src/permissions/catalog/` by `scripts/gen-permi
 | `platform.audit.read` | platform | read | — | — | yes | — | Read the audit log, security events, activity, assistant diagnostics and platform transcript exports. |
 | `platform.budgets.read-all` | platform | read | — | — | yes | — | Read budget alerts across every organization. |
 | `platform.callbacks.private-network` | platform | sensitive | — | — | yes | — | Let a callback endpoint reach a private network address. |
-| `platform.catalog.manage` | platform | governance | — | — | yes | — | Manage the model and tool catalogs, global skills and agents, autonomy policies, harness profiles, evals, readiness and outcome reports. |
+| `platform.catalog.manage` | platform | governance | — | — | yes | — | Manage the model and tool catalogs, global skills and agents, autonomy policies, harness profiles, every eval dataset (platform-wide, organization and every team's) and judge rubrics, readiness and outcome reports. |
 | `platform.config.grants.manage` | platform | governance | — | — | yes | — | Create and remove settings grants. |
 | `platform.integrations.manage` | platform | sensitive | — | — | yes | — | Configure GitHub credentials, webhook secrets and installations, system config, Slack install, MCP connections, package registries, marketplaces, skill sources and bundles. |
 | `platform.join-request-notifications.manage` | platform | operation | — | — | yes | — | List the team join-request notification outbox and re-queue a failed notification. |
@@ -323,6 +336,8 @@ _Generated from `packages/shared/src/permissions/catalog/` by `scripts/gen-permi
 | `team.callbacks.read` | team | read | MEMBER | — | yes | no | See a team's callback endpoints and their deliveries. |
 | `team.credentials.manage` | team | sensitive | ADMIN | — | yes | yes | Manage a team's model provider credentials. |
 | `team.delete` | team | governance | — | — | yes | yes | Delete a team. |
+| `team.evals.manage` | team | sensitive | ADMIN | — | yes | yes | Create and change a team's eval datasets (whose golden tests run as code), their lesson corpus and setup-secrets repository, re-check their cases, and start benchmark runs charged to the team. |
+| `team.evals.read` | team | read | MEMBER | — | yes | no | Read a team's eval datasets, their cases and lesson corpus, and their benchmark runs, results, trends and suite health. |
 | `team.join-requests.create` | team | operation | — | — | yes | yes | Ask to join a team. Any signed-in person who is not a member and can see the team may; the route checks that itself and needs no capability, so only a platform admin holds this one in the catalog. |
 | `team.members.manage` | team | governance | LEAD | ADMIN | yes | yes | Invite, add, change the role of and remove team members, never above the actor’s own rank. |
 | `team.members.read` | team | read | MEMBER | ADMIN | yes | no | List a team's members. |

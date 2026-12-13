@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ADMIN_PERMISSIONS, permissionsFor, setPermissions } from '@/test/permissions';
 import { setupFetchMock, withQuery } from '@/test/rtl-helpers';
 import EvalDatasetPage from './page';
 
+vi.mock('@/hooks/useEffectivePermissions', async () =>
+  (await import('@/test/permissions')).permissionsMock()
+);
+
+beforeEach(() => setPermissions(ADMIN_PERMISSIONS));
 afterEach(() => vi.unstubAllGlobals());
 
 // jsdom implements <dialog> without showModal()/close(); stand in for the browser's.
@@ -315,5 +321,78 @@ describe('EvalDatasetPage', () => {
     expect(screen.getByText(/auto-swe evals run big-bench/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     expect(screen.getByText('https://github.com/acme/repo-25')).toBeTruthy();
+  });
+
+  describe('a team member who may read but not manage the dataset', () => {
+    const flaky = {
+      baselineSha: 'abcdef1234567890',
+      createdAt: '2026-09-01T00:00:00.000Z',
+      datasetId: DS_ID,
+      flakeRuns: 3,
+      flakeScreened: false,
+      goldenTest: 'yarn test web',
+      id: 'case-2',
+      input: {},
+      reference: null,
+      repoUrl: 'https://github.com/acme/web',
+      tags: [],
+    };
+    const mockDataset = () =>
+      setupFetchMock({
+        [`GET /api/v1/platform/evals/${DS_ID}`]: () => ({
+          data: {
+            caseCount: 1,
+            cases: [flaky],
+            createdAt: '2026-09-01T00:00:00.000Z',
+            description: null,
+            id: DS_ID,
+            lessons: [],
+            name: 'Payments bench',
+            orgId: null,
+            scope: 'TEAM',
+            setupSecretsRepository: null,
+            slug: 'pay-bench',
+            teamId: 't-pay',
+            teamName: 'Payments',
+          },
+        }),
+        'GET /api/v1/platform/evals/runs': () => ({
+          data: [],
+          meta: { limit: 20, offset: 0, total: 0 },
+        }),
+        'GET /api/v1/repositories': () => ({ data: [], meta: { limit: 500, offset: 0, total: 0 } }),
+        'GET /api/v1/teams': () => ({ data: [{ id: 't-pay', name: 'Payments' }] }),
+      });
+
+    it('shows the dataset with no control that would be refused', async () => {
+      setPermissions(
+        permissionsFor({ teams: [{ capabilities: ['team.evals.read'], teamId: 't-pay' }] })
+      );
+      mockDataset();
+      render(withQuery(<EvalDatasetPage params={resolvedParams({ id: DS_ID })} />));
+      expect(await screen.findByText('Payments bench')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /^Re-check/ })).toBeNull();
+      expect(screen.queryByText('Import lessons')).toBeNull();
+      const picker = screen.getByRole('button', { name: /Team the dataset belongs to/ });
+      expect((picker as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("gives the team's admin the dataset's controls", async () => {
+      setPermissions(
+        permissionsFor({
+          teams: [{ capabilities: ['team.evals.read', 'team.evals.manage'], teamId: 't-pay' }],
+        })
+      );
+      mockDataset();
+      render(withQuery(<EvalDatasetPage params={resolvedParams({ id: DS_ID })} />));
+      expect(
+        await screen.findByRole('button', {
+          name: 'Re-check case https://github.com/acme/web at abcdef1234',
+        })
+      ).toBeTruthy();
+      expect(screen.getAllByText('Import lessons').length).toBeGreaterThan(0);
+      const picker = screen.getByRole('button', { name: /Team the dataset belongs to/ });
+      expect((picker as HTMLButtonElement).disabled).toBe(false);
+    });
   });
 });

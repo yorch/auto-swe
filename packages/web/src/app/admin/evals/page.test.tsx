@@ -6,6 +6,9 @@ import { resetNavigation } from '@/test/mockNavigation';
 import { setupFetchMock, stubDialogPrototype, withQuery } from '@/test/rtl-helpers';
 
 vi.mock('next/navigation', async () => (await import('@/test/mockNavigation')).navigationMock());
+vi.mock('@/hooks/useEffectivePermissions', async () =>
+  (await import('@/test/permissions')).permissionsMock()
+);
 
 // Recharts needs a laid-out container; record what the chart was handed instead.
 const chartData = vi.fn();
@@ -31,10 +34,14 @@ vi.mock('@/components/charts/SuiteHealthChart', () => ({
   },
 }));
 
+import { ADMIN_PERMISSIONS, permissionsFor, setPermissions } from '@/test/permissions';
 import GovernEvalsPage from './page';
 
 beforeAll(() => stubDialogPrototype());
-beforeEach(() => resetNavigation('', '/admin/evals'));
+beforeEach(() => {
+  resetNavigation('', '/admin/evals');
+  setPermissions(ADMIN_PERMISSIONS);
+});
 afterEach(() => {
   vi.unstubAllGlobals();
   chartData.mockReset();
@@ -341,5 +348,29 @@ describe('GovernEvalsPage', () => {
 
     expect(await screen.findByText('New eval dataset')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Create dataset' })).toBeTruthy();
+  });
+
+  it('shows a team member the page with no authoring control and no judge rubrics', async () => {
+    setPermissions(
+      permissionsFor({ teams: [{ capabilities: ['team.evals.read'], teamId: 't-pay' }] })
+    );
+    const spy = mock();
+    render(withQuery(<GovernEvalsPage />));
+    await screen.findByText('Window mean');
+    expect(screen.queryByRole('button', { name: 'New dataset' })).toBeNull();
+    expect(urls(spy).some((u) => u.includes('/evals/rubrics'))).toBe(false);
+  });
+
+  it("offers a team admin a new dataset, but not the platform's judge rubrics", async () => {
+    setPermissions(
+      permissionsFor({
+        teams: [{ capabilities: ['team.evals.read', 'team.evals.manage'], teamId: 't-pay' }],
+      })
+    );
+    const spy = mock();
+    render(withQuery(<GovernEvalsPage />));
+    await screen.findByText('Window mean');
+    expect(screen.getByRole('button', { name: 'New dataset' })).toBeTruthy();
+    expect(urls(spy).some((u) => u.includes('/evals/rubrics'))).toBe(false);
   });
 });

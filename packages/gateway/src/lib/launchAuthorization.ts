@@ -325,6 +325,23 @@ async function decideTeamBudgets(
   return { ok: true };
 }
 
+/**
+ * The budget half of a launch decision alone: each org's monthly cap, then each team's. For a
+ * launch that names no repository and whose caller's access the route has already decided by
+ * capability — an offline eval run of a team's dataset, which spends against the dataset's team
+ * and that team's organization. The same refusals, codes and statuses as {@link authorizeLaunch}.
+ */
+export async function authorizeLaunchBudgets(
+  prisma: PrismaClient,
+  input: { orgs?: LaunchOrg[]; teams?: LaunchTeam[] }
+): Promise<LaunchDecision> {
+  const orgDecision = await decideOrgBudgets(prisma, launchOrgs([], input.orgs));
+  if (!orgDecision.ok) {
+    return orgDecision;
+  }
+  return decideTeamBudgets(prisma, launchTeams([], input.teams));
+}
+
 /** A repository as a service principal's launch decision reads it. */
 export interface ServiceLaunchRepo {
   id: string;

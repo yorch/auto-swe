@@ -26,6 +26,7 @@ import {
   useEvalTrends,
   useLatestEvalRuns,
 } from '@/hooks/useAdmin';
+import { useCan, usePlatformAdmin } from '@/hooks/useCan';
 import { useWorkflowTemplates } from '@/hooks/useTemplates';
 import { useUrlFilters } from '@/hooks/useUrlFilters';
 import { customRangeIgnored, dateRangePatch, describeRange, parseDateRange } from '@/lib/dateRange';
@@ -96,6 +97,9 @@ function EvalsWorkspace() {
   const chosenScorer = params.get('scorer') ?? '';
   const [resultScorer, setResultScorer] = useState('');
   const [creatingDataset, setCreatingDataset] = useState(false);
+  // A platform admin authors any dataset and the judge rubrics; a team admin, their team's datasets.
+  const platformAdmin = usePlatformAdmin();
+  const canCreateDataset = useCan('team.evals.manage');
   const trendsQuery = useEvalTrends(range, {
     by: by || undefined,
     templateId: templateId || undefined,
@@ -365,9 +369,11 @@ function EvalsWorkspace() {
                   {datasets.length} dataset{datasets.length === 1 ? '' : 's'}
                 </span>
               )}
-              <Button onClick={() => setCreatingDataset(true)} size="sm">
-                New dataset
-              </Button>
+              {canCreateDataset && (
+                <Button onClick={() => setCreatingDataset(true)} size="sm">
+                  New dataset
+                </Button>
+              )}
             </span>
           </CardHeader>
           <QueryBoundary
@@ -409,11 +415,15 @@ function EvalsWorkspace() {
             ) : (
               <EmptyState
                 hint={
-                  <>
-                    Create one with New dataset; list and run datasets with{' '}
-                    <code className="font-mono text-paper-300">auto-swe evals list</code> and{' '}
-                    <code className="font-mono text-paper-300">auto-swe evals run</code>.
-                  </>
+                  canCreateDataset ? (
+                    <>
+                      Create one with New dataset; list and run datasets with{' '}
+                      <code className="font-mono text-paper-300">auto-swe evals list</code> and{' '}
+                      <code className="font-mono text-paper-300">auto-swe evals run</code>.
+                    </>
+                  ) : (
+                    "None of your teams has an eval dataset. A team's admins create them."
+                  )
                 }
                 icon="layers"
                 title="No datasets yet"
@@ -463,8 +473,10 @@ function EvalsWorkspace() {
         />
       </Card>
 
-      <EvalRubrics />
-      <CreateEvalDatasetModal onClose={() => setCreatingDataset(false)} open={creatingDataset} />
+      {platformAdmin && <EvalRubrics />}
+      {canCreateDataset && (
+        <CreateEvalDatasetModal onClose={() => setCreatingDataset(false)} open={creatingDataset} />
+      )}
     </div>
   );
 }

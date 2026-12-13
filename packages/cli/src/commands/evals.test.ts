@@ -449,6 +449,52 @@ describe('runEvalsCommand', () => {
     expect(stderrWrites.join('')).toContain("No dataset with slug 'missing'");
   });
 
+  it('run refuses a slug two datasets share and names them, and runs one by its id', async () => {
+    const team = {
+      caseCount: 1,
+      createdAt: '2026-06-24T00:00:00Z',
+      description: null,
+      id: 'ds-team',
+      name: 'Team copy',
+      scope: 'TEAM',
+      slug: 'golden',
+      teamId: 't1',
+      teamName: 'Payments',
+    };
+    const global = {
+      ...team,
+      id: 'ds-global',
+      name: 'Benchmark',
+      scope: 'GLOBAL',
+      teamId: null,
+      teamName: null,
+    };
+    const fetchMock = vi.fn(async () => jsonResponse({ data: [team, global] }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const code = await runEvalsCommand(
+      ['run', 'golden', '--candidate=feat', '--against=main'],
+      ENV
+    );
+    expect(code).toBe(1);
+    const err = stderrWrites.join('');
+    expect(err).toContain("2 datasets have the slug 'golden'");
+    expect(err).toContain('ds-team  [TEAM]  team Payments  — Team copy');
+    expect(err).toContain('ds-global  [GLOBAL]  — Benchmark');
+    // Only the list was read: nothing was launched.
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: [team, global] }))
+      .mockResolvedValueOnce(jsonResponse({ data: { id: 'run-1', status: 'RUNNING' } }))
+      .mockResolvedValueOnce(jsonResponse({ data: { id: 'run-1', status: 'SUCCESS' } }));
+    expect(
+      await runEvalsCommand(['run', 'ds-global', '--candidate=feat', '--against=main'], ENV)
+    ).toBe(0);
+    const launch = fetchMock.mock.calls[1] as unknown as [string, { body: string }];
+    expect(JSON.parse(launch[1].body).datasetId).toBe('ds-global');
+  });
+
   it('maps a gateway error to exit 2', async () => {
     globalThis.fetch = vi.fn(async () => ({
       ok: false,

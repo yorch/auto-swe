@@ -164,11 +164,14 @@ scope. It then runs a bounded TDD loop scoring the golden test's exit code.
 **Setup secrets come from a linked repository.** A case's workspace runs the
 [workspace setup](./repositories.md#workspace-setup) its pinned commit's `.auto-swe/setup.yml`
 defines. A dataset may name one repository (`EvalDataset.setupSecretsConnectionId`, set on the
-dataset page or with `PUT /api/v1/platform/evals/:id/setup-secrets-repository`, platform ADMIN,
-audited); every case's setup — the candidate's workspace, the flake screen and re-validation —
+dataset page or with `PUT /api/v1/platform/evals/:id/setup-secrets-repository` by whoever manages
+the dataset (below), audited; a team admin also needs `team.repos.eval-link` on the repository's
+team, as the repository's own panel asks); every case's setup — the candidate's workspace, the flake screen and re-validation —
 then reads the setup secrets that repository holds. A TEAM dataset may only name a repository of
 its own team, and an ORGANIZATION dataset one of a team in its organization; the platform route
-refuses others (`REPO_NOT_IN_DATASET_TEAM`, `REPO_NOT_IN_DATASET_ORG`). From a repository's
+refuses others (`REPO_NOT_IN_DATASET_TEAM`, `REPO_NOT_IN_DATASET_ORG`). A team admin gets
+`REPO_NOT_IN_DATASET_TEAM` for a repository that does not exist too, so the answer never says
+whether another team's repository does; a platform admin gets `404 REPO_NOT_FOUND` for it. From a repository's
 **Eval datasets using these secrets** panel, next to its setup secrets, a team admin links or
 unlinks the team's datasets and an organization `ADMIN` of the team's organization links or unlinks the
 organization's datasets; a platform ADMIN sees both
@@ -178,13 +181,63 @@ with `{ linked }`, audited). GLOBAL datasets are linked by a platform ADMIN only
 repository named, setup runs with no secrets, and a setup that names one fails with
 `WORKSPACE_SETUP_FAILED`. Deleting the repository clears the link.
 
+**Who may read and change a dataset.** A platform admin (`platform.catalog.manage`) reads and
+changes every dataset — platform-wide, organization and every team's — and the judge rubrics. A
+TEAM dataset is also read by every member of its team (`team.evals.read`) and managed by its team's
+admins (`team.evals.manage`, a `sensitive` capability: a dataset's golden tests run as code and its
+runs spend the team's budget). Reading covers the dataset list and detail, its cases and lesson
+corpus, its harness runs, and the results, trends and suite health of them; managing covers
+creating and editing the dataset, re-checking its cases, changing a case's stack, its lesson corpus
+and import, its setup-secrets repository and starting a run. Platform-wide (GLOBAL) and
+ORGANIZATION datasets, and judge rubrics, stay a platform admin's. Every list and aggregate
+(`GET /api/v1/platform/evals`, `…/runs`, `…/results`, `…/trends`, `…/suite-health`) is narrowed to
+the TEAM datasets of the caller's teams before it counts anything, so another team's dataset, or a
+platform-wide one, adds nothing to what a team member sees; for a caller who is not a platform
+admin, `results` and `trends` hold only harness rows of those datasets, never a workflow run's
+online signals. A dataset, or a harness run of one, the caller may not read answers
+`404 DATASET_NOT_FOUND` (`404 EVAL_RUN_NOT_FOUND`), as if it did not exist; one they read but may not
+manage answers `403 FORBIDDEN` naming `team.evals.manage`, or `the team is deactivated` for a
+deactivated team, whose members still read it. Every check above (`REPO_NOT_IN_DATASET_TEAM`,
+`LESSONS_NOT_IN_DATASET_TEAM`, `DATASET_SETUP_SECRETS_LINKED`, `DATASET_CHANGED`, the launch budget
+check) applies to a team admin as to a platform admin, and every change is audited the same way.
+
+**A team admin's screening is bounded.** A screen provisions a workspace per case per screen run
+and makes no model call, so no budget bounds it. A create from anyone but a platform admin may hold
+at most `evals.teamMaxCases` cases (default 200; a platform-admin setting) and answers
+`400 TOO_MANY_CASES` above it; a platform admin's create is held only to the API's own limit of
+10,000. A team admin's dataset or case re-screen, and a case stack change, answer
+`409 SCREEN_IN_PROGRESS` while the dataset's screen (`eval-screen-<datasetId>`) is still running,
+and `503` when Temporal cannot say whether it is; a platform admin's are not held.
+
+**Past runs stay with the team they ran under.** A harness run records the team it ran under
+(`EvalRun.attributedTeamId`, the dataset's team at launch), and every run read — the runs list, a
+run's detail, and the `results` and `trends` built from its rows — follows that team, not the team
+the dataset belongs to now. Moving a dataset from team A to team B therefore moves its cases and
+lesson corpus to B, while the runs made under A stay readable by A's members and hidden from B's;
+B's members read the runs made after the move. A's members keep a run's detail too, including the
+dataset's name in it, though they can no longer open the dataset itself. A run with no recorded
+team (one older than the attribution, or of a dataset that had no team at launch) follows the
+dataset's current team. A dataset made platform-wide takes all its runs with it: a team reads runs
+only of a dataset that is still a TEAM dataset.
+
+**A case's repository URL never reads back with credentials.** A private fixture repository is
+cloned with the credential written into its URL (`https://x-access-token:<token>@host/…`), the only
+way a case authenticates; the harness, the flake screen and re-validation clone it as stored. Only a
+platform admin may store such a URL: a create from anyone else whose case URL carries userinfo
+answers `400 CASE_REPO_URL_HAS_CREDENTIALS`. Every read (`GET /api/v1/platform/evals/:id` and the
+case routes) returns the URL with its userinfo removed, keeping the host and path, to every caller,
+a platform admin included, so a stored credential is never shown to the team the dataset belongs to.
+
 **A dataset may belong to a team.** The create body (`POST /api/v1/platform/evals`) and the edit
 route (`PATCH /api/v1/platform/evals/:id`, which also changes the name and description) take an
 optional `teamId`. Naming a team makes the dataset a TEAM dataset of that team; leaving it unset
-keeps it platform-wide (GLOBAL), and clearing a TEAM dataset's team makes it GLOBAL again. Both
-routes, like every eval route, need `platform.catalog.manage`: it is a platform-scoped capability,
-so whoever holds it may give a dataset any active team, and the dashboard's New dataset dialog and
-the dataset page's **Team** picker offer every team. The team must exist and be active
+keeps it platform-wide (GLOBAL), and clearing a TEAM dataset's team makes it GLOBAL again. A
+platform admin may give a dataset any active team or none. A team admin may only name a team they
+administer, and never none: they create only TEAM datasets of their teams, and move one only to
+another team they administer (`403 FORBIDDEN`, naming `team.evals.manage`, or
+`platform.catalog.manage` for no team or a non-TEAM scope; decided before the team is looked up, so
+the refusal says nothing about whether it exists). The dashboard's New dataset dialog and the
+dataset page's **Team** picker offer accordingly. The team must exist and be active
 (`TEAM_NOT_FOUND`, `TEAM_INACTIVE`); a team with a scope other than `TEAM` is refused
 (`DATASET_SCOPE_MISMATCH`), and so is a `TEAM` scope with no team (`DATASET_TEAM_REQUIRED`). A
 dataset that reads another team's repository's setup secrets cannot move to a new team until the
@@ -194,27 +247,33 @@ the platform page, so the repository's team could no longer see or clear the lin
 with the dataset, so a dataset whose corpus was imported from repository memory moves only to the
 team owning every source repository; one whose source lesson or repository is gone does not move
 until its corpus is replaced (`LESSONS_NOT_IN_DATASET_TEAM`). A TEAM dataset likewise imports
-lessons only from its own team's repositories (`REPO_NOT_IN_DATASET_TEAM`). A TEAM dataset created
+lessons only from its own team's repositories (`REPO_NOT_IN_DATASET_TEAM`). The worker decides that
+again when it writes the corpus (`replaceEvalLessons`), under a per-dataset lock that a team change
+of the dataset also takes, against the dataset's team and the source repositories' teams as they
+are then: an import whose dataset or repository changed team after the route's check writes nothing
+and answers `409 LESSONS_NOT_IN_DATASET_TEAM`. A TEAM dataset created
 with no team becomes GLOBAL when its team is cleared. The edit, the platform setup-secrets link and
 the repository panel's link each write only if the dataset still has the team, scope and link they
 checked; one that changed in between answers `409 DATASET_CHANGED`. Each change is audited. The dataset list and detail
-(`GET /api/v1/platform/evals`, `GET …/:id`) carry `teamId` and `teamName`; they are platform-only
-like the rest of the eval API, so a team member reads no dataset there, and a dataset's existence is
-not shown to another team. A team's own admins see its TEAM datasets only in its repositories'
+(`GET /api/v1/platform/evals`, `GET …/:id`) carry `teamId` and `teamName`, and show a team member
+only their teams' datasets (above). A team's admins also see its TEAM datasets in its repositories'
 **Eval datasets using these secrets** panel, which lists the datasets of that one team.
 
 **A team dataset charges its team.** A dataset's team is what its runs are charged to
 (`ownerOfDataset`): every model call of its harness runs writes `AgentTrace.teamId` and the team's
 organization, so the spend counts in the team's monthly spend (`teamMonthSpend`) and in its
-organization's, and the call is held to the team's monthly USD cap and the organization's. A team
-already at its cap stops its dataset's runs at their next model call with a non-retryable
-`BUDGET_EXCEEDED`: before any case completed the run fails, after one it ends partial with
-`partial.reason` `team_budget` (below). No launch check refuses the run first. A platform-wide
+organization's, and the call is held to the team's monthly USD cap and the organization's. Starting
+a run (`POST /api/v1/platform/evals/runs`) checks both caps first, as every launch path does: a team
+or organization already at its cap is refused with `402 TEAM_BUDGET_EXCEEDED` or
+`402 ORG_BUDGET_EXCEEDED`, before any run row exists. A run that reaches the cap while it is going
+stops at its next model call with a non-retryable `BUDGET_EXCEEDED`: before any case completed the
+run fails, after one it ends partial with `partial.reason` `team_budget` (below). A dataset with no
+team but an organization is checked against that organization's cap alone. A platform-wide
 dataset is charged to no team and held to no team cap, and so is a dataset whose team was
 deactivated after it was given one: a retired team is charged nothing, and neither is its
 organization. Embedding the lesson corpus (`replaceEvalLessons`) is charged to the same owner. The
 nightly regression run picks only a GLOBAL dataset with the configured slug (the oldest, when
-several share it), so it never charges a team. The harness reads the dataset's team once,
+several share it), so it never charges a team and checks no cap at launch. The harness reads the dataset's team once,
 when its activity starts, so changing a dataset's team moves only runs whose harness starts
 afterwards; a run already going keeps the owner and the attributed team it read.
 
@@ -370,7 +429,7 @@ not screened. A screen's result is written only if the case is still unscreened 
 commit and golden test are still the ones it ran. A case's reference cannot be edited through the
 API, so a new reference is a new case, which starts unscreened.
 
-**Re-screening.** An admin resets a dataset's cases, or one case, to never-screened
+**Re-screening.** Whoever manages the dataset (§3) resets its cases, or one case, to never-screened
 (`flakeRuns = 0`, `flakeScreened = false`, `flakeScreenInfraErrors = 0`) and starts the dataset's screen with
 `POST /api/v1/platform/evals/:id/rescreen` or `POST /api/v1/platform/evals/:id/cases/:caseId/rescreen`,
 the re-check buttons on the dataset page, or `auto-swe evals rescreen <dataset-id> [--case=<id>]`.
@@ -415,8 +474,8 @@ verdicts into trends per template, model, and prompt version.
 
 | Surface | Where |
 |---|---|
-| Dashboard | `/admin/evals` — each scorer's daily mean over a 7, 30, or 90-day UTC window or a custom span of up to 366 days, charted by week above 90 days (`since` / `until` on `GET /api/v1/platform/evals/trends`); every captured result, paginated and filterable by scorer and source, linked to the run or harness run it scored; the datasets, each with its team; the judge rubrics, with a form to create a global one |
-| Dataset detail | `/admin/evals/datasets/[id]` — the dataset's team (changed after a confirmation that names the budget effect), the cases with their stability (flake-screen) state, a re-check of every case or of one already checked, the lesson corpus with an import from a repository's recorded lessons, and the dataset's harness runs, each side with its runtime override |
+| Dashboard | `/admin/evals`, open to anyone holding `team.evals.read` on a team and showing them only their teams' datasets (§3) — each scorer's daily mean over a 7, 30, or 90-day UTC window or a custom span of up to 366 days, charted by week above 90 days (`since` / `until` on `GET /api/v1/platform/evals/trends`); every captured result, paginated and filterable by scorer and source, linked to the run or harness run it scored; the datasets, each with its team, and New dataset for a team or platform admin; the judge rubrics, with a form to create a global one, for a platform admin only |
+| Dataset detail | `/admin/evals/datasets/[id]` — its controls shown only to whoever manages the dataset; the dataset's team (changed after a confirmation that names the budget effect), the cases with their stability (flake-screen) state, a re-check of every case or of one already checked, the lesson corpus with an import from a repository's recorded lessons, and the dataset's harness runs, each side with its runtime override |
 | Harness run detail | `/admin/evals/runs/[id]` — the paired verdict, overall and per tag, the runtimes each side ran on, the cases left unscored for want of a passing screen, why a run is inconclusive, and that run's results with the runtime of each |
 | Run detail | The eval panel on `/runs/[id]` |
 | REST | `/api/v1/platform/evals` (datasets, cases, runs, rubrics, `results`, `trends` — one bounded aggregate per UTC day — and `rescreen`) |
@@ -451,8 +510,8 @@ verdicts into trends per template, model, and prompt version.
 
 Each dataset owns an isolated, static lesson corpus in `eval_lessons`. Production recall,
 search, explanation and consolidation do not read this table. Eval recall and its tools do not
-read `memory_items`. Platform admins list the corpus with
-`GET /api/v1/platform/evals/:id/lessons`, replace it with
+read `memory_items`. Whoever reads the dataset (§3) lists the corpus with
+`GET /api/v1/platform/evals/:id/lessons`; whoever manages it replaces it with
 `PUT /api/v1/platform/evals/:id/lessons` (`{lessons: [{content, failureType, tags}]}`), or snapshot
 repository lessons with `POST /api/v1/platform/evals/:id/lessons/import` (`{repoId, limit}`).
 Replacement clears a corpus when `lessons` is empty. The maximum is 50 lessons, each at most
@@ -491,14 +550,33 @@ CLI equivalents are `--candidate-memory=on` and `--against-memory=off` on `evals
   an ORGANIZATION dataset's organization, and the dialog has no per-case judge-rubric reference. A stored case's stack can be changed
   from the dataset page and by the case route, which resets that case's stability check and
   quarantine. The `gate` scorer is unaffected: it runs on the repository's own executor image.
-- **Only a platform admin authors or reads datasets.** A dataset can belong to a team, but every
-  eval route needs `platform.catalog.manage`, so a team's own members cannot create, edit, list or
-  run their team's datasets; they see its runs only through the Governance tab and the spend.
-- **A lesson import is not conditional on the dataset's team.** The import route checks a TEAM
-  dataset's team and then starts the corpus replacement on Temporal; a team change committed between
-  the two leaves another team's lessons in the moved dataset. Both are platform-admin actions.
-- **A team dataset's runs are not refused at launch.** `POST /api/v1/platform/evals/runs` and the
-  scheduled regression run check no budget; a team at its cap stops them at their first model call.
+- **Platform-wide and organization datasets are a platform admin's alone.** A team member never
+  sees a GLOBAL dataset, including the one the nightly regression runs, nor an ORGANIZATION one;
+  no organization role confers either eval capability, so an organization admin has no eval access
+  to the organization's teams or datasets through that role. A team lead reads a team's datasets
+  but only its admins change them.
+- **A team member sees only harness signals on the eval pages.** For anyone but a platform admin,
+  the results list and the trends are narrowed to harness rows of their teams' datasets; the online
+  signals scorers write on workflow runs stay on each run's own page, and the template filter of
+  the trends therefore matches nothing for them.
+- **The pages stay under `/admin/evals`.** There is no Evals tab on a team's own page; a team member
+  reaches the datasets from the Admin area's Evals entry, which lists every team of theirs together.
+- **A team admin's re-screens are bounded in concurrency, not in number.** One screen of a dataset
+  runs at a time, but a team admin may start the next as soon as one finishes; there is no per-team
+  rate limit on screening, and its workspace time is charged to no budget.
+- **A platform admin's scoped token reads only their own teams' datasets.** A personal access
+  token with the `read` scope never exercises a platform capability and withholds its owner's
+  platform role, so through it a platform admin reads the TEAM datasets of the teams they belong to,
+  as any member would, and none of the GLOBAL or ORGANIZATION ones or another team's.
+- **A repository's team move is not serialised with a dataset's corpus.** The corpus replacement
+  and a dataset's team change share a lock, but moving a repository to another team takes no part
+  in it: a corpus already imported from a repository keeps those lessons when the repository moves,
+  and only the dataset's next team change (`LESSONS_NOT_IN_DATASET_TEAM`) or a replacement of the
+  corpus notices.
+- **The launch budget check is best-effort under concurrency.** `POST /api/v1/platform/evals/runs`
+  reads the team's and the organization's spend as every launch path does, so runs started together
+  read the same total, and a run already going spends until the mid-run guard stops it at its next
+  model call.
 - **Historical replay is not built.** Replaying real production tickets against their original
   repository states would need snapshot infrastructure the platform does not have. The regression
   gate rests on the frozen benchmark plus online scoring and canary instead.

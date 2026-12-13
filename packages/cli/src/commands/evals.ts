@@ -34,7 +34,7 @@ const SUB_HELP = `auto-swe evals — inspect eval datasets and run the regressio
 `;
 
 const RUN_USAGE =
-  'Usage: evals run <dataset-slug> --candidate=<ref> --against=<ref> [--candidate-runtime=<runtime>] [--against-runtime=<runtime>]\n';
+  'Usage: evals run <dataset-slug|dataset-id> --candidate=<ref> --against=<ref> [--candidate-runtime=<runtime>] [--against-runtime=<runtime>]\n';
 
 class UsageError extends Error {}
 
@@ -179,13 +179,26 @@ async function cmdRun(rest: string[], env: CliEnv): Promise<number> {
     }
     throw err;
   }
-  // Resolve slug → id.
+  // Resolve slug → id. A slug is unique only within its scope and team, so a team's dataset can
+  // share one with the platform-wide benchmark: refuse to guess, and name the candidates by id.
   const datasets = await apiRequest<EvalDatasetSummary[]>(env, 'GET', '/api/v1/platform/evals');
-  const ds = datasets.find((d) => d.slug === slug);
-  if (!ds) {
+  const byId = datasets.find((d) => d.id === slug);
+  const matches = byId ? [byId] : datasets.filter((d) => d.slug === slug);
+  if (matches.length === 0) {
     process.stderr.write(`No dataset with slug '${slug}'\n`);
     return 1;
   }
+  if (matches.length > 1) {
+    process.stderr.write(
+      `${matches.length} datasets have the slug '${slug}'; pass the id of the one to run:\n`
+    );
+    for (const d of matches) {
+      const team = d.teamName ? `  team ${d.teamName}` : '';
+      process.stderr.write(`  ${d.id}  [${d.scope}]${team}  — ${d.name}\n`);
+    }
+    return 1;
+  }
+  const ds = matches[0] as EvalDatasetSummary;
   const started = await apiRequest<EvalRunDto>(env, 'POST', '/api/v1/platform/evals/runs', {
     baselineRef: flags.against,
     ...(baselineRuntime ? { baselineRuntime } : {}),

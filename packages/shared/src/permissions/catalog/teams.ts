@@ -2,7 +2,7 @@ import { defineCapabilities } from './define.js';
 
 /**
  * Team settings, members, budget, secrets, credentials, plugins, agents, skills, callbacks,
- * service principals, sandbox policy, and the read-only view of a team's governance. Team creation is `org.teams.create`.
+ * service principals, sandbox policy, eval datasets, and the read-only view of a team's governance. Team creation is `org.teams.create`.
  */
 export const teamCapabilities = defineCapabilities({
   'team.agents.manage': {
@@ -78,6 +78,20 @@ export const teamCapabilities = defineCapabilities({
     class: 'governance',
     description: 'Delete a team.',
     scope: 'team',
+  },
+  'team.evals.manage': {
+    class: 'sensitive',
+    description:
+      "Create and change a team's eval datasets (whose golden tests run as code), their lesson corpus and setup-secrets repository, re-check their cases, and start benchmark runs charged to the team.",
+    scope: 'team',
+    team: 'ADMIN',
+  },
+  'team.evals.read': {
+    class: 'read',
+    description:
+      "Read a team's eval datasets, their cases and lesson corpus, and their benchmark runs, results, trends and suite health.",
+    scope: 'team',
+    team: 'MEMBER',
   },
   'team.join-requests.create': {
     class: 'operation',

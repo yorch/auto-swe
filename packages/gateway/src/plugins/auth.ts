@@ -40,7 +40,7 @@ import {
 import { assertHandlerChecked, enforceCapability } from '../lib/authz.js';
 import { MCP_BRIDGE_HEADER } from '../lib/mcp/bridge.js';
 import { MCP_SCOPE_ADMIN, MCP_SCOPE_READ, MCP_SCOPE_WRITE } from '../lib/mcpOAuth.js';
-import { launchedWithoutPlatformAdmin } from '../lib/orchestrationInput.js';
+import { launchMarkers } from '../lib/orchestrationInput.js';
 import { admitScopedPat } from '../lib/patScopes.js';
 
 // ── JWT Configuration ──
@@ -1435,7 +1435,8 @@ type OrchestrationRefusal = { status: 401 | 403 | 503; code: string; message: st
  * ACTIVE or WAITING (else 401, so ending an orchestration revokes its tokens); its launcher is
  * still active (a person) or enabled and still holding `runs:agent` (a principal). The request
  * then acts as the launcher, with their current role, like any other credential, less platform
- * `ADMIN` when the orchestration was launched without it (`launchedWithoutPlatformAdmin`).
+ * `ADMIN` when the orchestration was launched without it (`launchMarkers`) or its
+ * root work request, which records that, is missing.
  */
 async function admitOrchestrationToken(
   request: FastifyRequest,
@@ -1564,8 +1565,10 @@ async function admitOrchestrationToken(
   }
   // An orchestration launched by a credential without platform-admin standing (an MCP token, a
   // scoped personal access token) never acts with it: the launcher's current role, less `ADMIN`.
-  // Without the flag (a session or full-access token launched it) the current role stands.
-  const withheld = launchedWithoutPlatformAdmin(orchestration.workRequest?.payload);
+  // Without the flag (a session or full-access token launched it) the current role stands. The
+  // flag lives on the root work request; with that row gone nothing says how the orchestration
+  // was launched, so it fails closed and acts without the standing too (`launchMarkers`).
+  const { withheld } = launchMarkers(orchestration.workRequest);
   if (withheld) {
     request.platformAdminWithheld = true;
   }

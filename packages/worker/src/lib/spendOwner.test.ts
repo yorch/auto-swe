@@ -170,18 +170,19 @@ describe('owner lookups', () => {
     expect(await ownerOfConnection('conn')).toEqual({ orgId: 'org-of-c', teamId: 'c' });
 
     // A team dataset is charged to its team (and the team's organization), whatever orgId says.
-    h.dataset.mockResolvedValue({ orgId: null, teamId: 't' });
-    h.team.mockResolvedValue({ ...team('t'), isActive: true });
+    // Read through the dataset's team relation, in one query.
+    h.dataset.mockResolvedValue({ orgId: null, team: { ...team('t'), isActive: true } });
     expect(await ownerOfDataset('d')).toEqual({ orgId: 'org-of-t', teamId: 't' });
+    expect(h.dataset.mock.calls[0][0].select.team).toEqual({
+      select: { id: true, isActive: true, orgId: true },
+    });
     // ...unless the team was deactivated: then nobody is charged, not even its organization.
-    h.team.mockResolvedValue({ ...team('t'), isActive: false });
-    expect(await ownerOfDataset('d')).toEqual({});
-    h.team.mockResolvedValue(null);
+    h.dataset.mockResolvedValue({ orgId: 'org-of-t', team: { ...team('t'), isActive: false } });
     expect(await ownerOfDataset('d')).toEqual({});
 
-    h.dataset.mockResolvedValue({ orgId: 'org-only', teamId: null });
+    h.dataset.mockResolvedValue({ orgId: 'org-only', team: null });
     expect(await ownerOfDataset('d')).toEqual({ orgId: 'org-only' });
-    h.dataset.mockResolvedValue({ orgId: null, teamId: null });
+    h.dataset.mockResolvedValue({ orgId: null, team: null });
     expect(await ownerOfDataset('d')).toEqual({});
   });
 });

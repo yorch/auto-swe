@@ -12636,7 +12636,7 @@
       "title": "The usage page is gated on a held scope, not the platform role"
     },
     {
-      "anchor": "app.get('/evals/suite-health', { onRequest: adminOnly }, async () => {",
+      "anchor": "app.get('/evals/suite-health', { onRequest: reading }, async (request) => {",
       "before": 4,
       "id": "suiteHealth",
       "lines": 50,

@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ADMIN_PERMISSIONS, permissionsFor, setPermissions } from '@/test/permissions';
 import { bodyOf, setupFetchMock, stubDialogPrototype, withQuery } from '@/test/rtl-helpers';
 import { CreateEvalDatasetModal } from './CreateEvalDatasetModal';
 
 const push = vi.fn();
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
+vi.mock('@/hooks/useEffectivePermissions', async () =>
+  (await import('@/test/permissions')).permissionsMock()
+);
 
 beforeAll(() => stubDialogPrototype());
+beforeEach(() => setPermissions(ADMIN_PERMISSIONS));
 afterEach(() => {
   cleanup();
   push.mockReset();
@@ -133,6 +138,38 @@ describe('CreateEvalDatasetModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create dataset' }));
     await waitFor(() => expect(push).toHaveBeenCalledWith('/admin/evals/datasets/ds-9'));
     expect(bodyOf(spy, '/platform/evals')).toMatchObject({ scope: 'TEAM', teamId: 't-pay' });
+  });
+
+  it('offers a team admin only the teams they manage, and no platform-wide dataset', async () => {
+    setPermissions(
+      permissionsFor({
+        teams: [
+          { capabilities: ['team.evals.read', 'team.evals.manage'], teamId: 't-pay' },
+          { capabilities: ['team.evals.read'], teamId: 't-api' },
+        ],
+      })
+    );
+    const spy = setupFetchMock({
+      'GET /api/v1/teams': () => ({ data: TEAMS }),
+      'POST /api/v1/platform/evals': () => ({
+        data: { ...created, scope: 'TEAM', teamId: 't-pay', teamName: 'Payments' },
+      }),
+    });
+    renderOpen();
+    const team = await screen.findByRole('option', { hidden: true, name: 'Payments' });
+    const select = team.closest('select') as HTMLSelectElement;
+    // The select's own blank placeholder aside, the one team they manage.
+    expect(
+      Array.from(select.options)
+        .map((o) => o.textContent?.trim())
+        .filter(Boolean)
+    ).toEqual(['Payments']);
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Bench' } });
+    fireEvent.change(screen.getByLabelText(/^Slug/), { target: { value: 'bench' } });
+    fillCase(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Create dataset' }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/admin/evals/datasets/ds-9'));
+    expect(bodyOf(spy, '/platform/evals')).toMatchObject({ teamId: 't-pay' });
   });
 
   it('shows the API error and stays open', async () => {
