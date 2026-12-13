@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyInfraError } from './infraErrorHint';
+import { classifyInfraError } from './infraErrorHint.js';
 
 describe('classifyInfraError', () => {
   it.each([
