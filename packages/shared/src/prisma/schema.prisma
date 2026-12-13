@@ -1522,6 +1522,7 @@ model Team {
   configPermissions     ConfigPermission[]
   memoryItems           MemoryItem[]           @relation("TeamMemoryItems")
   agentTraces           AgentTrace[]           @relation("TeamAgentTraces")
+  attributedEvalRuns    EvalRun[]              @relation("EvalRunAttributedTeam")
   agentTranscripts      AgentTranscript[]      @relation("TeamAgentTranscripts")
   callbackEndpoints     CallbackEndpoint[]
   autonomyPolicies      AutonomyPolicy[]
@@ -3386,10 +3387,18 @@ model EvalRun {
   summary          Json?
   startedAt        DateTime    @default(now()) @map("started_at") @db.Timestamptz
   endedAt          DateTime?   @map("ended_at") @db.Timestamptz
+  /// The team whose governance view the run's security events reach: the dataset's team, else the
+  /// team owning the repository whose setup secrets the cases read. Written once when the harness
+  /// starts; null when neither names a team, and on runs that predate the column. It is not spend
+  /// attribution: the run's spend follows the dataset's owner (`AgentTrace.teamId`).
+  attributedTeamId String?     @map("attributed_team_id") @db.Uuid
+  attributedTeam   Team?       @relation("EvalRunAttributedTeam", fields: [attributedTeamId], references: [id], onDelete: SetNull)
 
   results EvalResult[]
+  traces  AgentTrace[]
 
   @@index([datasetId, startedAt])
+  @@index([attributedTeamId, startedAt])
   @@map("eval_runs")
 }
 
@@ -3573,6 +3582,11 @@ model AgentTrace {
   /// when the conversation is deleted, so the row's spend survives it.
   assistantMessageId String?           @map("assistant_message_id") @db.Uuid
   assistantMessage   AssistantMessage? @relation(fields: [assistantMessageId], references: [id], onDelete: SetNull)
+  /// The offline eval run (`EvalRun`) whose harness wrote this row; such a row has no `run`. Null for
+  /// every other activity and on rows that predate the column; set null when the eval run is
+  /// deleted, so the row's spend survives it.
+  evalRunId     String?       @map("eval_run_id") @db.Uuid
+  evalRun       EvalRun?      @relation(fields: [evalRunId], references: [id], onDelete: SetNull)
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz
 
   @@index([runId, nodeId])
@@ -3583,6 +3597,7 @@ model AgentTrace {
   @@index([teamId, createdAt])
   @@index([orgId, createdAt])
   @@index([assistantMessageId])
+  @@index([evalRunId])
   @@map("agent_traces")
 }
 

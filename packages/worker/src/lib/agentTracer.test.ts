@@ -112,6 +112,16 @@ describe('AgentTracer.persist', () => {
     expect(createManyMock.mock.calls[1]?.[0].data[0]).toMatchObject({ assistantMessageId: null });
   });
 
+  it('stamps the eval run it is given, and NULL when it is given none', async () => {
+    const tracer = new AgentTracer();
+    tracer.addLlmResponse({ agent: null, durationMs: 5, role: 'r' });
+    await tracer.persist({ evalRunId: 'eval-1', runId: undefined, workflowId: 'w' }, 'n', 'r');
+    tracer.addLlmResponse({ agent: null, durationMs: 5, role: 'r' });
+    await tracer.persist({ runId: undefined, workflowId: 'w' }, 'n', 'r');
+    expect(createManyMock.mock.calls[0]?.[0].data[0]).toMatchObject({ evalRunId: 'eval-1' });
+    expect(createManyMock.mock.calls[1]?.[0].data[0]).toMatchObject({ evalRunId: null });
+  });
+
   it('records the spec node, recording id and step attempt it was given', async () => {
     const tracer = new AgentTracer();
     tracer.addActivityEvent({ name: 'e' });

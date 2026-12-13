@@ -178,6 +178,14 @@ with `{ linked }`, audited). GLOBAL datasets are linked by a platform ADMIN only
 repository named, setup runs with no secrets, and a setup that names one fails with
 `WORKSPACE_SETUP_FAILED`. Deleting the repository clears the link.
 
+**A run is attributed to the team of what it evaluates.** When the harness starts it writes
+`EvalRun.attributedTeamId`: the dataset's own team, else the team owning its setup-secrets
+repository, else nothing. Every trace row the run's cases write carries the run
+(`AgentTrace.evalRunId`), so their security events reach that team's Governance tab
+([autonomy-policies.md](./autonomy-policies.md)) as well as the platform feed. Spend is separate
+and unchanged: a run's trace rows are charged to the dataset's owner (its team, else its
+organization, else nobody), never to the attributed team.
+
 **Only flake-screened cases are scored.** A case is scored once its reference passed every run of
 its flake screen (§4). A case never screened, or whose screen failed, is skipped — as is a case
 re-validation quarantined — so a flaky floor cannot move the verdict. Every run's summary carries
@@ -352,7 +360,7 @@ page and `auto-swe evals show` mark each case as screened, flaky, or not checked
 | `EvalResult` | One row per scorer — normalized `value`, `passed`, `rationale`, for a judge row the model and cost of its call, and for a harness row the implementer `runtime` the candidate ran on. Indexed for per-scorer and per-day trend queries |
 | `EvalDataset` | A versioned, scope-cascaded benchmark |
 | `EvalCase` | One case — `input`, optional `reference`, `sourceRunId` provenance, tags, its flake-screen state (`flakeScreened`, `flakeRuns`, `flakeScreenInfraErrors`) and whether re-validation quarantined it |
-| `EvalRun` | One execution of a dataset — status, candidate/baseline refs, each side's optional runtime override, aggregate statistics |
+| `EvalRun` | One execution of a dataset — status, candidate/baseline refs, each side's optional runtime override, aggregate statistics, and the team it is attributed to for governance (`attributedTeamId`) |
 | `EvalRubric` | A versioned judging rubric; `code-review-quality` ships seeded |
 
 `EvalResult` joins to `WorkflowRun`, `WorkflowStep`, and `AgentTrace`, which is what turns one-off

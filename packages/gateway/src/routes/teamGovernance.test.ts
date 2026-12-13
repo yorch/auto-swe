@@ -321,8 +321,17 @@ describe('GET /api/v1/teams/:id/security-events', () => {
     expect(res.json().data.map((e: { eventType: string }) => e.eventType)).toEqual(['SHELL_BLOCK']);
     const { where } = prisma.agentTrace.findMany.mock.calls[0][0];
     expect(where.OR).toEqual([{ error: { startsWith: 'blocked by shell command scanner' } }]);
-    const [scope] = where.AND as Array<{ run: { AND: unknown[] } }>;
-    expect(scope.run.AND[0]).toEqual({ attributedTeamId: TEAM });
-    expect(scope.run.AND[1]).toHaveProperty('OR');
+    const [scope] = where.AND as Array<{ OR: [{ run: { AND: unknown[] } }, unknown] }>;
+    const [runs] = scope.OR;
+    expect(runs.run.AND[0]).toEqual({ attributedTeamId: TEAM });
+    expect(runs.run.AND[1]).toHaveProperty('OR');
+  });
+
+  it('includes the runless rows of eval runs attributed to the team, and only those', async () => {
+    const { prisma, res } = await get({ roles: { [TEAM]: 'LEAD' }, traces: [] }, EVENTS_URL);
+    expect(res.statusCode, res.body).toBe(200);
+    const { where } = prisma.agentTrace.findMany.mock.calls[0][0];
+    const [scope] = where.AND as Array<{ OR: unknown[] }>;
+    expect(scope.OR[1]).toEqual({ evalRun: { attributedTeamId: TEAM }, runId: null });
   });
 });

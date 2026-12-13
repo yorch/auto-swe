@@ -243,16 +243,26 @@ export const teamGovernanceRoutes: FastifyPluginAsync = async (fastify) => {
     },
     async (request) => {
       const user = requireUser(request);
+      const teamId = request.params.id;
+      // The team's runs, as the caller may see them, and the offline eval runs attributed to it.
+      // An eval run keeps no WorkflowRun, so its rows reach the team through `evalRun`, and only
+      // a runless row can: a row with a run is the run's, never an eval's.
       const scope: Prisma.AgentTraceWhereInput = {
-        run: {
-          AND: [
-            runMetricsTeamScope(request.params.id),
-            buildWorkflowRunVisibilityFilter(user, request.repoAccessGate),
-          ],
-        },
+        OR: [
+          {
+            run: {
+              AND: [
+                runMetricsTeamScope(teamId),
+                buildWorkflowRunVisibilityFilter(user, request.repoAccessGate),
+              ],
+            },
+          },
+          { evalRun: { attributedTeamId: teamId }, runId: null },
+        ],
       };
       return listSecurityEvents(fastify.prisma, request.query, {
-        reason: 'a team’s security feed is narrowed to its runs through run.attributedTeamId',
+        reason:
+          'a team’s security feed is narrowed to its runs through run.attributedTeamId and its eval runs through evalRun.attributedTeamId',
         scope,
       });
     }
