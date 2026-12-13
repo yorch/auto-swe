@@ -199,6 +199,14 @@ deactivated team, whose members still read it. Every check above (`REPO_NOT_IN_D
 `LESSONS_NOT_IN_DATASET_TEAM`, `DATASET_SETUP_SECRETS_LINKED`, `DATASET_CHANGED`, the launch budget
 check) applies to a team admin as to a platform admin, and every change is audited the same way.
 
+**A team admin's screening is bounded.** A screen provisions a workspace per case per screen run
+and makes no model call, so no budget bounds it. A create from anyone but a platform admin may hold
+at most `evals.teamMaxCases` cases (default 200; a platform-admin setting) and answers
+`400 TOO_MANY_CASES` above it; a platform admin's create is held only to the API's own limit of
+10,000. A team admin's dataset or case re-screen, and a case stack change, answer
+`409 SCREEN_IN_PROGRESS` while the dataset's screen (`eval-screen-<datasetId>`) is still running,
+and `503` when Temporal cannot say whether it is; a platform admin's are not held.
+
 **Past runs stay with the team they ran under.** A harness run records the team it ran under
 (`EvalRun.attributedTeamId`, the dataset's team at launch), and every run read — the runs list, a
 run's detail, and the `results` and `trends` built from its rows — follows that team, not the team
@@ -551,6 +559,9 @@ CLI equivalents are `--candidate-memory=on` and `--against-memory=off` on `evals
   the trends therefore matches nothing for them.
 - **The pages stay under `/admin/evals`.** There is no Evals tab on a team's own page; a team member
   reaches the datasets from the Admin area's Evals entry, which lists every team of theirs together.
+- **A team admin's re-screens are bounded in concurrency, not in number.** One screen of a dataset
+  runs at a time, but a team admin may start the next as soon as one finishes; there is no per-team
+  rate limit on screening, and its workspace time is charged to no budget.
 - **A platform admin's scoped token reads only their own teams' datasets.** A personal access
   token with the `read` scope never exercises a platform capability and withholds its owner's
   platform role, so through it a platform admin reads the TEAM datasets of the teams they belong to,

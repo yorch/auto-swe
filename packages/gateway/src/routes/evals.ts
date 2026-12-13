@@ -14,6 +14,7 @@ import {
   LESSONS_NOT_IN_DATASET_TEAM,
   type PrismaClient,
 } from '@auto-swe/shared';
+import { resolveSetting } from '@auto-swe/shared/config';
 import { resolveWorkflowDefaults } from '@auto-swe/shared/lib/systemConfig';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import { evalScreenWorkflowId } from '@auto-swe/shared/lib/workflowId';
@@ -833,6 +834,18 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
           "A case's repository URL may not carry credentials; only a platform admin stores one"
         );
       }
+      // A team admin's create screens every case at once, and no model budget bounds that work.
+      if (!(await isPlatformEvals(request))) {
+        const maxCases = await resolveSetting('evals.teamMaxCases');
+        if ((cases ?? []).length > maxCases) {
+          return sendError(
+            reply,
+            400,
+            'TOO_MANY_CASES',
+            `A dataset may be created with at most ${maxCases} cases; a platform admin creates a larger one`
+          );
+        }
+      }
       let teamName: string | null = null;
       if (teamId) {
         const team = await assignableTeam(teamId);
@@ -1284,6 +1297,40 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     return { reset: count, screenStarted };
   };
 
+  /**
+   * Refuse anyone but a platform admin a re-screen while the dataset's screen is still running:
+   * 409 `SCREEN_IN_PROGRESS`. A screen provisions workspaces for every case it checks and no model
+   * budget bounds it, so a team admin starts one at a time. When Temporal cannot say, 503: the
+   * check fails closed. Returns whether it answered.
+   */
+  const refuseScreenInProgress = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    datasetId: string
+  ) => {
+    if (await isPlatformEvals(request)) {
+      return false;
+    }
+    let running: boolean;
+    try {
+      running = await fastify.temporal.isWorkflowRunning(evalScreenWorkflowId(datasetId));
+    } catch (err) {
+      request.log.error({ datasetId, err }, 'could not tell whether an eval screen is running');
+      sendTemporalUnavailable(reply);
+      return true;
+    }
+    if (running) {
+      sendError(
+        reply,
+        409,
+        'SCREEN_IN_PROGRESS',
+        "The dataset's cases are being screened; start another screen once this one finishes"
+      );
+      return true;
+    }
+    return false;
+  };
+
   /** The dataset's tenant, for the routes that check it before anything else. */
   const tenantOf = (id: string) =>
     fastify.prisma.evalDataset.findUnique({
@@ -1295,7 +1342,9 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     '/evals/:id/rescreen',
     { onRequest: managing, schema: { params: IdParam } },
     async (request, reply) => {
-      const refused = await refuseManage(request, reply, await tenantOf(request.params.id));
+      const refused =
+        (await refuseManage(request, reply, await tenantOf(request.params.id))) ||
+        (await refuseScreenInProgress(request, reply, request.params.id));
       if (refused) {
         return reply;
       }
@@ -1312,7 +1361,9 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     { onRequest: managing, schema: { params: CaseParams } },
     async (request, reply) => {
       const { caseId, id } = request.params;
-      const refused = await refuseManage(request, reply, await tenantOf(id));
+      const refused =
+        (await refuseManage(request, reply, await tenantOf(id))) ||
+        (await refuseScreenInProgress(request, reply, id));
       if (refused) {
         return reply;
       }
@@ -1349,6 +1400,9 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       // re-screen, whichever way the caller spells it.
       if ((existing.stack ?? 'node') === (stack ?? 'node')) {
         return { data: toCaseDto(existing), screenStarted: false };
+      }
+      if (await refuseScreenInProgress(request, reply, id)) {
+        return reply;
       }
       const actor = requireUser(request);
       const updated = await fastify.prisma.$transaction(async (tx) => {

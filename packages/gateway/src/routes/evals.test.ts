@@ -15,6 +15,19 @@ vi.mock('@auto-swe/shared/lib/systemConfig', () => ({
   })),
 }));
 vi.mock('../lib/metrics.js', () => ({ recordRunFinalized }));
+// The registry settings the routes read; any other key resolves as it would.
+const settings = vi.hoisted((): Record<string, unknown> => ({ 'evals.teamMaxCases': 200 }));
+vi.mock('@auto-swe/shared/config', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@auto-swe/shared/config')>();
+  return {
+    ...original,
+    resolveSetting: vi.fn(async (key: string, ctx?: object) =>
+      key in settings
+        ? settings[key]
+        : (original.resolveSetting as (k: string, c?: object) => Promise<unknown>)(key, ctx)
+    ),
+  };
+});
 // Org and team spend come from the mock's `orgMonthlyUsage` row and `teamSpendUsd` map.
 vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -111,10 +124,12 @@ async function buildApp(
     verifyAccessToken: () => ({ exp: 9999999999, iat: 0, role, sub: 'admin-1' }),
   } as unknown as never);
   const startEvalScreenWorkflow = vi.fn(async (_id: string, _input: { datasetId: string }) => {});
+  const isWorkflowRunning = vi.fn(async (_id: string) => false);
   const replaceEvalLessons = vi.fn(
     async (_datasetId: string, lessons: unknown[]) => lessons.length
   );
   app.decorate('temporal', {
+    isWorkflowRunning,
     replaceEvalLessons,
     startEvalRunWorkflow,
     startEvalScreenWorkflow,
@@ -122,7 +137,7 @@ async function buildApp(
   app.decorate('temporalConnection', { state: () => temporalState } as unknown as never);
   await app.register(evalRoutes, { prefix: '/api/v1/platform' });
   await app.ready();
-  return { app, prisma, replaceEvalLessons, startEvalScreenWorkflow };
+  return { app, isWorkflowRunning, prisma, replaceEvalLessons, startEvalScreenWorkflow };
 }
 
 const AUTH = { authorization: 'Bearer fake' };
@@ -2411,6 +2426,83 @@ describe('team access to eval datasets', () => {
         expect(built.prisma.evalCase.updateMany).not.toHaveBeenCalled();
       }
     );
+
+    describe('bounds on the screening a team admin starts', () => {
+      const caseBody = (i: number) => ({
+        baselineSha: 'abc',
+        goldenTest: 'yarn test',
+        input: `Fix ${i}`,
+        repoUrl: `https://github.com/acme/app-${i}`,
+      });
+      const create = (built: Awaited<ReturnType<typeof buildApp>>, n: number) =>
+        send(built, 'POST', '/evals', {
+          cases: Array.from({ length: n }, (_, i) => caseBody(i)),
+          name: 'Big',
+          slug: 'big',
+          teamId: A,
+        });
+
+      it("refuses a team admin's dataset over the case cap, and not a platform admin's", async () => {
+        settings['evals.teamMaxCases'] = 3;
+        try {
+          const team = await app('managerA');
+          team.prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'A' });
+          const refused = await create(team, 4);
+          expect(refused.statusCode).toBe(400);
+          expect(refused.json().error.code).toBe('TOO_MANY_CASES');
+          expect(team.prisma.evalDataset.create).not.toHaveBeenCalled();
+          expect(team.startEvalScreenWorkflow).not.toHaveBeenCalled();
+
+          const admin = await app('platformAdmin');
+          admin.prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'A' });
+          admin.prisma.evalDataset.create.mockResolvedValue({
+            ...dataset(),
+            _count: { cases: 4 },
+          });
+          expect((await create(admin, 4)).statusCode).toBe(201);
+        } finally {
+          settings['evals.teamMaxCases'] = 200;
+        }
+      });
+
+      it.each([
+        ['rescreen', 'POST', `/evals/${DS}/rescreen`, {}],
+        ['case rescreen', 'POST', `/evals/${DS}/cases/${RUN}/rescreen`, {}],
+        ['case stack', 'PATCH', `/evals/${DS}/cases/${RUN}`, { stack: 'go' }],
+      ] as const)(
+        "refuses a team admin's %s while the dataset's screen runs",
+        async (_n, method, url, body) => {
+          const built = await app('managerA');
+          built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+          built.prisma.evalCase.findFirst.mockResolvedValue({ id: RUN, stack: null });
+          built.isWorkflowRunning.mockResolvedValue(true);
+          const res = await send(built, method, url, body);
+          expect(res.statusCode).toBe(409);
+          expect(res.json().error.code).toBe('SCREEN_IN_PROGRESS');
+          expect(built.isWorkflowRunning).toHaveBeenCalledWith(`eval-screen-${DS}`);
+          expect(built.prisma.evalCase.updateMany).not.toHaveBeenCalled();
+          expect(built.prisma.evalCase.update).not.toHaveBeenCalled();
+          expect(built.startEvalScreenWorkflow).not.toHaveBeenCalled();
+        }
+      );
+
+      it('fails closed when Temporal cannot say whether a screen runs', async () => {
+        const built = await app('managerA');
+        built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+        built.isWorkflowRunning.mockRejectedValue(new Error('unreachable'));
+        const res = await send(built, 'POST', `/evals/${DS}/rescreen`);
+        expect(res.statusCode).toBe(503);
+        expect(built.prisma.evalCase.updateMany).not.toHaveBeenCalled();
+      });
+
+      it("never holds a platform admin's re-screen to a running screen", async () => {
+        const built = await app('platformAdmin');
+        built.prisma.evalDataset.findUnique.mockResolvedValue({ id: DS });
+        built.isWorkflowRunning.mockResolvedValue(true);
+        expect((await send(built, 'POST', `/evals/${DS}/rescreen`)).statusCode).toBe(202);
+        expect(built.isWorkflowRunning).not.toHaveBeenCalled();
+      });
+    });
 
     it("lets a team admin re-check, edit the corpus of and launch their team's dataset", async () => {
       const built = await app('managerA');

@@ -524,6 +524,19 @@ export const SETTING_DEFINITIONS = {
     unit: 'runs',
     writeAccess: 'admin',
   }),
+  'evals.teamMaxCases': defineSetting({
+    defaultValue: 200,
+    description:
+      "The most cases an eval dataset may be created with by anyone but a platform administrator. A team admin's create starts a flake screen of every case at once, each case provisioning a workspace per screen run, and no model budget bounds that work, so this caps what one request can start. A platform administrator's create is held only to the API's own limit. Applies to datasets created afterwards.",
+    group: 'evals',
+    label: "Cases in a team admin's new dataset",
+    overridableAt: [],
+    restartRequired: false,
+    runPinned: false,
+    schema: positiveInt.max(10_000),
+    unit: 'cases',
+    writeAccess: 'admin',
+  }),
 
   // ── Git commit identity ────────────────────────────────────────────────────
   // The author and committer written on every commit a workspace makes, so a

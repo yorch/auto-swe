@@ -3318,7 +3318,9 @@ secrets and start benchmark runs, which are charged to the team and held to its 
 team admin cannot make a dataset platform-wide or move it to a team they do not administer. Judge
 rubrics, the nightly regression schedule and re-validation settings stay platform-only. A `read`
 scoped personal access token now reaches the eval read routes, narrowed to the teams its owner
-belongs to.
+belongs to. A team admin's create holds at most `evals.teamMaxCases` cases (default 200), and their
+re-screen answers `409 SCREEN_IN_PROGRESS` while the dataset's screen runs. Harness runs, their
+results and trends are read by the team each run ran under, not the dataset's current team.
 
 **Actions.** Before upgrading, review what each team dataset holds: a case's prompt, golden test,
 expectations and lesson corpus become readable by every member of that team. Make a dataset whose
