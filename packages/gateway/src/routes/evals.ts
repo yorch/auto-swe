@@ -1,11 +1,11 @@
 /**
- * Eval admin routes (docs/evals.md §6).
+ * Eval routes (docs/evals.md §6).
  *
  * CRUD for frozen-benchmark datasets/cases and a paginated results-query
- * endpoint (the read path the `/admin/evals` dashboard uses). Admin-only,
- * mirroring the agent-library + security-events route patterns. This file also
+ * endpoint (the read path the `/admin/evals` dashboard uses). This file also
  * starts an offline harness run (a Temporal workflow) and owns the datasets,
- * cases, and result/run reads.
+ * cases, and result/run reads. A platform admin reaches every dataset; a team's
+ * members read its TEAM datasets and its admins manage them (see `evalRoutes`).
  */
 
 import {
@@ -17,6 +17,7 @@ import {
 import { resolveWorkflowDefaults } from '@auto-swe/shared/lib/systemConfig';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import { evalScreenWorkflowId } from '@auto-swe/shared/lib/workflowId';
+import type { Decision } from '@auto-swe/shared/permissions';
 import {
   EVAL_SIGNAL_SOURCES,
   type EvalCaseDto,
@@ -34,10 +35,11 @@ import {
 } from '@auto-swe/shared/types/api';
 import { FLAKE_SCREEN_MAX_INFRA_ERRORS } from '@auto-swe/shared/types/workflow';
 import { EVAL_SCORER_ERROR_PREFIX } from '@auto-swe/shared/workflow';
-import type { FastifyBaseLogger, FastifyPluginAsync } from 'fastify';
+import type { FastifyBaseLogger, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/auditLog.js';
+import { can, heldScope, replyRefusal } from '../lib/authz.js';
 import {
   customRangeFields,
   refineCustomRange,
@@ -67,6 +69,47 @@ const IdParam = z.object({ id: z.string().uuid() });
 
 /** A Prisma client or the interactive transaction one hands its callback. */
 type Tx = Pick<PrismaClient, 'evalLesson' | 'memoryItem'>;
+
+/** The capability that reaches every dataset: platform-wide, organization and every team's. */
+const PLATFORM_EVALS = 'platform.catalog.manage';
+
+/**
+ * Which datasets a caller may read. `all`: a platform admin, every dataset. `teams`: the TEAM
+ * datasets of these teams, where the caller holds `team.evals.read`. `anyTeam`: every team's TEAM
+ * datasets, for a platform admin's scoped token, which holds every team capability but no platform
+ * one. A platform-wide or organization dataset is read only under `all`.
+ */
+type EvalReadScope = { kind: 'all' } | { kind: 'anyTeam' } | { kind: 'teams'; teamIds: string[] };
+
+/**
+ * The dataset filter for a read scope, and whether the query spans tenants (so must run unscoped).
+ * Every list and aggregate narrows through it, so a dataset a caller cannot open never shows in a
+ * list, a count or a mean.
+ */
+function datasetFilter(scope: EvalReadScope): {
+  where: { scope?: 'TEAM'; teamId?: { in: string[] } | { not: null } };
+  spansTenants: boolean;
+} {
+  switch (scope.kind) {
+    case 'all':
+      return { spansTenants: true, where: {} };
+    case 'anyTeam':
+      return { spansTenants: true, where: { scope: 'TEAM', teamId: { not: null } } };
+    case 'teams':
+      return { spansTenants: false, where: { scope: 'TEAM', teamId: { in: scope.teamIds } } };
+  }
+}
+
+/** The tenant fields a dataset's access is decided on. */
+interface DatasetTenant {
+  scope: string;
+  teamId: string | null;
+}
+
+/** The team a dataset is read and managed through: a TEAM dataset's team, else none. */
+function datasetTeam(ds: DatasetTenant): string | null {
+  return ds.scope === 'TEAM' ? ds.teamId : null;
+}
 
 /**
  * Whether a Temporal failure carries the ApplicationFailure `type` anywhere in its cause chain
@@ -313,9 +356,107 @@ function toCaseDto(c: {
 
 export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
-  // Every eval route, the dataset's team included, is `platform.catalog.manage`: a platform-scoped
-  // capability, so whoever holds it may give a dataset any active team or none.
-  const adminOnly = requireAuth({ capability: 'platform.catalog.manage' });
+  // `platform.catalog.manage` reaches every dataset, and may give one any active team or none. A
+  // TEAM dataset is also read with `team.evals.read` and managed with `team.evals.manage` on its
+  // team; platform-wide and organization datasets, and judge rubrics, stay platform-only. A dataset
+  // the caller cannot read answers 404, as if it did not exist; one they read but may not manage,
+  // 403.
+  const adminOnly = requireAuth({ capability: PLATFORM_EVALS });
+  const reading = requireAuth({ handlerChecked: [PLATFORM_EVALS, 'team.evals.read'] });
+  const managing = requireAuth({ handlerChecked: [PLATFORM_EVALS, 'team.evals.manage'] });
+
+  const isPlatformEvals = async (request: FastifyRequest) =>
+    (await can(request, PLATFORM_EVALS)).allowed;
+
+  /** The caller's read scope over datasets (see {@link EvalReadScope}). */
+  const readScope = async (request: FastifyRequest): Promise<EvalReadScope> => {
+    if (await isPlatformEvals(request)) {
+      return { kind: 'all' };
+    }
+    const held = await heldScope(request, 'team.evals.read');
+    return held.all ? { kind: 'anyTeam' } : { kind: 'teams', teamIds: held.teamIds };
+  };
+
+  /** Whether the caller may read `ds`. */
+  const mayRead = async (request: FastifyRequest, ds: DatasetTenant): Promise<boolean> => {
+    if (await isPlatformEvals(request)) {
+      return true;
+    }
+    const teamId = datasetTeam(ds);
+    return teamId !== null && (await can(request, 'team.evals.read', { teamId })).allowed;
+  };
+
+  /**
+   * Whether the caller may change `ds`: `ok`, `hidden` (they cannot read it either; answer 404) or
+   * the refusal (they read it but may not manage it; answer 403).
+   */
+  const mayManage = async (
+    request: FastifyRequest,
+    ds: DatasetTenant
+  ): Promise<'ok' | 'hidden' | Extract<Decision, { allowed: false }>> => {
+    if (await isPlatformEvals(request)) {
+      return 'ok';
+    }
+    if (!(await mayRead(request, ds))) {
+      return 'hidden';
+    }
+    const decision = await can(request, 'team.evals.manage', {
+      teamId: datasetTeam(ds) as string,
+    });
+    return decision.allowed ? 'ok' : decision;
+  };
+
+  /**
+   * Answer a `mayManage` refusal: 404 `DATASET_NOT_FOUND` for a dataset the caller cannot read (or
+   * that does not exist), 403 for one they read but may not manage. Returns whether it answered:
+   * `false` when allowed, and for a platform admin asking about a missing dataset, which the
+   * handler answers itself. A boolean, not the reply: a Fastify reply is a thenable, so an async
+   * helper returning one would resolve to the sent response instead.
+   */
+  const refuseManage = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    ds: DatasetTenant | null
+  ) => {
+    // A platform admin is never refused: a missing dataset is the handler's own 404.
+    const verdict = ds
+      ? await mayManage(request, ds)
+      : (await isPlatformEvals(request))
+        ? 'ok'
+        : 'hidden';
+    if (verdict === 'ok') {
+      return false;
+    }
+    if (verdict === 'hidden') {
+      sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
+    } else {
+      replyRefusal(reply, verdict);
+    }
+    return true;
+  };
+
+  /**
+   * Whether the caller may give a dataset `teamId` (null: no team) on a create or a team change.
+   * Only a platform admin makes a dataset platform-wide or gives it any team; anyone else needs
+   * `team.evals.manage` on the team. Returns whether it answered with a refusal.
+   */
+  const refuseAssignment = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    teamId: string | null
+  ) => {
+    const platform = await can(request, PLATFORM_EVALS);
+    if (platform.allowed) {
+      return false;
+    }
+    const decision =
+      teamId === null ? platform : await can(request, 'team.evals.manage', { teamId });
+    if (decision.allowed) {
+      return false;
+    }
+    replyRefusal(reply, decision);
+    return true;
+  };
 
   /** The owning team's name for the dataset DTOs, read through the dataset's `team` relation. */
   const withTeamName = { team: { select: { name: true } } } as const;
@@ -326,8 +467,8 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
    * holds the run to its cap and its organization's; a dataset with no team but an organization to
    * the organization's; a platform-wide dataset, and one whose team was deactivated, are charged to
    * nobody and so are never refused here. The refusals, codes and statuses are every launch path's
-   * (`402 ORG_BUDGET_EXCEEDED`, `402 TEAM_BUDGET_EXCEEDED`). The caller may name the team: whoever
-   * holds `platform.catalog.manage` already reads every dataset's team in the listing.
+   * (`402 ORG_BUDGET_EXCEEDED`, `402 TEAM_BUDGET_EXCEEDED`). The refusal may name the team: the caller
+   * is a platform admin, who reads every dataset's team in the listing, or an admin of that team.
    */
   const datasetLaunchBudgets = async (ds: {
     orgId: string | null;
@@ -431,10 +572,14 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   });
   app.get(
     '/evals/:id/lessons',
-    { onRequest: adminOnly, schema: { params: IdParam } },
+    { onRequest: reading, schema: { params: IdParam } },
     async (request, reply) => {
       const datasetId = request.params.id;
-      if (!(await fastify.prisma.evalDataset.findUnique({ where: { id: datasetId } }))) {
+      const ds = await fastify.prisma.evalDataset.findUnique({
+        select: { scope: true, teamId: true },
+        where: { id: datasetId },
+      });
+      if (!(ds && (await mayRead(request, ds)))) {
         return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
       }
       const lessons = await fastify.prisma.evalLesson.findMany({
@@ -447,13 +592,18 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   app.put(
     '/evals/:id/lessons',
     {
-      onRequest: adminOnly,
+      onRequest: managing,
       schema: { body: z.object({ lessons: z.array(LessonInput).max(50) }), params: IdParam },
     },
     async (request, reply) => {
       const datasetId = request.params.id;
-      if (!(await fastify.prisma.evalDataset.findUnique({ where: { id: datasetId } }))) {
-        return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
+      const ds = await fastify.prisma.evalDataset.findUnique({
+        select: { scope: true, teamId: true },
+        where: { id: datasetId },
+      });
+      const refused = await refuseManage(request, reply, ds);
+      if (refused) {
+        return reply;
       }
       if (!temporalConnected(fastify)) {
         return sendTemporalUnavailable(reply);
@@ -472,7 +622,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   app.post(
     '/evals/:id/lessons/import',
     {
-      onRequest: adminOnly,
+      onRequest: managing,
       schema: {
         body: z.object({
           limit: z.number().int().min(1).max(50).default(50),
@@ -484,11 +634,17 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     async (request, reply) => {
       const datasetId = request.params.id;
       const ds = await fastify.prisma.evalDataset.findUnique({ where: { id: datasetId } });
+      const refused = await refuseManage(request, reply, ds);
+      if (refused) {
+        return reply;
+      }
       if (!ds) {
         return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
       }
       // A team's dataset takes lessons only from its own team's repositories: another team's
-      // memory would otherwise prime runs whose output that team's governance feed shows.
+      // memory would otherwise prime runs whose output that team's governance feed shows. Anyone
+      // but a platform admin manages only TEAM datasets, as an admin of the dataset's team, so the
+      // repository is also one they reach.
       if (ds.scope === 'TEAM') {
         const repo = await fastify.prisma.connection.findUnique({
           select: { teamId: true },
@@ -558,15 +714,19 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   );
 
   // ── List datasets ──
-  app.get('/evals', { onRequest: adminOnly }, async () => {
+  app.get('/evals', { onRequest: reading }, async (request) => {
     // The team names ride the same query: the relation is read per listed dataset, never as a
     // separate listing of teams.
-    const rows = await runUnscoped('admin dataset listing spans every team', ['EvalDataset'], () =>
+    const filter = datasetFilter(await readScope(request));
+    const list = () =>
       fastify.prisma.evalDataset.findMany({
         include: { _count: { select: { cases: true } }, ...withTeamName },
         orderBy: { createdAt: 'desc' },
-      })
-    );
+        where: filter.where,
+      });
+    const rows = filter.spansTenants
+      ? await runUnscoped('platform dataset listing spans every team', ['EvalDataset'], list)
+      : await list();
     const data: EvalDatasetSummary[] = rows.map((r) => ({
       caseCount: r._count.cases,
       createdAt: r.createdAt.toISOString(),
@@ -584,7 +744,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // ── Create a dataset (+ optional cases) ──
   app.post(
     '/evals',
-    { onRequest: adminOnly, schema: { body: CreateDatasetBody } },
+    { onRequest: managing, schema: { body: CreateDatasetBody } },
     async (request, reply) => {
       const actor = requireUser(request);
       const { cases, description, name, slug } = request.body;
@@ -599,6 +759,11 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       }
       if (!teamId && request.body.scope === 'TEAM') {
         return sendError(reply, 400, 'DATASET_TEAM_REQUIRED', 'A TEAM dataset needs a team');
+      }
+      // Before the team is looked up, so a refusal says nothing about whether it exists.
+      const refused = await refuseAssignment(request, reply, teamId);
+      if (refused) {
+        return reply;
       }
       let teamName: string | null = null;
       if (teamId) {
@@ -679,7 +844,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // already going keeps the owner it read when its harness started (docs/evals.md §3).
   app.patch(
     '/evals/:id',
-    { onRequest: adminOnly, schema: { body: UpdateDatasetBody, params: IdParam } },
+    { onRequest: managing, schema: { body: UpdateDatasetBody, params: IdParam } },
     async (request, reply) => {
       const actor = requireUser(request);
       const body = request.body;
@@ -691,6 +856,10 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         },
         where: { id: request.params.id },
       });
+      const refused = await refuseManage(request, reply, ds);
+      if (refused) {
+        return reply;
+      }
       if (!ds) {
         return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
       }
@@ -712,6 +881,14 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       const teamChanges =
         body.teamId !== undefined &&
         (body.teamId !== ds.teamId || (body.teamId === null && ds.scope === 'TEAM'));
+      // A team admin may move a dataset only to another team they manage, never make it
+      // platform-wide: the destination needs the same authority as a create there.
+      if (teamChanges) {
+        const refusedTarget = await refuseAssignment(request, reply, body.teamId ?? null);
+        if (refusedTarget) {
+          return reply;
+        }
+      }
       if (teamChanges && body.teamId) {
         const target = body.teamId;
         const team = await assignableTeam(target);
@@ -830,7 +1007,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // ── Dataset detail (with cases) ──
   app.get(
     '/evals/:id',
-    { onRequest: adminOnly, schema: { params: IdParam } },
+    { onRequest: reading, schema: { params: IdParam } },
     async (request, reply) => {
       const ds = await fastify.prisma.evalDataset.findUnique({
         include: {
@@ -842,7 +1019,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         },
         where: { id: request.params.id },
       });
-      if (!ds) {
+      if (!(ds && (await mayRead(request, ds)))) {
         return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
       }
       const data: EvalDatasetDetail = {
@@ -881,7 +1058,12 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // GLOBAL dataset may link any repository.
   app.put(
     '/evals/:id/setup-secrets-repository',
-    { onRequest: adminOnly, schema: { body: SetupSecretsRepoBody, params: IdParam } },
+    {
+      onRequest: requireAuth({
+        handlerChecked: [PLATFORM_EVALS, 'team.evals.manage', 'team.repos.eval-link'],
+      }),
+      schema: { body: SetupSecretsRepoBody, params: IdParam },
+    },
     async (request, reply) => {
       const actor = requireUser(request);
       const { connectionId } = request.body;
@@ -895,9 +1077,14 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         },
         where: { id: request.params.id },
       });
+      const refused = await refuseManage(request, reply, ds);
+      if (refused) {
+        return reply;
+      }
       if (!ds) {
         return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
       }
+      const platform = await isPlatformEvals(request);
       if (connectionId) {
         const repo = await fastify.prisma.connection.findUnique({
           select: { team: { select: { orgId: true } }, teamId: true, type: true },
@@ -913,6 +1100,14 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
             'REPO_NOT_IN_DATASET_TEAM',
             "A team dataset can only use a repository of the dataset's team"
           );
+        }
+        // A team admin links their team's repository with the same authority the repository's
+        // own setup page asks (`team.repos.eval-link`). Here the repository is the dataset's team's.
+        if (!platform && repo.teamId) {
+          const link = await can(request, 'team.repos.eval-link', { teamId: repo.teamId });
+          if (!link.allowed) {
+            return replyRefusal(reply, link);
+          }
         }
         if (ds.scope === 'ORGANIZATION' && (repo.team?.orgId ?? null) !== ds.orgId) {
           return sendError(
@@ -1021,10 +1216,21 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     return { reset: count, screenStarted };
   };
 
+  /** The dataset's tenant, for the routes that check it before anything else. */
+  const tenantOf = (id: string) =>
+    fastify.prisma.evalDataset.findUnique({
+      select: { scope: true, teamId: true },
+      where: { id },
+    });
+
   app.post(
     '/evals/:id/rescreen',
-    { onRequest: adminOnly, schema: { params: IdParam } },
+    { onRequest: managing, schema: { params: IdParam } },
     async (request, reply) => {
+      const refused = await refuseManage(request, reply, await tenantOf(request.params.id));
+      if (refused) {
+        return reply;
+      }
       const out = await rescreen(requireUser(request), request.log, request.params.id, null);
       if (typeof out === 'string') {
         return sendError(reply, 404, out, RESCREEN_NOT_FOUND[out]);
@@ -1035,9 +1241,13 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
 
   app.post(
     '/evals/:id/cases/:caseId/rescreen',
-    { onRequest: adminOnly, schema: { params: CaseParams } },
+    { onRequest: managing, schema: { params: CaseParams } },
     async (request, reply) => {
       const { caseId, id } = request.params;
+      const refused = await refuseManage(request, reply, await tenantOf(id));
+      if (refused) {
+        return reply;
+      }
       const out = await rescreen(requireUser(request), request.log, id, caseId);
       if (typeof out === 'string') {
         return sendError(reply, 404, out, RESCREEN_NOT_FOUND[out]);
@@ -1053,10 +1263,14 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // stack writes nothing.
   app.patch(
     '/evals/:id/cases/:caseId',
-    { onRequest: adminOnly, schema: { body: UpdateCaseBody, params: CaseParams } },
+    { onRequest: managing, schema: { body: UpdateCaseBody, params: CaseParams } },
     async (request, reply) => {
       const { caseId, id } = request.params;
       const { stack } = request.body;
+      const refused = await refuseManage(request, reply, await tenantOf(id));
+      if (refused) {
+        return reply;
+      }
       const existing = await fastify.prisma.evalCase.findFirst({
         where: { datasetId: id, id: caseId },
       });
@@ -1112,10 +1326,14 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // ── Results query (paginated; the /admin/evals dashboard reads it) ──
   app.get(
     '/evals/results',
-    { onRequest: adminOnly, schema: { querystring: ResultsQuery } },
+    { onRequest: reading, schema: { querystring: ResultsQuery } },
     async (request) => {
       const { evalRunId, limit, offset, runId, scorer, source } = request.query;
+      const scope = await readScope(request);
       const where = {
+        // Anyone but a platform admin reads only the harness rows of datasets they may read;
+        // online rows (a workflow run's, no harness run) are read on that run.
+        ...(scope.kind === 'all' ? {} : { evalRun: { dataset: datasetFilter(scope).where } }),
         ...(runId ? { runId } : {}),
         ...(evalRunId ? { evalRunId } : {}),
         ...(source ? { source } : {}),
@@ -1142,9 +1360,14 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // window-wide figures are folded from the daily ones rather than re-scanned.
   app.get(
     '/evals/trends',
-    { onRequest: adminOnly, schema: { querystring: TrendsQuery } },
+    { onRequest: reading, schema: { querystring: TrendsQuery } },
     async (request) => {
       const { by, source, templateId } = request.query;
+      const scope = await readScope(request);
+      // As the results list: anyone but a platform admin aggregates only the harness rows of the
+      // datasets they may read.
+      const visible =
+        scope.kind === 'all' ? {} : { evalRun: { dataset: datasetFilter(scope).where } };
       const custom = resolveCustomRange(request.query);
       const windowDays = custom?.days ?? request.query.window;
       // Whole UTC days closed at the end of today, as the usage report does.
@@ -1167,6 +1390,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
             ],
             ...(source ? { source } : {}),
             ...(templateId ? { run: { templateId } } : {}),
+            ...visible,
           },
         })
       );
@@ -1239,21 +1463,31 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // which the harness skips for want of a passing screen. Grouped counts over the cases plus,
   // per dataset, a bounded read of the oldest unscreened ids; the thresholds are the Tier-2
   // defaults the gate uses.
-  app.get('/evals/suite-health', { onRequest: adminOnly }, async () => {
-    const [groups, neverGroups, datasets, defaults] = await Promise.all([
+  app.get('/evals/suite-health', { onRequest: reading }, async (request) => {
+    const scope = await readScope(request);
+    const filter = datasetFilter(scope);
+    const listDatasets = () =>
+      fastify.prisma.evalDataset.findMany({
+        select: { id: true, name: true, slug: true },
+        where: filter.where,
+      });
+    const datasets = filter.spansTenants
+      ? await runUnscoped('platform suite health spans every team', ['EvalDataset'], listDatasets)
+      : await listDatasets();
+    // The case counts of the listed datasets only, so no other dataset reaches the figures.
+    const ofListed = scope.kind === 'all' ? {} : { datasetId: { in: datasets.map((d) => d.id) } };
+    const [groups, neverGroups, defaults] = await Promise.all([
       fastify.prisma.evalCase.groupBy({
         _count: { _all: true },
         by: ['datasetId', 'quarantined', 'flakeScreened'],
+        where: ofListed,
       }),
       // flakeRuns = 0 marks a case never screened; above it, a screen that failed.
       fastify.prisma.evalCase.groupBy({
         _count: { _all: true },
         by: ['datasetId'],
-        where: { flakeRuns: 0, flakeScreened: false, quarantined: false },
+        where: { flakeRuns: 0, flakeScreened: false, quarantined: false, ...ofListed },
       }),
-      runUnscoped('admin suite health spans every team', ['EvalDataset'], () =>
-        fastify.prisma.evalDataset.findMany({ select: { id: true, name: true, slug: true } })
-      ),
       resolveWorkflowDefaults(),
     ]);
     const perDataset = new Map<
@@ -1324,10 +1558,14 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // ── List eval runs (newest first) ──
   app.get(
     '/evals/runs',
-    { onRequest: adminOnly, schema: { querystring: RunsQuery } },
+    { onRequest: reading, schema: { querystring: RunsQuery } },
     async (request) => {
       const { datasetId, limit, offset } = request.query;
-      const where = datasetId ? { datasetId } : {};
+      const scope = await readScope(request);
+      const where = {
+        ...(datasetId ? { datasetId } : {}),
+        ...(scope.kind === 'all' ? {} : { dataset: datasetFilter(scope).where }),
+      };
       const [rows, total] = await Promise.all([
         fastify.prisma.evalRun.findMany({
           // The dataset's name, so a list across datasets says which benchmark each run scored.
@@ -1347,16 +1585,18 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // ── Eval run detail ──
   app.get(
     '/evals/runs/:id',
-    { onRequest: adminOnly, schema: { params: IdParam } },
+    { onRequest: reading, schema: { params: IdParam } },
     async (request, reply) => {
       const run = await fastify.prisma.evalRun.findUnique({
-        include: { dataset: { select: { name: true, slug: true } } },
+        include: { dataset: { select: { name: true, scope: true, slug: true, teamId: true } } },
         where: { id: request.params.id },
       });
-      if (!run) {
+      if (!(run && (await mayRead(request, run.dataset)))) {
         return sendError(reply, 404, 'EVAL_RUN_NOT_FOUND', 'Eval run not found');
       }
-      return { data: toRunDto(run) };
+      return {
+        data: toRunDto({ ...run, dataset: { name: run.dataset.name, slug: run.dataset.slug } }),
+      };
     }
   );
 
@@ -1366,7 +1606,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   // (docs/evals.md §3). The CLI polls GET /evals/runs/:id for the verdict.
   app.post(
     '/evals/runs',
-    { onRequest: adminOnly, schema: { body: StartRunBody } },
+    { onRequest: managing, schema: { body: StartRunBody } },
     async (request, reply) => {
       const { baselineRef, candidateRef, datasetId } = request.body;
       // Refuse before any row exists: with no Temporal there is nothing to start,
@@ -1390,6 +1630,10 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         },
         where: { id: datasetId },
       });
+      const refused = await refuseManage(request, reply, ds);
+      if (refused) {
+        return reply;
+      }
       if (!ds) {
         return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
       }

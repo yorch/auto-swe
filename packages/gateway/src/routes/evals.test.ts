@@ -23,6 +23,7 @@ vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
 
 import { scanSkillContent } from '@auto-swe/shared/lib/skillScanner';
 import { EVAL_SCORER_ERROR_PREFIX } from '@auto-swe/shared/workflow';
+import { emptyStanding, type StandingState, setTeam, withStanding } from '../test/repoStanding.js';
 import { evalRoutes } from './evals.js';
 
 function newMockPrisma() {
@@ -78,13 +79,15 @@ function newMockPrisma() {
 async function buildApp(
   role: 'ADMIN' | 'ENGINEER' = 'ADMIN',
   startEvalRunWorkflow: () => Promise<void> = async () => {},
-  temporalState: 'connected' | 'connecting' = 'connected'
+  temporalState: 'connected' | 'connecting' = 'connected',
+  /** The caller's team and organization standing, for a caller who is not a platform admin. */
+  standing: StandingState = emptyStanding()
 ) {
   const app = Fastify();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   const prisma = newMockPrisma();
-  app.decorate('prisma', prisma as unknown as never);
+  app.decorate('prisma', withStanding(prisma, standing) as unknown as never);
   app.decorate('auth', {
     verifyAccessToken: () => ({ exp: 9999999999, iat: 0, role, sub: 'admin-1' }),
   } as unknown as never);
@@ -108,20 +111,29 @@ const AUTH = { authorization: 'Bearer fake' };
 beforeEach(() => vi.clearAllMocks());
 
 describe('evalRoutes', () => {
-  it.each(['GET', 'PUT', 'POST'] as const)('restricts corpus %s to admins', async (method) => {
-    const { app } = await buildApp('ENGINEER');
-    const res = await app.inject({
-      headers: AUTH,
-      method,
-      url: `/api/v1/platform/evals/11111111-1111-4111-8111-111111111111/lessons${method === 'POST' ? '/import' : ''}`,
-      ...(method === 'PUT'
-        ? { payload: { lessons: [] } }
-        : method === 'POST'
-          ? { payload: { repoId: '22222222-2222-4222-8222-222222222222' } }
-          : {}),
-    });
-    expect(res.statusCode).toBe(403);
-  });
+  it.each(['GET', 'PUT', 'POST'] as const)(
+    "hides another team's corpus (%s) from a non-member as missing",
+    async (method) => {
+      const { app, prisma, replaceEvalLessons } = await buildApp('ENGINEER');
+      prisma.evalDataset.findUnique.mockResolvedValue({
+        id: 'dataset',
+        scope: 'TEAM',
+        teamId: '99999999-9999-4999-8999-999999999999',
+      });
+      const res = await app.inject({
+        headers: AUTH,
+        method,
+        url: `/api/v1/platform/evals/11111111-1111-4111-8111-111111111111/lessons${method === 'POST' ? '/import' : ''}`,
+        ...(method === 'PUT'
+          ? { payload: { lessons: [] } }
+          : method === 'POST'
+            ? { payload: { repoId: '22222222-2222-4222-8222-222222222222' } }
+            : {}),
+      });
+      expect(res.statusCode).toBe(404);
+      expect(replaceEvalLessons).not.toHaveBeenCalled();
+    }
+  );
   it('lists a hashed corpus and handles missing datasets', async () => {
     const { app, prisma } = await buildApp();
     const url = '/api/v1/platform/evals/11111111-1111-4111-8111-111111111111/lessons';
@@ -237,10 +249,13 @@ describe('evalRoutes', () => {
       })
     );
   });
-  it('rejects non-admins', async () => {
-    const { app } = await buildApp('ENGINEER');
+  it('lists no dataset for a caller who belongs to no team', async () => {
+    const { app, prisma } = await buildApp('ENGINEER');
     const res = await app.inject({ headers: AUTH, method: 'GET', url: '/api/v1/platform/evals' });
-    expect(res.statusCode).toBe(403);
+    expect(res.statusCode).toBe(200);
+    expect(prisma.evalDataset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { scope: 'TEAM', teamId: { in: [] } } })
+    );
   });
 
   it('lists datasets with a case count', async () => {
@@ -617,8 +632,9 @@ describe('evalRoutes', () => {
       expect(prisma.evalDataset.create).not.toHaveBeenCalled();
     });
 
-    it('forbids creating or editing a dataset, with or without a team, without platform.catalog.manage', async () => {
+    it("forbids a non-member creating a dataset of a team, and hides the team's dataset from their edit", async () => {
       const { app, prisma } = await buildApp('ENGINEER');
+      prisma.evalDataset.findUnique.mockResolvedValue(row());
       const create = await app.inject({
         headers: AUTH,
         method: 'POST',
@@ -632,20 +648,30 @@ describe('evalRoutes', () => {
         payload: { teamId: TEAM },
         url: `/api/v1/platform/evals/${DS}`,
       });
-      expect(edit.statusCode).toBe(403);
+      expect(edit.statusCode).toBe(404);
       expect(prisma.evalDataset.create).not.toHaveBeenCalled();
       expect(prisma.evalDataset.update).not.toHaveBeenCalled();
     });
 
-    it('lists and reads datasets only for platform.catalog.manage, so no team dataset leaks', async () => {
+    it("lists and reads no other team's dataset for a non-member, so no team dataset leaks", async () => {
       const { app, prisma } = await buildApp('ENGINEER');
-      prisma.evalDataset.findMany.mockResolvedValue([row()]);
       prisma.evalDataset.findUnique.mockResolvedValue(row());
-      for (const url of ['/api/v1/platform/evals', `/api/v1/platform/evals/${DS}`]) {
-        const res = await app.inject({ headers: AUTH, method: 'GET', url });
-        expect(res.statusCode).toBe(403);
-        expect(res.payload).not.toContain('Team set');
-      }
+      const list = await app.inject({
+        headers: AUTH,
+        method: 'GET',
+        url: '/api/v1/platform/evals',
+      });
+      expect(list.statusCode).toBe(200);
+      expect(prisma.evalDataset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { scope: 'TEAM', teamId: { in: [] } } })
+      );
+      const detail = await app.inject({
+        headers: AUTH,
+        method: 'GET',
+        url: `/api/v1/platform/evals/${DS}`,
+      });
+      expect(detail.statusCode).toBe(404);
+      expect(detail.payload).not.toContain('Team set');
     });
 
     it('lists each dataset with its team name', async () => {
@@ -1404,14 +1430,17 @@ describe('evalRoutes', () => {
       }
     });
 
-    it('is ADMIN-only', async () => {
-      const { app } = await buildApp('ENGINEER');
+    it('aggregates only the harness results of datasets the caller may read', async () => {
+      const { app, prisma } = await buildApp('ENGINEER');
       const res = await app.inject({
         headers: AUTH,
         method: 'GET',
-        url: '/api/v1/platform/evals/trends',
+        url: '/api/v1/platform/evals/trends?window=7',
       });
-      expect(res.statusCode).toBe(403);
+      expect(res.statusCode).toBe(200);
+      for (const [args] of prisma.evalResult.groupBy.mock.calls) {
+        expect(args.where.evalRun).toEqual({ dataset: { scope: 'TEAM', teamId: { in: [] } } });
+      }
     });
   });
 
@@ -1487,14 +1516,17 @@ describe('evalRoutes', () => {
       ]);
     });
 
-    it('is ADMIN-only', async () => {
-      const { app } = await buildApp('ENGINEER');
+    it('lists only the runs of datasets the caller may read', async () => {
+      const { app, prisma } = await buildApp('ENGINEER');
       const res = await app.inject({
         headers: AUTH,
         method: 'GET',
         url: '/api/v1/platform/evals/runs',
       });
-      expect(res.statusCode).toBe(403);
+      expect(res.statusCode).toBe(200);
+      const where = { dataset: { scope: 'TEAM', teamId: { in: [] } } };
+      expect(prisma.evalRun.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+      expect(prisma.evalRun.count).toHaveBeenCalledWith({ where });
     });
   });
 
@@ -1599,14 +1631,21 @@ describe('evalRoutes', () => {
       expect(prisma.evalCase.findMany).toHaveBeenCalledTimes(2);
     });
 
-    it('is ADMIN-only', async () => {
-      const { app } = await buildApp('ENGINEER');
+    it('counts only the cases of datasets the caller may read', async () => {
+      const { app, prisma } = await buildApp('ENGINEER');
       const res = await app.inject({
         headers: AUTH,
         method: 'GET',
         url: '/api/v1/platform/evals/suite-health',
       });
-      expect(res.statusCode).toBe(403);
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.datasets).toEqual([]);
+      expect(prisma.evalDataset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { scope: 'TEAM', teamId: { in: [] } } })
+      );
+      for (const [args] of prisma.evalCase.groupBy.mock.calls) {
+        expect(args.where.datasetId).toEqual({ in: [] });
+      }
     });
   });
 
@@ -1747,14 +1786,15 @@ describe('evalRoutes', () => {
       expect(res.json().data).toEqual({ reset: 2, screenStarted: false });
     });
 
-    it('is ADMIN-only', async () => {
+    it("hides another team's dataset from a non-member as missing", async () => {
       const { app, prisma } = await buildApp('ENGINEER');
+      prisma.evalDataset.findUnique.mockResolvedValue({ id: DS, scope: 'TEAM', teamId: 'team-b' });
       const res = await app.inject({
         headers: AUTH,
         method: 'POST',
         url: `/api/v1/platform/evals/${DS}/rescreen`,
       });
-      expect(res.statusCode).toBe(403);
+      expect(res.statusCode).toBe(404);
       expect(prisma.evalCase.updateMany).not.toHaveBeenCalled();
     });
   });
@@ -1894,10 +1934,11 @@ describe('evalRoutes', () => {
       expect(startEvalScreenWorkflow).not.toHaveBeenCalled();
     });
 
-    it('is ADMIN-only', async () => {
+    it("hides another team's dataset from a non-member as missing", async () => {
       const { app, prisma } = await buildApp('ENGINEER');
+      prisma.evalDataset.findUnique.mockResolvedValue({ id: DS, scope: 'TEAM', teamId: 'team-b' });
       const res = await patch(app, { stack: 'go' });
-      expect(res.statusCode).toBe(403);
+      expect(res.statusCode).toBe(404);
       expect(prisma.evalCase.findFirst).not.toHaveBeenCalled();
       expect(prisma.evalCase.update).not.toHaveBeenCalled();
     });
@@ -2010,8 +2051,409 @@ describe('PUT /evals/:id/setup-secrets-repository', () => {
     expect(prisma.configAuditLog.create).not.toHaveBeenCalled();
   });
 
-  it('is platform-admin only', async () => {
-    const { app } = await buildApp('ENGINEER');
-    expect((await put(app, REPO)).statusCode).toBe(403);
+  it("hides another team's dataset from a non-member as missing", async () => {
+    const { app, prisma } = await buildApp('ENGINEER');
+    prisma.evalDataset.findUnique.mockResolvedValue(teamDataset);
+    expect((await put(app, REPO)).statusCode).toBe(404);
+    expect(prisma.evalDataset.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('team access to eval datasets', () => {
+  const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const DS = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const RUN = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const REPO = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const dataset = (over: Record<string, unknown> = {}) => ({
+    _count: { cases: 0 },
+    cases: [],
+    createdAt: new Date('2026-06-24T00:00:00Z'),
+    description: null,
+    id: DS,
+    lessons: [],
+    name: 'Team A set',
+    orgId: null,
+    scope: 'TEAM',
+    setupSecretsConnection: null,
+    setupSecretsConnectionId: null,
+    slug: 'team-a-set',
+    team: null,
+    teamId: A,
+    ...over,
+  });
+  const GLOBAL = { scope: 'GLOBAL', teamId: null };
+
+  type Caller = 'platformAdmin' | 'managerA' | 'memberA' | 'memberB' | 'outsider';
+  const app = async (caller: Caller, teamActive = true) => {
+    const standing = emptyStanding();
+    if (caller === 'managerA') {
+      setTeam(standing, A, { isActive: teamActive, role: 'ADMIN' });
+      setTeam(standing, B, { role: 'LEAD' });
+    } else if (caller === 'memberA') {
+      setTeam(standing, A, { isActive: teamActive, role: 'MEMBER' });
+    } else if (caller === 'memberB') {
+      setTeam(standing, B, { role: 'MEMBER' });
+    } else {
+      // Teams exist whether or not the caller belongs to them.
+      setTeam(standing, A, { isActive: teamActive });
+      setTeam(standing, B);
+    }
+    return buildApp(
+      caller === 'platformAdmin' ? 'ADMIN' : 'ENGINEER',
+      async () => {},
+      'connected',
+      standing
+    );
+  };
+  const get = (built: Awaited<ReturnType<typeof buildApp>>, url: string) =>
+    built.app.inject({ headers: AUTH, method: 'GET', url: `/api/v1/platform${url}` });
+  const send = (
+    built: Awaited<ReturnType<typeof buildApp>>,
+    method: 'POST' | 'PATCH' | 'PUT',
+    url: string,
+    payload: object = {}
+  ) => built.app.inject({ headers: AUTH, method, payload, url: `/api/v1/platform${url}` });
+
+  describe('reads', () => {
+    it.each([
+      ['platformAdmin', {}],
+      ['managerA', { scope: 'TEAM', teamId: { in: [A, B] } }],
+      ['memberA', { scope: 'TEAM', teamId: { in: [A] } }],
+      ['memberB', { scope: 'TEAM', teamId: { in: [B] } }],
+      ['outsider', { scope: 'TEAM', teamId: { in: [] } }],
+    ] as const)('lists the datasets %s may read, and no other', async (caller, where) => {
+      const built = await app(caller);
+      expect((await get(built, '/evals')).statusCode).toBe(200);
+      expect(built.prisma.evalDataset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where })
+      );
+    });
+
+    it.each([
+      ['platformAdmin', 200],
+      ['managerA', 200],
+      ['memberA', 200],
+      ['memberB', 404],
+      ['outsider', 404],
+    ] as const)("answers %s on team A's dataset with %i", async (caller, status) => {
+      const built = await app(caller);
+      built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+      built.prisma.evalLesson.findMany.mockResolvedValue([]);
+      built.prisma.evalRun.findUnique.mockResolvedValue({
+        baselineRef: 'a',
+        baselineRuntime: null,
+        candidateRef: 'b',
+        candidateRuntime: null,
+        dataset: { name: 'Team A set', scope: 'TEAM', slug: 'team-a-set', teamId: A },
+        datasetId: DS,
+        endedAt: null,
+        id: RUN,
+        startedAt: new Date('2026-06-24T00:00:00Z'),
+        status: 'RUNNING',
+        summary: null,
+      });
+      for (const url of [`/evals/${DS}`, `/evals/${DS}/lessons`, `/evals/runs/${RUN}`]) {
+        const res = await get(built, url);
+        expect(res.statusCode, url).toBe(status);
+        if (status === 404) {
+          expect(res.payload).not.toContain('Team A set');
+        }
+      }
+    });
+
+    it.each(['managerA', 'memberA'] as const)(
+      'hides a platform-wide dataset and its runs from %s',
+      async (caller) => {
+        const built = await app(caller);
+        built.prisma.evalDataset.findUnique.mockResolvedValue(dataset(GLOBAL));
+        built.prisma.evalRun.findUnique.mockResolvedValue({
+          dataset: { name: 'Global set', ...GLOBAL, slug: 'g' },
+          id: RUN,
+        });
+        for (const url of [`/evals/${DS}`, `/evals/${DS}/lessons`, `/evals/runs/${RUN}`]) {
+          expect((await get(built, url)).statusCode, url).toBe(404);
+        }
+      }
+    );
+
+    it("narrows results, trends, runs and suite health to a member's own team", async () => {
+      const built = await app('memberA');
+      const datasetWhere = { scope: 'TEAM', teamId: { in: [A] } };
+      expect((await get(built, '/evals/results')).statusCode).toBe(200);
+      expect(built.prisma.evalResult.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ evalRun: { dataset: datasetWhere } }),
+        })
+      );
+      expect((await get(built, '/evals/trends?window=7')).statusCode).toBe(200);
+      expect(built.prisma.evalResult.groupBy).toHaveBeenCalled();
+      for (const [args] of built.prisma.evalResult.groupBy.mock.calls) {
+        expect(args.where.evalRun).toEqual({ dataset: datasetWhere });
+      }
+      expect((await get(built, '/evals/runs')).statusCode).toBe(200);
+      expect(built.prisma.evalRun.count).toHaveBeenCalledWith({
+        where: { dataset: datasetWhere },
+      });
+      built.prisma.evalDataset.findMany.mockResolvedValue([
+        { id: DS, name: 'Team A set', slug: 'team-a-set' },
+      ]);
+      expect((await get(built, '/evals/suite-health')).statusCode).toBe(200);
+      for (const [args] of built.prisma.evalCase.groupBy.mock.calls) {
+        expect(args.where.datasetId).toEqual({ in: [DS] });
+      }
+    });
+
+    it('leaves results, trends and runs unfiltered for a platform admin', async () => {
+      const built = await app('platformAdmin');
+      await get(built, '/evals/results');
+      expect(built.prisma.evalResult.findMany.mock.calls[0]?.[0].where).not.toHaveProperty(
+        'evalRun'
+      );
+      await get(built, '/evals/runs');
+      expect(built.prisma.evalRun.count).toHaveBeenCalledWith({ where: {} });
+    });
+
+    it('keeps judge rubrics platform-only', async () => {
+      for (const caller of ['managerA', 'memberA'] as const) {
+        const built = await app(caller);
+        expect((await get(built, '/evals/rubrics')).statusCode).toBe(403);
+        expect(
+          (await send(built, 'POST', '/evals/rubrics', { promptText: 'x', slug: 'r' })).statusCode
+        ).toBe(403);
+      }
+    });
+  });
+
+  describe('writes', () => {
+    it.each([
+      ['platformAdmin', 200],
+      ['managerA', 200],
+      ['memberA', 403],
+      ['memberB', 404],
+      ['outsider', 404],
+    ] as const)("answers %s renaming team A's dataset with %i", async (caller, status) => {
+      const built = await app(caller);
+      built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+      const res = await send(built, 'PATCH', `/evals/${DS}`, { name: 'Renamed' });
+      expect(res.statusCode).toBe(status);
+      if (status === 403) {
+        expect(res.json().error.missing).toBe('team.evals.manage');
+      }
+      if (status !== 200) {
+        expect(built.prisma.evalDataset.updateMany).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([
+      ['rescreen', 'POST', `/evals/${DS}/rescreen`, {}],
+      ['case stack', 'PATCH', `/evals/${DS}/cases/${RUN}`, { stack: 'go' }],
+      ['corpus', 'PUT', `/evals/${DS}/lessons`, { lessons: [] }],
+      ['lesson import', 'POST', `/evals/${DS}/lessons/import`, { repoId: REPO }],
+      ['setup secrets', 'PUT', `/evals/${DS}/setup-secrets-repository`, { connectionId: null }],
+      ['launch', 'POST', '/evals/runs', { baselineRef: 'a', candidateRef: 'b', datasetId: DS }],
+    ] as const)(
+      'refuses a member of the team the %s of its dataset',
+      async (_n, method, url, body) => {
+        const built = await app('memberA');
+        built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+        const res = await send(built, method, url, body);
+        expect(res.statusCode).toBe(403);
+        expect(res.json().error.missing).toBe('team.evals.manage');
+        expect(built.replaceEvalLessons).not.toHaveBeenCalled();
+        expect(built.prisma.evalRun.create).not.toHaveBeenCalled();
+        expect(built.prisma.evalCase.updateMany).not.toHaveBeenCalled();
+      }
+    );
+
+    it("lets a team admin re-check, edit the corpus of and launch their team's dataset", async () => {
+      const built = await app('managerA');
+      built.prisma.evalDataset.findUnique.mockResolvedValue(
+        dataset({
+          team: {
+            id: A,
+            isActive: true,
+            monthlyBudgetUsdCents: null,
+            name: 'A',
+            organization: { id: 'org-1', monthlyBudgetUsdCents: null },
+          },
+        })
+      );
+      built.prisma.evalRun.create.mockResolvedValue({
+        baselineRef: 'a',
+        candidateRef: 'b',
+        datasetId: DS,
+        endedAt: null,
+        id: RUN,
+        startedAt: new Date(),
+        status: 'RUNNING',
+        summary: null,
+      });
+      expect((await send(built, 'POST', `/evals/${DS}/rescreen`)).statusCode).toBe(202);
+      expect((await send(built, 'PUT', `/evals/${DS}/lessons`, { lessons: [] })).statusCode).toBe(
+        200
+      );
+      const launch = await send(built, 'POST', '/evals/runs', {
+        baselineRef: 'a',
+        candidateRef: 'b',
+        datasetId: DS,
+      });
+      expect(launch.statusCode).toBe(202);
+      expect(built.prisma.configAuditLog.create).toHaveBeenCalled();
+    });
+
+    it("holds a team admin's launch to the team's budget like a platform admin's", async () => {
+      const built = await app('managerA');
+      built.prisma.evalDataset.findUnique.mockResolvedValue(
+        dataset({
+          team: {
+            id: A,
+            isActive: true,
+            monthlyBudgetUsdCents: 1000,
+            name: 'Payments',
+            organization: { id: 'org-1', monthlyBudgetUsdCents: null },
+          },
+        })
+      );
+      built.prisma.teamSpendUsd[A] = 10;
+      const res = await send(built, 'POST', '/evals/runs', {
+        baselineRef: 'a',
+        candidateRef: 'b',
+        datasetId: DS,
+      });
+      expect(res.statusCode).toBe(402);
+      expect(res.json().error.code).toBe('TEAM_BUDGET_EXCEEDED');
+      expect(built.prisma.evalRun.create).not.toHaveBeenCalled();
+    });
+
+    it('hides a platform-wide dataset from a team admin on every write', async () => {
+      const built = await app('managerA');
+      built.prisma.evalDataset.findUnique.mockResolvedValue(dataset(GLOBAL));
+      for (const [method, url, body] of [
+        ['PATCH', `/evals/${DS}`, { name: 'x' }],
+        ['POST', `/evals/${DS}/rescreen`, {}],
+        ['PUT', `/evals/${DS}/lessons`, { lessons: [] }],
+        ['POST', '/evals/runs', { baselineRef: 'a', candidateRef: 'b', datasetId: DS }],
+      ] as const) {
+        expect((await send(built, method, url, body)).statusCode, url).toBe(404);
+      }
+    });
+
+    it('refuses a deactivated team’s admin every write, while its members still read', async () => {
+      const manager = await app('managerA', false);
+      manager.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+      const res = await send(manager, 'PATCH', `/evals/${DS}`, { name: 'x' });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.message).toMatch(/deactivated/);
+      const member = await app('memberA', false);
+      member.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+      expect((await get(member, `/evals/${DS}`)).statusCode).toBe(200);
+    });
+
+    describe('create', () => {
+      const create = (built: Awaited<ReturnType<typeof buildApp>>, body: object) =>
+        send(built, 'POST', '/evals', { name: 'X', slug: 'x', ...body });
+
+      it('lets a team admin create a dataset of their team', async () => {
+        const built = await app('managerA');
+        built.prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'A' });
+        built.prisma.evalDataset.create.mockResolvedValue(
+          dataset({ _count: { cases: 0 }, name: 'X', slug: 'x' })
+        );
+        const res = await create(built, { teamId: A });
+        expect(res.statusCode).toBe(201);
+        expect(built.prisma.evalDataset.create).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ scope: 'TEAM', teamId: A }) })
+        );
+        expect(built.prisma.configAuditLog.create).toHaveBeenCalledOnce();
+      });
+
+      it.each([
+        ['no team', {}, 'platform.catalog.manage'],
+        ['a GLOBAL scope', { scope: 'GLOBAL' }, 'platform.catalog.manage'],
+        ['an ORGANIZATION scope', { scope: 'ORGANIZATION' }, 'platform.catalog.manage'],
+        ['a team they lead but do not administer', { teamId: B }, 'team.evals.manage'],
+      ])('refuses a team admin a dataset with %s', async (_n, body, missing) => {
+        const built = await app('managerA');
+        const res = await create(built, body);
+        expect(res.statusCode).toBe(403);
+        expect(res.json().error.missing).toBe(missing);
+        expect(built.prisma.team.findUnique).not.toHaveBeenCalled();
+        expect(built.prisma.evalDataset.create).not.toHaveBeenCalled();
+      });
+
+      it.each(['memberA', 'outsider'] as const)('refuses %s a dataset of team A', async (c) => {
+        const built = await app(c);
+        const res = await create(built, { teamId: A });
+        expect(res.statusCode).toBe(403);
+        expect(built.prisma.evalDataset.create).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('team change', () => {
+      it('refuses a team admin making their dataset platform-wide', async () => {
+        const built = await app('managerA');
+        built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+        const res = await send(built, 'PATCH', `/evals/${DS}`, { teamId: null });
+        expect(res.statusCode).toBe(403);
+        expect(res.json().error.missing).toBe('platform.catalog.manage');
+        expect(built.prisma.evalDataset.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('refuses a team admin moving their dataset to a team they do not administer', async () => {
+        const built = await app('managerA');
+        built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+        const res = await send(built, 'PATCH', `/evals/${DS}`, { teamId: B });
+        expect(res.statusCode).toBe(403);
+        expect(res.json().error.missing).toBe('team.evals.manage');
+        expect(built.prisma.team.findUnique).not.toHaveBeenCalled();
+        expect(built.prisma.evalDataset.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('lets an admin of both teams move a dataset, under the existing checks', async () => {
+        const standing = emptyStanding();
+        setTeam(standing, A, { role: 'ADMIN' });
+        setTeam(standing, B, { role: 'ADMIN' });
+        const built = await buildApp('ENGINEER', async () => {}, 'connected', standing);
+        built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+        built.prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'B' });
+        const res = await send(built, 'PATCH', `/evals/${DS}`, { teamId: B });
+        expect(res.statusCode).toBe(200);
+        expect(built.prisma.$executeRaw).toHaveBeenCalled();
+        expect(built.prisma.evalDataset.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ teamId: B }) })
+        );
+      });
+    });
+
+    describe('repositories', () => {
+      it("refuses a team admin importing lessons from another team's repository", async () => {
+        const built = await app('managerA');
+        built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+        built.prisma.connection.findUnique.mockResolvedValue({ teamId: B });
+        const res = await send(built, 'POST', `/evals/${DS}/lessons/import`, { repoId: REPO });
+        expect(res.statusCode).toBe(400);
+        expect(res.json().error.code).toBe('REPO_NOT_IN_DATASET_TEAM');
+        expect(built.replaceEvalLessons).not.toHaveBeenCalled();
+      });
+
+      it("lets a team admin link their team's repository's setup secrets, and no other", async () => {
+        const built = await app('managerA');
+        built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+        built.prisma.connection.findUnique.mockResolvedValue({ teamId: B, type: 'git_repo' });
+        const other = await send(built, 'PUT', `/evals/${DS}/setup-secrets-repository`, {
+          connectionId: REPO,
+        });
+        expect(other.statusCode).toBe(400);
+        expect(other.json().error.code).toBe('REPO_NOT_IN_DATASET_TEAM');
+        built.prisma.connection.findUnique.mockResolvedValue({ teamId: A, type: 'git_repo' });
+        const own = await send(built, 'PUT', `/evals/${DS}/setup-secrets-repository`, {
+          connectionId: REPO,
+        });
+        expect(own.statusCode).toBe(200);
+        expect(built.prisma.evalDataset.updateMany).toHaveBeenCalledOnce();
+        expect(built.prisma.configAuditLog.create).toHaveBeenCalledOnce();
+      });
+    });
   });
 });
