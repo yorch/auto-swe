@@ -161,17 +161,23 @@ When the attempt failed on something another attempt cannot get past whatever it
 offers a plain **Retry** instead of **Retry with instructions**, with the reason beside it and no
 instructions field. It runs the request again as it was; an agent run goes through its re-run
 endpoint, which takes the default budget tier, re-validates the models and applies today's policy
-(the stricter egress policy), and asks first when the run delivers a branch or pull request. What a
-Retry does depends on the cause. Where the cause is checked before an attempt starts, the retry is
-refused with the reason (`422 PREFLIGHT_FAILED` for the repository host conditions, shown with the
-gateway's own wording; `AGENT_RUNS_DISABLED` and `AGENT_NOT_LAUNCHABLE` from the agent-run launch):
-`REPO_CREDENTIAL_HOST_MISMATCH`, `REPO_HOST_MISCONFIGURED`, `AGENT_RUNS_DISABLED`,
-`AGENT_NOT_LAUNCHABLE`. For the rest (`CONFIG_MISSING`, `CREDENTIAL_UNREADABLE`,
-`REPO_NOT_VISIBLE_TO_INSTALLATION`, `MODEL_UNPRICED`, `MODEL_CONFIG_INVALID`, `PLUGIN_NOT_ENABLED`,
-`HARNESS_UNSUPPORTED_MODEL`) nothing checks first, so a Retry starts an attempt that fails the same
-way until an administrator has fixed the cause. No Retry is offered at all, only the reason, when
-no fix is available: `AGENT_NOT_LAUNCHABLE`, `EGRESS_POLICY_UNENFORCEABLE`,
-`HARNESS_POLICY_UNENFORCEABLE`, `SCM_PROVIDER_UNSUPPORTED`, `WORKSPACE_BACKEND_UNSUPPORTED`. A retry
+(the stricter egress policy), reports to no callback, and asks first when the run delivers a branch
+or pull request. What a Retry does depends on the cause. Where the cause is checked before an
+attempt starts on every retry path, the retry is refused with the reason (`422 PREFLIGHT_FAILED`
+from launch preflight's git-credential check, shown with the gateway's own wording):
+`CONFIG_MISSING` (no GitHub token or installation), `REPO_CREDENTIAL_HOST_MISMATCH`,
+`REPO_HOST_MISCONFIGURED`, `REPO_INSTALLATION_HOST_MISMATCH`. `AGENT_RUNS_DISABLED` and
+`REPO_HOST_NOT_ALLOWED` are refused up front only for an agent run, whose re-run goes through the
+agent-run launch; a template run's retry checks neither, so there the attempt starts and fails the
+same way. For the rest (`CREDENTIAL_UNREADABLE`, `REPO_NOT_VISIBLE_TO_INSTALLATION`,
+`MODEL_UNPRICED`, `MODEL_CONFIG_INVALID`, `PLUGIN_NOT_ENABLED`, `HARNESS_UNSUPPORTED_MODEL`,
+`EGRESS_POLICY_UNENFORCEABLE`, `HARNESS_POLICY_UNENFORCEABLE`, `WORKSPACE_BACKEND_UNSUPPORTED`)
+nothing checks first, so a Retry starts an attempt that fails the same way until the cause is
+fixed; the reason names who fixes it (the launcher re-saving an unreadable token, an administrator
+changing a policy or runtime, a deployer running the worker on the Docker backend). No Retry is
+offered at all, only the reason, when no fix is available: `AGENT_NOT_LAUNCHABLE` (the agent is not
+launchable as an agent run) and `SCM_PROVIDER_UNSUPPORTED` (the repository's provider, fixed at
+creation, has no implementation of the step). A retry
 of a request whose earlier attempt stopped as not actionable and has not changed is refused with
 `409 UNCHANGED_AFTER_NOT_ACTIONABLE`, and the panel offers **Run anyway**. The run page's
 **Re-run** buttons re-run the same way for every failure and have no instructions field. The

@@ -96,19 +96,15 @@ describe('retryCannotHelpReason', () => {
 });
 
 describe('retryAdvice', () => {
-  const PERMANENT = [
-    'AGENT_NOT_LAUNCHABLE',
-    'EGRESS_POLICY_UNENFORCEABLE',
-    'HARNESS_POLICY_UNENFORCEABLE',
-    'SCM_PROVIDER_UNSUPPORTED',
-    'WORKSPACE_BACKEND_UNSUPPORTED',
-  ];
+  const PERMANENT = ['AGENT_NOT_LAUNCHABLE', 'SCM_PROVIDER_UNSUPPORTED'];
   const UP_FRONT = [
     'AGENT_NOT_LAUNCHABLE',
-    'AGENT_RUNS_DISABLED',
+    'CONFIG_MISSING',
     'REPO_CREDENTIAL_HOST_MISMATCH',
     'REPO_HOST_MISCONFIGURED',
+    'REPO_INSTALLATION_HOST_MISMATCH',
   ];
+  const UP_FRONT_FOR_AGENT_RUNS = ['AGENT_RUNS_DISABLED', 'REPO_HOST_NOT_ALLOWED'];
   const ALL = [
     'AGENT_NOT_LAUNCHABLE',
     'AGENT_RUNS_DISABLED',
@@ -122,6 +118,8 @@ describe('retryAdvice', () => {
     'PLUGIN_NOT_ENABLED',
     'REPO_CREDENTIAL_HOST_MISMATCH',
     'REPO_HOST_MISCONFIGURED',
+    'REPO_HOST_NOT_ALLOWED',
+    'REPO_INSTALLATION_HOST_MISMATCH',
     'REPO_NOT_VISIBLE_TO_INSTALLATION',
     'SCM_PROVIDER_UNSUPPORTED',
     'WORKSPACE_BACKEND_UNSUPPORTED',
@@ -134,8 +132,15 @@ describe('retryAdvice', () => {
     expect(advice?.refusedUpFront).toBe(UP_FRONT.includes(code));
   });
 
+  it.each(ALL)('classifies %s on the agent-run path', (code) => {
+    const advice = retryAdvice(`${code}: x`, { isAgentRun: true });
+    expect(advice?.refusedUpFront).toBe(
+      UP_FRONT.includes(code) || UP_FRONT_FOR_AGENT_RUNS.includes(code)
+    );
+  });
+
   it('knows exactly the withheld codes', () => {
-    expect(ALL).toHaveLength(15);
+    expect(ALL).toHaveLength(17);
     expect(retryAdvice('AGENT_RUN_PUSH_POLICY: x')).toBeNull();
     expect(retryAdvice('AGENT_RUN_PATH_OUT_OF_SCOPE: x')).toBeNull();
   });

@@ -202,13 +202,13 @@ const NOT_FIXED_BY_RETRY: Record<string, string> = {
   AGENT_RUNS_DISABLED:
     'Agent runs are switched off for this team or the platform, so another attempt is refused until they are switched back on.',
   CONFIG_MISSING:
-    'The platform is missing configuration this run needs, so another attempt fails the same way until it is added.',
+    'No GitHub token or App installation is configured for this repository, so another attempt is refused until an administrator adds one.',
   CREDENTIAL_UNREADABLE:
-    'A saved credential for this repository cannot be read, so another attempt fails the same way until it is saved again.',
+    'Your saved GitHub token cannot be read, so another attempt you start fails the same way until you save it again.',
   EGRESS_POLICY_UNENFORCEABLE:
-    "The team's network policy cannot be enforced on this workspace, so another attempt is refused the same way.",
+    "The team's network policy could not be enforced on this workspace, so another attempt fails the same way until an administrator changes the policy or configures the egress proxy.",
   HARNESS_POLICY_UNENFORCEABLE:
-    "The agent's harness cannot enforce the run's policy, so another attempt is refused the same way.",
+    "The agent's harness cannot enforce the run's policy, so another attempt fails the same way until an administrator selects a different implementer runtime.",
   HARNESS_UNSUPPORTED_MODEL:
     "The agent's harness does not support its model, so another attempt fails the same way until the agent is changed.",
   MODEL_CONFIG_INVALID:
@@ -221,37 +221,51 @@ const NOT_FIXED_BY_RETRY: Record<string, string> = {
     "No platform credential is configured for the repository's host, so another attempt fails the same way until one is.",
   REPO_HOST_MISCONFIGURED:
     "The repository's URLs are on different hosts, so another attempt fails the same way until they are corrected.",
+  REPO_HOST_NOT_ALLOWED:
+    "The repository's host is not on the approved host list, so another attempt fails the same way until an administrator approves it.",
+  REPO_INSTALLATION_HOST_MISMATCH:
+    "The repository's GitHub App installation is recorded for a different host, so another attempt is refused until an administrator corrects it.",
   REPO_NOT_VISIBLE_TO_INSTALLATION:
     'The GitHub App installation cannot see this repository, so another attempt fails the same way until it is given access.',
   SCM_PROVIDER_UNSUPPORTED:
     "The repository's provider is not supported for this step, so another attempt fails the same way.",
   WORKSPACE_BACKEND_UNSUPPORTED:
-    'The workspace backend does not support what this run needs, so another attempt fails the same way.',
+    'The workspace backend does not support what this run needs, so another attempt fails the same way until it runs on a worker with the Docker backend.',
 };
 
 /**
- * Codes whose cause no administrator action removes: the run's own definition or its workspace
- * cannot satisfy what it needs. A retry is not offered for these at all.
+ * Codes whose cause no administrator or deployer action removes: the agent is statically not
+ * launchable, or the repository's provider (fixed at creation) has no implementation of the step.
+ * A retry is not offered for these at all. Policy, runtime and backend refusals are not here:
+ * an administrator or deployer can change what caused them.
  */
 const PERMANENT: ReadonlySet<string> = new Set([
   'AGENT_NOT_LAUNCHABLE',
-  'EGRESS_POLICY_UNENFORCEABLE',
-  'HARNESS_POLICY_UNENFORCEABLE',
   'SCM_PROVIDER_UNSUPPORTED',
-  'WORKSPACE_BACKEND_UNSUPPORTED',
 ]);
 
 /**
- * Codes a re-run is refused for before any attempt starts: launch preflight for the repository
- * host conditions (`gateway/lib/launchPreflight.ts`: no credential for the host, inconsistent
- * URLs), and the agent-run launch for `AGENT_NOT_LAUNCHABLE` and `AGENT_RUNS_DISABLED`. Every other
- * withheld code is not checked up front, so a retry starts an attempt that fails the same way.
+ * Codes a re-run is refused for before any attempt starts, on every retry path: launch preflight's
+ * git-credential check (`gateway/lib/launchPreflight.ts` over `shared/lib/gitCredentialState.ts`:
+ * no token or installation, no credential for the host, an installation recorded for another
+ * host, inconsistent URLs), and the agent-run launch's static agent check.
  */
 const REFUSED_UP_FRONT: ReadonlySet<string> = new Set([
   'AGENT_NOT_LAUNCHABLE',
-  'AGENT_RUNS_DISABLED',
+  'CONFIG_MISSING',
   'REPO_CREDENTIAL_HOST_MISMATCH',
   'REPO_HOST_MISCONFIGURED',
+  'REPO_INSTALLATION_HOST_MISMATCH',
+]);
+
+/**
+ * Codes refused up front only when the re-run goes through the agent-run launch
+ * (`gateway/lib/agentRunLaunch.ts`: the agent-runs switch and the approved-host check). A template
+ * run's `/retry` checks neither, so there the attempt starts and fails the same way.
+ */
+const REFUSED_UP_FRONT_FOR_AGENT_RUNS: ReadonlySet<string> = new Set([
+  'AGENT_RUNS_DISABLED',
+  'REPO_HOST_NOT_ALLOWED',
 ]);
 
 export interface RetryAdvice {
@@ -263,7 +277,10 @@ export interface RetryAdvice {
 }
 
 /** Why instructions cannot help, and what a plain retry would do; null when they can. */
-export function retryAdvice(error: string | null | undefined): RetryAdvice | null {
+export function retryAdvice(
+  error: string | null | undefined,
+  opts: { isAgentRun?: boolean } = {}
+): RetryAdvice | null {
   const code = failureTypeCode(error);
   const reason = code ? NOT_FIXED_BY_RETRY[code] : undefined;
   if (!code || !reason) {
@@ -272,7 +289,9 @@ export function retryAdvice(error: string | null | undefined): RetryAdvice | nul
   return {
     permanent: PERMANENT.has(code),
     reason,
-    refusedUpFront: REFUSED_UP_FRONT.has(code),
+    refusedUpFront:
+      REFUSED_UP_FRONT.has(code) ||
+      (opts.isAgentRun === true && REFUSED_UP_FRONT_FOR_AGENT_RUNS.has(code)),
   };
 }
 

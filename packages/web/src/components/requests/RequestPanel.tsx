@@ -328,7 +328,7 @@ function AttemptContent({
   const failedStep = findFailedStep(run.status, run.steps);
   // A failure the platform's configuration or policy causes fails the next attempt the same way,
   // whatever instructions it carries: say so instead of offering a retry that cannot help.
-  const advice = retryAdvice(failedStep?.error);
+  const advice = retryAdvice(failedStep?.error, { isAgentRun: run.isAgentRun === true });
   const retryBlocked = advice?.reason ?? null;
   const [confirmOpen, setConfirmOpen] = useState(false);
   const retryBlockedId = useId();
@@ -427,8 +427,8 @@ function AttemptContent({
           <p className="text-sm text-paper-400" id={retryBlockedId}>
             {advice.reason} Instructions to the agent cannot change that.{' '}
             {advice.refusedUpFront
-              ? `Retry runs the request again${run.isAgentRun ? ' at the default budget tier and under today’s policy' : ''}, and is refused with the reason while the cause is still there.`
-              : `Retry starts a new attempt${run.isAgentRun ? ' at the default budget tier and under today’s policy' : ' as the request was'}, which fails the same way until the cause is fixed. Retry once an administrator has fixed it.`}
+              ? `Retry runs the request again${run.isAgentRun ? ' at the default budget tier, under today’s policy and with no callback' : ''}, and is refused with the reason while the cause is still there.`
+              : `Retry starts a new attempt${run.isAgentRun ? ' at the default budget tier, under today’s policy and with no callback' : ' as the request was'}, which fails the same way until the cause is fixed.`}
             {consequence ? ` ${consequence}` : ''}
           </p>
           {retry.isSuccess && (

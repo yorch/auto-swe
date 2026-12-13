@@ -206,9 +206,10 @@ describe('request side panel', () => {
     const retry = await screen.findByRole('button', { name: 'Retry' });
     expect((retry as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: 'Retry with instructions' })).toBeNull();
-    expect(screen.getByText(/missing configuration this run needs/)).toBeTruthy();
-    expect(screen.getByText(/fails the same way until the cause is fixed/)).toBeTruthy();
-    expect(screen.queryByText(/is refused with the reason/)).toBeNull();
+    expect(screen.getByText(/No GitHub token or App installation is configured/)).toBeTruthy();
+    // Launch preflight checks a missing git credential, so the retry is refused, not started.
+    expect(screen.getByText(/is refused with the reason/)).toBeTruthy();
+    expect(screen.queryByText(/fails the same way until the cause is fixed/)).toBeNull();
     // The reader holds no integrations capability: told whom to ask, never linked to Admin.
     expect(screen.getByText(/Ask a platform admin to add the missing configuration/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open Integrations' })).toBeNull();
@@ -280,7 +281,7 @@ describe('request side panel', () => {
   it('offers no retry at all for a failure nothing can fix', async () => {
     const permanent = {
       ...failed,
-      steps: [{ ...failed.steps[0], error: 'WORKSPACE_BACKEND_UNSUPPORTED: no' }],
+      steps: [{ ...failed.steps[0], error: 'SCM_PROVIDER_UNSUPPORTED: no' }],
     };
     setupFetchMock({
       'GET /api/v1/human-steps': () => ({ data: [] }),
@@ -307,6 +308,25 @@ describe('request side panel', () => {
     });
     render(withQuery(<RequestPanel onClose={vi.fn()} requestId={REQUEST} />));
     expect(await screen.findByText(/is refused with the reason while the cause/)).toBeTruthy();
+  });
+
+  it.each([
+    ['MODEL_UNPRICED: x', 'a cause nothing checks first'],
+    [
+      'AGENT_RUNS_DISABLED: x',
+      'the agent-runs switch on a template run, whose retry does not check it',
+    ],
+  ])('says a retry of %s starts an attempt that fails the same way (%s)', async (error) => {
+    const run = { ...failed, steps: [{ ...failed.steps[0], error }] };
+    setupFetchMock({
+      'GET /api/v1/human-steps': () => ({ data: [] }),
+      'GET /api/v1/workflow-runs': () => ({ data: [run], meta: { total: 1 } }),
+      'GET /api/v1/workflow-runs/requests': () => ({ data: [], meta: { total: 0 } }),
+      'GET /api/v1/workflow-runs/run-failed': () => ({ data: run }),
+    });
+    render(withQuery(<RequestPanel onClose={vi.fn()} requestId={REQUEST} />));
+    expect(await screen.findByText(/fails the same way until the cause is fixed/)).toBeTruthy();
+    expect(screen.queryByText(/is refused with the reason/)).toBeNull();
   });
 
   it('offers Run anyway after an unchanged-request refusal of the plain retry', async () => {
