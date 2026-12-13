@@ -26,6 +26,7 @@ import { getErrorName } from '../plugins/auth.js';
 import { resolveDefaultTemplate } from '../routes/workRequests.js';
 import { writeAuditLog } from './auditLog.js';
 import { checkLauncherAvailable, decideTargetLaunch, loadLaunchRepos } from './campaignAccess.js';
+import { loadLaunchPreflight, preflightSkipReason } from './launchPreflight.js';
 import { checkPushPermission } from './orchestrationAccess.js';
 import { isTerminalSignalError } from './temporalErrors.js';
 import { launchTrackedWorkflow } from './workflowLaunch.js';
@@ -48,7 +49,8 @@ import { launchTrackedWorkflow } from './workflowLaunch.js';
  *      lock (so a refusal for step 4 outranks one for step 5) and then again under a row lock on the
  *      campaign, so two concurrent starts cannot both pass the same limit.
  *   5. LAUNCH_REFUSED / PUSH_PERMISSION_REQUIRED / BUDGET_EXCEEDED  the standard launch decision
- *      as the launcher, GitHub push permission asked live, and the campaign's own budget.
+ *      as the launcher, GitHub push permission asked live, launch preflight (a run certain to fail
+ *      is a LAUNCH_REFUSED), and the campaign's own budget.
  *   6. The run's ledger rows, the attempt and the target's `RUNNING` state are written in one
  *      transaction under that lock, and the child run is started.
  *
@@ -657,6 +659,19 @@ export async function startCampaignAttempt(c: AttemptContext): Promise<AttemptRe
   const push = await checkPushPermission(prisma, launcher.id, repo);
   if (!push.ok) {
     return refuse('PUSH_PERMISSION_REQUIRED', push.reason);
+  }
+  // A child certain to fail (the seeded placeholder, no usable GitHub credential for the launcher)
+  // is not started. Refused as a launch refusal, which the reconciler records on this target alone
+  // (`SKIPPED`, with the reason) and the campaign carries on with the rest.
+  const preflight = await loadLaunchPreflight(prisma, {
+    audience: async () => 'member',
+    launcherId: launcher.id,
+    needsRepository: true,
+    repository: repo,
+  });
+  const skip = preflightSkipReason(preflight);
+  if (skip) {
+    return refuse('LAUNCH_REFUSED', skip);
   }
   const budget = await resolveBudget(prisma, c.campaignId);
   if (budget.exceeded) {

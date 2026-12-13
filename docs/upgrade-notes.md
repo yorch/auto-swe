@@ -3071,3 +3071,64 @@ worker. Nothing else is needed.
 
 **Verify.** `_prisma_migrations` lists `20261213130000_agent_adversary_grounding` as finished, and the agent
 library's edit form shows the three switches, off, beside the adversary pairing.
+
+### Default workspace image is the published executor image (`this PR (see the merge commit)`)
+
+**Affected.** Every deployment that never sets `WORKSPACE_IMAGE`. Nothing breaks if the worker's Docker
+host can reach `ghcr.io`.
+
+**What changes.** The default `WORKSPACE_IMAGE` is `ghcr.io/yorch/auto-swe/executor-node:main` instead of
+`node:24-alpine`. Repositories with no `executorImage` and no per-stack image start their workspaces on it,
+so the first run after the upgrade pulls it. The image already carries git, bash, Corepack and Yarn.
+Deployments that set `WORKSPACE_IMAGE` are unchanged.
+
+**Actions.** Make sure workers can pull from `ghcr.io` (the `executor-node` package is public; see
+`deployment.md`), or set `WORKSPACE_IMAGE` before restarting workers: to a mirror of the image for an
+air-gapped deployment, or to `node:24-alpine` to keep the earlier behaviour. A mirror outside
+`ghcr.io/yorch/auto-swe/executor-*` also goes into `DOCKER_BROKER_ALLOWED_IMAGES`; the default allowlist
+already permits the published path. A fork that publishes its own images sets both for its own path.
+
+**Verify.** `docker pull` of the configured image succeeds on the worker's Docker host, and a new run starts
+its workspace without a pull error.
+
+### Launch routes refuse unknown top-level body fields (`this PR (see the merge commit)`)
+
+**Affected.** API clients, CI scripts and integrations of a deployment built before this change that
+call a launch route with a field the route does not define: `POST /api/v1/work-requests`,
+`POST /api/v1/work-requests/:id/retry`, `POST /api/v1/workflow-templates/:id/runs`,
+`POST /api/v1/agent-runs`, `POST /api/v1/agent-runs/:workRequestId/rerun`, `POST /api/v1/epics`,
+`POST /api/v1/prd-runs`, `POST /api/v1/orchestrations`, `POST /api/v1/campaigns` and the run-plan
+routes. The dashboard, the `auto-swe` CLI and the MCP tools send no such fields.
+
+**What changes.** These routes used to drop an unknown top-level field and launch anyway, so a
+`budgetTier` placed beside `payload` instead of inside it was lost without a trace. They now answer
+`400 UNKNOWN_FIELD` naming the field and, where one is near, the place it was probably meant for
+(`payload.budgetTier`, or the closest top-level key). Nothing is launched.
+
+**Actions.** Run the client once against the new gateway and move or remove each field the error
+names. A template input belongs inside `payload`.
+
+**Verify.** A launch with only documented fields answers as before; one with a stray field answers
+`400` with `error.code` `UNKNOWN_FIELD` and the field in `error.details.fields`.
+
+### A scoped access token no longer carries platform-admin standing (`this PR (see the merge commit)`)
+
+**Affected.** Deployments where a platform administrator holds a personal access token created with
+scopes (`read` or any `runs:*` scope), typically one minted for CI or a script. Unscoped tokens,
+browser sessions, service-principal tokens and MCP OAuth tokens are unaffected.
+
+**What changes.** A scoped token now acts as its owner would without platform `ADMIN`: with only the
+teams and organizations the owner belongs to, and the roles they hold there. Before, an
+administrator's `read` token read every team's runs, members and security feed through the team
+routes. Now another team's members and security feed answer `403 FORBIDDEN`, and run, repository and
+other lists return only what the owner's memberships reach. `GET /api/v1/me/permissions` with such a
+token reports `platformRole` `USER`. Nothing is stored differently; the token's scopes are unchanged.
+
+**Actions.** For each administrator's scoped token used by automation that reads across teams, either
+make the token's owner a member of the teams it reads, or replace it with an unscoped token (a
+full-access token, so keep it to where that is acceptable). Tokens are listed at
+**Settings → API tokens** and, for administrators, `GET /api/v1/platform/access-tokens`.
+
+**Verify.** With an administrator's `read` token, `GET /api/v1/me/permissions` returns
+`"platformRole": "USER"`, and `GET /api/v1/teams/<id>/members` for a team the owner does not belong
+to answers `403`.

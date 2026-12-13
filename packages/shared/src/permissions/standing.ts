@@ -32,6 +32,15 @@ export function isPlatformAdmin(actor: { kind?: string; role?: string | null }):
   return actor.kind !== 'principal' && isPlatformAdminRole(actor.role);
 }
 
+/**
+ * `role` with platform `ADMIN` taken away: the platform role a person acts with through a credential
+ * that must not carry operator standing, a personal access token that carries scopes. Only the
+ * platform role changes; the person's team and organization memberships are read as they are.
+ */
+export function withoutPlatformAdmin<R extends string>(role: R): R | 'USER' {
+  return isPlatformAdminRole(role) ? 'USER' : role;
+}
+
 /** A stored team-membership role as a rank, or `null` for a role this module does not know. */
 export function teamRankOf(role: string | null | undefined): TeamRank | null {
   switch (role) {

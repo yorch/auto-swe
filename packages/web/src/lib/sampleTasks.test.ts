@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_SAMPLE_PROMPT,
   EPIC_SAMPLE,
+  PRODUCT_BRIEF_SAMPLE,
   pickSampleField,
   sampleEpicTicketId,
   WORKFLOW_SAMPLE,
+  workflowSampleText,
 } from './sampleTasks';
 
 const schema = (properties: InputSchema['properties']): InputSchema => ({
@@ -66,8 +68,18 @@ describe('sampleEpicTicketId', () => {
 describe('sample text', () => {
   it('asks the agent not to change files and promises no outcome', () => {
     expect(AGENT_SAMPLE_PROMPT).toMatch(/Do not change any files/);
-    for (const text of [AGENT_SAMPLE_PROMPT, EPIC_SAMPLE.description, WORKFLOW_SAMPLE.text]) {
+    for (const text of [
+      AGENT_SAMPLE_PROMPT,
+      EPIC_SAMPLE.description,
+      WORKFLOW_SAMPLE.text,
+      PRODUCT_BRIEF_SAMPLE,
+    ]) {
       expect(text).not.toMatch(/merge|pull request|deploy|delete/i);
     }
+  });
+
+  it('gives a brief field a product brief and any other field the documentation sample', () => {
+    expect(workflowSampleText('brief')).toBe(PRODUCT_BRIEF_SAMPLE);
+    expect(workflowSampleText('description')).toBe(WORKFLOW_SAMPLE.text);
   });
 });

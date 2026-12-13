@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPlan,
   composeArgs,
+  githubTokenNotice,
+  isPullRateLimited,
   missingProviders,
   namespaceReady,
   nextSteps,
@@ -9,6 +11,7 @@ import {
   parseComposeState,
   parseQuickstartArgs,
   preflightProblems,
+  pullBackoffSeconds,
   resolveKeys,
   serviceHealthy,
   waitUntil,
@@ -109,6 +112,7 @@ describe('buildPlan', () => {
     expect(ids(buildPlan(defaults, state))).toEqual([
       'env',
       'install',
+      'pull-images',
       'infra',
       'wait-infra',
       'db-deploy',
@@ -153,6 +157,7 @@ describe('buildPlan', () => {
     expect(ids(buildPlan({ ...defaults, noStart: true }, state))).toEqual([
       'env',
       'install',
+      'pull-images',
       'infra',
       'wait-infra',
       'db-deploy',
@@ -268,5 +273,40 @@ describe('nextSteps', () => {
     const text = nextSteps({ missing: ['anthropic'], started: ['gateway', 'web'] });
     expect(text).toContain('The worker is NOT running');
     expect(text).toContain('/models');
+  });
+});
+
+describe('shell GitHub token', () => {
+  it('is ignored by default and the notice names the opt-in but never the value', () => {
+    const notice = githubTokenNotice({ GITHUB_TOKEN: 'ghp_secretvalue' }, defaults);
+    expect(notice).toMatch(/Ignoring GITHUB_TOKEN/);
+    expect(notice).toMatch(/--use-shell-github-token/);
+    expect(notice).not.toContain('ghp_secretvalue');
+  });
+
+  it('reports both variables and says nothing when none is set', () => {
+    expect(githubTokenNotice({ GH_TOKEN: 'b', GITHUB_TOKEN: 'a' }, defaults)).toMatch(
+      /GITHUB_TOKEN \/ GH_TOKEN/
+    );
+    expect(githubTokenNotice({ GITHUB_TOKEN: '  ' }, defaults)).toBeNull();
+  });
+
+  it('acknowledges the opt-in', () => {
+    const opts = parseQuickstartArgs(['--use-shell-github-token']).options;
+    expect(opts.useShellGithubToken).toBe(true);
+    expect(defaults.useShellGithubToken).toBe(false);
+    expect(githubTokenNotice({ GH_TOKEN: 'x' }, opts)).toMatch(/Using GH_TOKEN/);
+  });
+});
+
+describe('image pulls', () => {
+  it('recognises a registry rate limit', () => {
+    expect(isPullRateLimited('toomanyrequests: You have reached your pull rate limit')).toBe(true);
+    expect(isPullRateLimited('429 Too Many Requests')).toBe(true);
+    expect(isPullRateLimited('manifest unknown')).toBe(false);
+  });
+
+  it('backs off exponentially up to a cap', () => {
+    expect([1, 2, 3, 9].map(pullBackoffSeconds)).toEqual([15, 30, 60, 120]);
   });
 });

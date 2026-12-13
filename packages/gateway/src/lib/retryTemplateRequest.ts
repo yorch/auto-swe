@@ -14,6 +14,12 @@ import { egressPolicyForRerun, storedEgressPolicy } from './egressPolicyLaunch.j
 import { storedKnowledgeBases, validateKnowledgeBaseOverrides } from './knowledgeBases.js';
 import { authorizeLaunch, sendLaunchRefusal } from './launchAuthorization.js';
 import { launchBaseBranch } from './launchBaseBranch.js';
+import {
+  loadLaunchPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+  templateRunPreflightTarget,
+} from './launchPreflight.js';
 import { validateRunConnection } from './runConnection.js';
 import { latestRunIdForWorkRequest, runProvenance } from './runProvenance.js';
 import { buildWorkflowRunVisibilityFilter } from './runVisibility.js';
@@ -225,6 +231,19 @@ export async function retryTemplateRequest(
     )
   ) {
     return;
+  }
+  // A retry that clones its target is judged like a fresh template launch: a repository it is
+  // certain to fail on is refused before anything is started.
+  const preflight = await loadLaunchPreflight(app.prisma, {
+    audience: preflightAudienceFor(request),
+    launcherId: user.sub,
+    ...(await templateRunPreflightTarget(app.prisma, {
+      connectionId: input.connectionId,
+      workspaceProvider: template.workspaceProvider,
+    })),
+  });
+  if (refuseFailedPreflight(reply, preflight)) {
+    return reply;
   }
   // The original's base, re-checked: the branch prefix may have changed since.
   const base = await launchBaseBranch(payload, reply);

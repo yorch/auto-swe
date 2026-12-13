@@ -206,7 +206,7 @@ edits the policies, and offers no control that writes.
 |---|---|---|
 | `GET /api/v1/teams/:id/autonomy-policy` | `team.autonomy-policy.read` | The effective policy, and the rows behind it |
 | `GET /api/v1/teams/:id/autonomy-decisions` | `team.autonomy-policy.read` | The decision log for the team's runs, newest first, paginated (`limit` up to 200, `offset`, optional `riskClass` and `runId`) |
-| `GET /api/v1/teams/:id/security-events` | `team.security-events.read` | The security events of the team's runs ([agents.md §3.4](./agents.md#34-write-tool-security-chain)) |
+| `GET /api/v1/teams/:id/security-events` | `team.security-events.read` | The security events of the team's runs and of the offline eval runs attributed to it ([agents.md §3.4](./agents.md#34-write-tool-security-chain)) |
 
 The effective policy is the worker's own cascade (`resolveAutonomyPolicyWith` in
 `packages/shared/src/lib/resolveAutonomyPolicy.ts`, which `resolveAutonomyPolicy` calls) asked with no
@@ -221,6 +221,14 @@ those override the team's default for a run of that template.
 The decisions and the security events are those of runs attributed to the team
 (`WorkflowRun.attributedTeamId`, one team per run), narrowed again by the caller's own run
 visibility. A run on a repository merely shared to the team is the owning team's, and is not listed.
+
+An offline eval run ([evals.md §3](./evals.md#3-offline-harness)) keeps no `WorkflowRun`, so its
+security events reach a team through the eval run instead: `EvalRun.attributedTeamId` is the team
+of what it evaluates — the dataset's own team, else the team owning the repository whose setup
+secrets its cases read — written once when the harness starts, and every trace row its cases
+write carries the eval run (`AgentTrace.evalRunId`). That attribution is for governance only: the
+run's spend stays with the dataset's owner, so a platform dataset linked to a team's repository is
+listed on that team's tab without counting against its budget.
 
 Policies are stored in `autonomy_policies` (`AutonomyPolicy`), keyed by an optional `teamId` and an
 optional `templateId` plus an `isDefault` flag, which together encode the scope the resolver
@@ -250,6 +258,11 @@ expects.
 - **A team's decision log follows attribution.** It lists decisions on runs attributed to the team.
   A run with no attributed team (rows from before attribution was recorded) appears in no team's
   log, only in the platform log.
+- **Eval runs reach a team's security feed only once attributed.** An eval run whose dataset names
+  no team and links no repository, and every eval run that predates the attribution, carries no
+  team, so its security events appear only in the platform feed
+  (`GET /api/v1/platform/security-events`). Attribution is fixed when the run starts: relinking the
+  dataset's setup-secrets repository afterwards does not move a run already attributed.
 - **The decision log records outcomes, not deliberation.** It captures what was decided and under
   which policy, not the diff, the message, or whatever the approver actually looked at before
   deciding.

@@ -81,6 +81,28 @@ describe('autonomy policies page help', () => {
     expect(classes).toHaveLength(Object.keys(FALLBACK_RULES).length);
   });
 
+  it('shows the approvers field only on rows that require approval', async () => {
+    setupFetchMock({
+      '/api/v1/platform/autonomy-policies': () => ({ data: [] }),
+      '/api/v1/platform/teams': () => ({ data: [] }),
+      '/api/v1/platform/workflow-templates': () => ({ data: [] }),
+    });
+    render(withQuery(<AutonomyPoliciesPage />));
+    fireEvent.click(
+      (await screen.findAllByRole('button', { name: /New policy/ }))[0] as HTMLElement
+    );
+    const dialog = await screen.findByRole('dialog');
+    const approvers = () => dialog.querySelectorAll('input[type="number"]').length;
+    const needsApproval = Object.values(FALLBACK_RULES).filter(
+      (rule) => rule.action === 'require_approval'
+    ).length;
+    expect(approvers()).toBe(needsApproval);
+    // The first rule requires approval; moving it to Auto drops its approvers field.
+    fireEvent.click(within(dialog).getAllByRole('button', { name: /Action/ })[0] as HTMLElement);
+    fireEvent.click(screen.getByRole('option', { name: 'Auto' }));
+    expect(approvers()).toBe(needsApproval - 1);
+  });
+
   it('warns inside the editor when an external class is Auto, and asks before saving it', async () => {
     const spy = setupFetchMock({
       '/api/v1/platform/autonomy-policies': () => ({ data: [] }),

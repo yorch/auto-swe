@@ -233,6 +233,29 @@ describe('runWorkRequestsCommand', () => {
     expect(bodies).toHaveLength(2);
   });
 
+  it('prints the gateway message for an unknown-field refusal, suggestion included', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      text: async () =>
+        JSON.stringify({
+          error: {
+            code: 'UNKNOWN_FIELD',
+            details: { fields: ['descripton'], suggestions: { descripton: 'description' } },
+            message: '`descripton` is not a known field; did you mean `description`?',
+          },
+        }),
+    }) as unknown as typeof fetch;
+    const code = await runWorkRequestsCommand(
+      ['--ticket=T-1', '--description=foo', '--repo-id=550e8400-e29b-41d4-a716-446655440000'],
+      ENV
+    );
+    expect(code).toBe(2);
+    expect(stderrWrites.join('')).toContain(
+      'UNKNOWN_FIELD: `descripton` is not a known field; did you mean `description`?'
+    );
+  });
+
   it('rejects an empty --idempotency-key instead of silently dropping it', async () => {
     const code = await runWorkRequestsCommand(
       ['--ticket=T-1', '--description=foo', '--repo=org/repo', '--idempotency-key='],

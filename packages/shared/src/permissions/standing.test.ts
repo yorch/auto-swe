@@ -10,6 +10,7 @@ import {
   teamRankMeets,
   teamRankOf,
   teamRolesAtLeast,
+  withoutPlatformAdmin,
 } from './standing.js';
 
 describe('standing', () => {
@@ -35,6 +36,12 @@ describe('standing', () => {
       expect(teamRankMeets(teamRankOf(retired), 'MEMBER')).toBe(false);
       expect(orgRankMeets(orgRankOf(retired), 'MEMBER')).toBe(false);
     }
+  });
+  it('takes platform ADMIN away and leaves every other role as it is', () => {
+    expect(withoutPlatformAdmin('ADMIN')).toBe('USER');
+    expect(isPlatformAdmin({ kind: 'user', role: withoutPlatformAdmin('ADMIN') })).toBe(false);
+    expect(withoutPlatformAdmin('USER')).toBe('USER');
+    expect(withoutPlatformAdmin('admin')).toBe('admin');
   });
   it('ranks MEMBER < LEAD < ADMIN', () => {
     expect(TEAM_ROLE_RANK.MEMBER).toBeLessThan(TEAM_ROLE_RANK.LEAD);

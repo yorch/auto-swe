@@ -184,3 +184,32 @@ describe('Requests page team filter', () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Requests page first fetch', () => {
+  it('shows loading, not the empty state, while a cached empty list refetches after navigation', () => {
+    nav.search = '';
+    useEpics.mockReturnValue({ ...settled, data: undefined });
+    useRequests.mockReturnValue({
+      ...settled,
+      data: { data: [], meta: { total: 0 } },
+      isFetchedAfterMount: false,
+      isFetching: true,
+    });
+    render(<RequestsPage />);
+    expect(screen.queryByText('No requests yet')).toBeNull();
+    expect(document.querySelector('[aria-busy="true"]')).not.toBeNull();
+  });
+
+  it('shows the empty state once the fetch after mount has settled empty', () => {
+    nav.search = '';
+    useEpics.mockReturnValue({ ...settled, data: undefined });
+    useRequests.mockReturnValue({
+      ...settled,
+      data: { data: [], meta: { total: 0 } },
+      isFetchedAfterMount: true,
+      isFetching: true,
+    });
+    render(<RequestsPage />);
+    expect(screen.getByText('No requests yet')).toBeTruthy();
+  });
+});

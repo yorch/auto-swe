@@ -95,6 +95,7 @@ interface Item {
   id: string;
   ok: boolean;
   detail: string;
+  hint?: { kind: string; message: string; nextStep: string };
   href: string;
 }
 const item = (data: { items: Item[] }, id: string) => data.items.find((i) => i.id === id) as Item;
@@ -153,9 +154,32 @@ describe('GET /readiness', () => {
         expect(item(data, 'egress').detail).toContain('no egress proxy');
       }
       expect(data.egress.enforceable.open).toBe(true);
+      // A failing item carries a plain reading beside the raw text; a healthy one does not.
+      expect(Boolean(item(data, 'egress').hint)).toBe(!item(data, 'egress').ok);
       await app.close();
     }
   );
+  it('classifies a Docker connection failure into a short hint, keeping the raw text', async () => {
+    const { app, prisma } = await buildApp();
+    prisma.workerEgressCapability.findMany.mockResolvedValue([
+      {
+        backend: 'docker',
+        detail: 'connect ECONNREFUSED docker-socket-proxy:2375',
+        egressProxy: true,
+        id: 'worker',
+        networkLock: false,
+        registryProxy: true,
+        reportedAt: new Date(),
+      },
+    ]);
+    prisma.configSetting.findMany.mockResolvedValue([{ scope: 'GLOBAL', value: 'blocked' }]);
+    prisma.team.findMany.mockResolvedValue([]);
+    const response = await app.inject({ headers: AUTH, method: 'GET', url: URL });
+    const egress = item(response.json().data, 'egress');
+    expect(egress.hint?.kind).toBe('connection-refused');
+    expect(egress.detail).toContain('ECONNREFUSED');
+    await app.close();
+  });
   it('is ADMIN-only', async () => {
     const { app } = await buildApp('LEAD');
     const res = await app.inject({ headers: AUTH, method: 'GET', url: URL });
@@ -172,6 +196,19 @@ describe('GET /readiness', () => {
     const { data } = (await app.inject({ headers: AUTH, method: 'GET', url: URL })).json();
     expect(data.ready).toBe(true);
     expect(data.providers.map((p: { provider: string }) => p.provider)).not.toContain('mistral');
+  });
+
+  it('counts a persona that inherits its model under its parent provider', async () => {
+    const { app, prisma } = await buildApp();
+    prisma.agent.findMany.mockResolvedValue([
+      agentRow({ key: 'implementer', modelSpec: 'anthropic/claude-opus-5-5' }),
+      agentRow({ inheritsModelFrom: 'implementer', key: 'ciFixer', modelSpec: null }),
+      agentRow({ inheritsModelFrom: 'ciFixer', key: 'gateFixer', modelSpec: null }),
+    ]);
+    const { data } = (await app.inject({ headers: AUTH, method: 'GET', url: URL })).json();
+    expect(
+      data.providers.find((p: { provider: string }) => p.provider === 'anthropic').usedBy
+    ).toEqual(['ciFixer', 'gateFixer', 'implementer']);
   });
 
   it('reports ready when everything is configured', async () => {

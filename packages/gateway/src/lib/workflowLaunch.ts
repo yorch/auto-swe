@@ -7,7 +7,12 @@ import {
   type WorkflowIdOwner,
   workflowIdFamilyBases,
 } from '@auto-swe/shared/lib/workflowId';
-import { isPlatformAdmin, can as sharedCan, userActor } from '@auto-swe/shared/permissions';
+import {
+  isPlatformAdmin,
+  can as sharedCan,
+  userActor,
+  withoutPlatformAdmin,
+} from '@auto-swe/shared/permissions';
 import type { FastifyInstance } from 'fastify';
 import { getErrorName } from '../plugins/auth.js';
 import { auditContextData } from './auditContext.js';
@@ -187,6 +192,22 @@ export async function lockLaunchSources(
 }
 
 /**
+ * The acting user as the database has them now, never above the standing the route decided on: a
+ * platform role taken away since the request authenticated is gone, and one the request did not
+ * act with (an administrator's scoped token, which acts without it) is not restored here.
+ */
+export function currentLaunchActor(
+  requestActor: AccessActor,
+  currentUser: { id: string; role: string }
+): AccessActor {
+  const stored = currentUser.role as PlatformRole;
+  return {
+    role: isPlatformAdmin(requestActor) ? stored : withoutPlatformAdmin(stored),
+    sub: currentUser.id,
+  };
+}
+
+/**
  * Resolve a repository source only if the exact identity authorized by the route is still current.
  * The connection row lock serializes this check with repository moves. Provider-backed permission
  * checks happen before this transaction; this boundary rechecks only database-owned authority.
@@ -211,7 +232,7 @@ export async function snapshotAuthorizedRepositorySource(
     if (!currentUser?.isActive) {
       return null;
     }
-    actor = { role: currentUser.role as PlatformRole, sub: currentUser.id };
+    actor = currentLaunchActor(requestActor, currentUser);
   }
   if ((await lockConnections(tx, [expected.repoId])).length === 0) {
     return null;
@@ -354,7 +375,7 @@ async function snapshotAuthorizedTeamSource(
     if (!currentUser?.isActive) {
       return null;
     }
-    actor = { role: currentUser.role as PlatformRole, sub: currentUser.id };
+    actor = currentLaunchActor(requestActor, currentUser);
   }
   if ((await lockOrganizations(tx, [expected.orgId])).length === 0) {
     return null;

@@ -837,25 +837,32 @@ export function HumanStepCard({
               : `The trial ${onboarding?.outcome === 'blocked' ? 'was blocked' : 'failed'}. Approving still opens a pull request with these files, which may not set the repository up correctly.`}
           </Alert>
         )}
-        <Textarea
-          compact
-          hint={`${comment.length} / ${MAX_COMMENT_LENGTH}`}
-          id={`human-step-${step.id}-comment`}
-          label={
-            dialog === 'reject'
-              ? 'Reason (required)'
-              : dialog === 'request_changes'
-                ? 'What should change? (required)'
-                : 'Comment (optional)'
-          }
-          maxLength={MAX_COMMENT_LENGTH}
-          onChange={(e) => setComment(e.target.value)}
-          placeholder={
-            dialog === 'approve' ? 'Add a note for the requester…' : 'What needs to change?'
-          }
-          rows={3}
-          value={comment}
-        />
+        {dialog === 'approve' ? (
+          // The note lives on the card; approving only confirms it, so the field is not repeated.
+          comment.trim() && (
+            <div>
+              <div className="text-xs font-medium text-paper-400">Your note</div>
+              <p
+                className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-ink-600 bg-ink-900 px-3 py-2 text-sm text-paper-200"
+                data-testid="approve-note"
+              >
+                {comment}
+              </p>
+            </div>
+          )
+        ) : (
+          <Textarea
+            compact
+            hint={`${comment.length} / ${MAX_COMMENT_LENGTH}`}
+            id={`human-step-${step.id}-comment`}
+            label={dialog === 'reject' ? 'Reason (required)' : 'What should change? (required)'}
+            maxLength={MAX_COMMENT_LENGTH}
+            onChange={(e) => setComment(e.target.value)}
+            placeholder="What needs to change?"
+            rows={3}
+            value={comment}
+          />
+        )}
         {dialogError && <Alert>{dialogError}</Alert>}
         <ModalFooter
           dangerous={dialog === 'reject'}

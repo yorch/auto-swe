@@ -178,6 +178,8 @@ export default function TemplateDetailPage({ params }: PageProps) {
     );
   }
 
+  // A draft has nothing active: the version it points at is the one being worked on.
+  const currentVersionWord = template.status === 'DRAFT' ? 'current' : 'active';
   const editorActions = (
     <EditorActions
       canManage={canManage}
@@ -280,7 +282,7 @@ export default function TemplateDetailPage({ params }: PageProps) {
                 }
               }}
               options={template.versions.map((v) => ({
-                label: `v${v.version}${v.version === template.activeVersion ? ' · active' : ' · saved'}`,
+                label: `v${v.version}${v.version === template.activeVersion ? ` · ${currentVersionWord}` : ' · saved'}`,
                 value: String(v.version),
               }))}
               value={String(effectiveVersion ?? '')}
@@ -402,7 +404,7 @@ export default function TemplateDetailPage({ params }: PageProps) {
                 {mode === 'json' ? 'Raw JSON' : 'Definition'}{' '}
                 <span className="ml-2 font-normal text-paper-500">
                   v{effectiveVersion}
-                  {isActiveVersion ? ' · active' : ' · not active'}
+                  {isActiveVersion ? ` · ${currentVersionWord}` : ` · not ${currentVersionWord}`}
                 </span>
               </h2>
               <div className="flex flex-wrap items-center gap-2">{editorActions}</div>
@@ -446,7 +448,7 @@ export default function TemplateDetailPage({ params }: PageProps) {
                   aria-describedby={jsonParsed?.ok === false ? 'spec-json-error' : undefined}
                   aria-invalid={jsonParsed?.ok === false ? true : undefined}
                   aria-label="Raw JSON"
-                  className="h-full min-h-64 p-4 font-mono text-xs leading-relaxed"
+                  className="min-h-[70vh] resize-y p-4 font-mono text-xs leading-relaxed"
                   compact
                   id="spec-json"
                   onChange={(e) => handleJsonChange(e.target.value)}

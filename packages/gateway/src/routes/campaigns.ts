@@ -44,10 +44,16 @@ import {
 import { sendError } from '../lib/httpErrors.js';
 import { IdempotencyHeaderSchema, uuidFromIdempotencyKey } from '../lib/idempotency.js';
 import { authorizeLaunch, sendLaunchRefusal } from '../lib/launchAuthorization.js';
+import {
+  loadRepositoriesPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+} from '../lib/launchPreflight.js';
 import { isOrgMember } from '../lib/orgAccess.js';
 import { paginationQuery } from '../lib/pagination.js';
 import { isTerminalSignalError } from '../lib/temporalErrors.js';
 import { memberTeams, permissionRequirement } from '../lib/tenantScope.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { launchTrackedWorkflow } from '../lib/workflowLaunch.js';
 import { requireAuth, requireUser } from '../plugins/auth.js';
 import { campaignControlRoutes } from './campaignControl.js';
@@ -90,6 +96,8 @@ function planFailureOf(row: {
   return at ? { at: at.toISOString(), reason: row.planFailureReason ?? '' } : null;
 }
 
+const StrictCampaignCreateBody = CampaignCreateBodySchema.strict();
+
 export const campaignRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
 
@@ -100,7 +108,8 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify) => {
     '/',
     {
       onRequest: requireAuth({ handlerChecked: ['team.launch.multi-repo'] }),
-      schema: { body: CampaignCreateBodySchema, headers: IdempotencyHeaderSchema },
+      preValidation: rejectUnknownFields(StrictCampaignCreateBody),
+      schema: { body: StrictCampaignCreateBody, headers: IdempotencyHeaderSchema },
     },
     async (request, reply) => {
       const body = request.body;
@@ -578,6 +587,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify) => {
       });
       if (!authorization.ok) {
         return sendLaunchRefusal(reply, authorization.refusal);
+      }
+      // Each child clones its repository: a target certain to fail (the seeded placeholder, no
+      // usable GitHub credential) refuses the launch now, naming every such repository, rather
+      // than being skipped later by the reconciler.
+      const preflight = await loadRepositoriesPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user.sub,
+        repositories: repos,
+      });
+      if (refuseFailedPreflight(reply, preflight)) {
+        return reply;
       }
 
       // Writes. The Campaign and its targets are created inside the launch ledger transaction,

@@ -157,6 +157,17 @@ attempt history. The panel fills narrow screens and offers the full run page for
 Technical logs and the diagram are behind a disclosure; trace payloads are fetched when opened.
 The engineer can retry eligible finished attempts with optional additional instructions. Each
 attempt preserves the request identity, while an agent attempt allocates a fresh delivery branch.
+**Retry with instructions** is disabled, with the reason beside it, when the attempt failed on
+something another attempt cannot get past whatever it is told: missing or unusable configuration or
+credentials (`CONFIG_MISSING`, `CREDENTIAL_UNREADABLE`, `REPO_CREDENTIAL_HOST_MISMATCH`,
+`REPO_HOST_MISCONFIGURED`, `REPO_NOT_VISIBLE_TO_INSTALLATION`, `MODEL_UNPRICED`,
+`MODEL_CONFIG_INVALID`, `PLUGIN_NOT_ENABLED`), a run the platform refuses to start
+(`AGENT_NOT_LAUNCHABLE`, `AGENT_RUNS_DISABLED`) or a policy the run cannot be held to
+(`EGRESS_POLICY_UNENFORCEABLE`, `HARNESS_POLICY_UNENFORCEABLE`, `HARNESS_UNSUPPORTED_MODEL`,
+`SCM_PROVIDER_UNSUPPORTED`, `WORKSPACE_BACKEND_UNSUPPORTED`). The list is
+`retryCannotHelpReason` in `@auto-swe/shared/lib/agentRunFailure`, keyed on the recorded error type.
+Agent, test, model-output, push-policy and budget failures keep the retry, since instructions can
+change their outcome. Once the cause is fixed, **Re-run** on the run page starts another attempt.
 Retrying a request that ran a workflow template applies the checks a fresh launch applies: the
 template must be `ACTIVE` and visible to the caller through team membership, and a recorded run
 input is validated against the template's input schema. This holds whether the request targeted a
@@ -203,6 +214,12 @@ these rules:
   title (the `RunInput.title` column); when that is blank it is the label in the request's stored
   payload. When neither is set the title falls back to the first line of the Description, then to
   the Ticket ID. It never determines the Ticket ID.
+- **Default name.** A launch that gives no label and has neither a Description nor a Ticket ID is
+  named by the first line of its first required free-text field that is filled in (cut to 200
+  characters). The dashboard form and `POST /workflow-templates/:id/runs` (so the CLI and the API)
+  derive it with the same function, `defaultTaskName` in `@auto-swe/shared/lib/taskName`. The
+  server stores it in `RunInput.generatedTitle`, never in the stored payload, so re-runs and the
+  unchanged-rerun check still compare what the caller sent, and a label still wins.
 - **Ticket ID** names the run's branch and workflow ID and, when an issue tracker is configured,
   selects the ticket the run reads. An absent or empty Ticket ID makes the run synthetic: it reads
   no tracker context and posts no ticket comments. A Task name that looks like a ticket ID is not
@@ -237,19 +254,55 @@ these rules:
 - **Launch preflight** refuses a run that is certain to fail before anything is written or started,
   with `422 PREFLIGHT_FAILED` and the reasons in `error.details.issues` (each a stable `code`, a
   `message`, an `action`, and an `href` only for a caller who can open that page). It applies on
-  `POST /work-requests`, the template-run route and agent runs, and only to a run that clones a
+  every launch a person makes: `POST /work-requests` and its retry (`POST /work-requests/:id/retry`),
+  the template-run route, agent runs, the Slack run modal (which shows the reason on the repository
+  field), approving a run plan, and launching an epic or a campaign. An epic or campaign launch judges
+  every repository it names and refuses once for all of them, each issue naming its repository (its
+  `message` starts `org/repo:` and it carries `repositoryId`). It applies only to a run that clones a
   repository: a work request, an agent run, or a template on the git workspace whose
   `connectionId` is a `git_repo` connection. A run with no repository, or on another workspace, is
   never judged on one. It blocks `PLACEHOLDER_REPOSITORY`, the sample `your-org/your-repo`
   connection the database seed creates, and `NO_GIT_CREDENTIAL`, a GitHub repository for which
   neither the platform credential of its host (a PAT, or an App with an installation) nor the
-  launcher's own saved token is usable, decided in the worker's order. A credential that could not
+  launcher's own saved token is usable, decided in the worker's order. The instance's platform
+  credential may live only in the worker's environment (`GITHUB_TOKEN`, or `GITHUB_APP_ID` with
+  `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_INSTALLATION_ID`), which the gateway cannot read, so each
+  worker reports it on its heartbeat row (`worker_egress_capabilities`): one presence flag each for
+  the PAT, the App id and key, and the installation id, plus the API host it resolves, and never any
+  part of a value. The row is written at start-up, refreshed every 10 minutes and deleted on a clean
+  shutdown; a report counts while it is under 30 minutes old, so a crashed worker's report stops
+  counting within that window. Any one fresh report for the instance's API host is enough, and it
+  fills only what the stored configuration leaves unset, the way the worker's own fallback does. A
+  worker starting with no environment credential clears the reports of earlier rows on its host and
+  task queue, so its predecessor's report does not outlive it; a live peer there restores its own at
+  its next refresh. A report never counts for another host's credential. A credential that could not
   be checked (a failed lookup, a saved token that cannot be decrypted) is the warning
   `GIT_CREDENTIAL_UNVERIFIED` and never refuses. A caller who holds `platform.integrations.manage`
   is told where to add the credential; anyone else is told to ask a platform admin, or to save their
   own token where per-user credentials are enabled. The launch form asks
   `GET /api/v1/workflow-templates/:id/preflight?connectionId=` once a connection is chosen, shows the
   reasons and warnings, and keeps **Launch workflow** disabled while a reason stands.
+- **Saving something that launches later** is judged by the same preflight while a person is there
+  to fix it: creating an active schedule, editing or resuming one so that it runs as the editor,
+  firing one by hand, saving or switching on an event automation (judged with the platform
+  credential alone, since an automation's run carries no launcher), and adding targets to a
+  campaign (a target certain to fail is listed under `refused` with the reason, the rest are added).
+- **Unattended launches are skipped, not started, when preflight blocks them**, and the reason is
+  recorded where that kind of launch already records its decisions. A run that would only fail is
+  never created, and nothing retries it on a loop:
+  - A **schedule's fire** is refused by the worker before the run's row exists, with the reason
+    `placeholder-repository` or `no-git-credential`, judged as the schedule's acting user (whose
+    saved token counts). The refusal is written to the schedule's decision history
+    (`SUPPRESSED_PRECONDITION`, one row an hour per reason) and its audit log, like every other
+    refused fire. The next tick asks again, so fixing the configuration resumes the schedule.
+  - An **event automation** (CI failure, pull-request feedback, Jira poll, push, labels, inbound
+    events) records the occurrence as `SUPPRESSED_PRECONDITION` with a reason starting
+    `launch preflight:` in its run history. It is recorded once under the occurrence's key: a
+    redelivery answers duplicate, and a manager takes the decision again with **Decide again**
+    once the configuration is fixed.
+  - A **campaign's child** whose run is certain to fail is refused by the attempt route as
+    `LAUNCH_REFUSED`; the reconciler marks that target `SKIPPED` with the reason (`not started:
+    launch preflight: …`) and carries on with the other targets.
 
 Other workspace providers keep their own inputs. Free-text schema fields
 named description, brief, instructions, message or prdContent use multi-line inputs unless
@@ -376,12 +429,19 @@ Guided paths build on those pieces:
   repository is chosen.
 - **Launch preflight checks configuration, not GitHub.** It does not mint a token or ask GitHub
   whether the repository exists, so an App whose token request fails, a revoked PAT, or a renamed
-  repository still fail in the worker. It reads the gateway's own GitHub configuration, so an
-  environment-variable fallback (`GITHUB_TOKEN`) set on the worker but not on the gateway refuses
-  launches the worker could run. It runs on `POST /work-requests`, the template-run route and agent
-  runs (agent re-runs, and an orchestration's repository, its children and an attached repository included); a work-request retry, schedules,
-  automations, campaigns, epics and run plans are not checked and still fail in the worker. Its
-  warnings are shown only by the launch form, not in a launch's `201` response.
+  repository still fail in the worker. A worker's environment credential counts only while a worker
+  reports it: with every worker stopped, or none refreshed in 30 minutes, launches that only that
+  credential could run are refused. `GITHUB_AUTH_MODE` and `GITHUB_API_URL` are read from the
+  gateway's own configuration, so a worker whose environment sets a different auth mode or API host
+  is judged by the gateway's (a report for another API host is ignored). A worker restarting beside a
+  live peer on the same host and task queue clears the peer's report until the peer's next refresh,
+  up to 10 minutes. Runs a
+  workflow starts by itself are not checked on their own: an epic's children (started by the epic
+  workflow) and a legacy campaign's children (the campaign workflow before the reconciler) are judged
+  only through the launch that started their parent, so a credential removed after that launch still
+  fails them in the worker. An automation's preflight judges only the repository it acts on, not
+  other connections its payload names. Its warnings are shown only by the launch form, not in a
+  launch's `201` response.
 - **The Description scan is advisory and pattern-based.** It applies only the INJECTION patterns, not
   the EXFILTRATION set, which matches ordinary prose such as URLs. A reworded instruction can pass it, so it is not a security boundary, and the typed text
   still reaches the agent as the brief in the user message, unchanged.

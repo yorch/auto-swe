@@ -56,6 +56,40 @@ describe('SetupReadiness', () => {
     fireEvent.click(screen.getByText('View affected agents'));
     expect(disclosure?.hasAttribute('open')).toBe(true);
   });
+  it('shows a plain message for an infrastructure failure and keeps the raw text under Details', async () => {
+    setupFetchMock({
+      'GET /api/v1/platform/readiness': () => ({
+        data: {
+          gaps: [],
+          items: [
+            {
+              detail: 'worker: connect ECONNREFUSED docker-socket-proxy:2375',
+              hint: {
+                kind: 'connection-refused',
+                message: 'The service is not accepting connections.',
+                nextStep: 'Check that the service is running.',
+              },
+              href: '/admin/platform-settings#group-workspace',
+              id: 'egress',
+              label: 'Workspace egress enforcement',
+              ok: false,
+            },
+          ],
+          providers: [],
+          ready: false,
+        },
+      }),
+    });
+    render(withQuery(<SetupReadiness />));
+    expect(
+      await screen.findByText(
+        'The service is not accepting connections. Check that the service is running.'
+      )
+    ).toBeTruthy();
+    const disclosure = screen.getByText('Details').closest('details');
+    expect(disclosure?.hasAttribute('open')).toBe(false);
+    expect(disclosure?.textContent).toContain('ECONNREFUSED');
+  });
   it('collapses the compact banner without losing setup details or fix links', async () => {
     gateway();
     render(withQuery(<SetupBanner compact items={['credentials', 'connections']} />));

@@ -1,6 +1,6 @@
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { deniedHref, deniedReasonHref } from '@/lib/accessDenied';
+import { deniedReasonHref } from '@/lib/accessDenied';
 import { type Access, holdsAccess, type Permissions } from '@/lib/capabilities';
 import {
   COOKIE_ACCESS_TOKEN,
@@ -101,16 +101,22 @@ export type RoleCheck =
   | { status: 'ok'; user: SessionUser }
   | { status: 'unavailable'; detail: string };
 
+/** {@link RoleCheck}, plus a signed-in person who lacks the page's access. */
+export type AccessCheck =
+  | RoleCheck
+  | { status: 'denied'; access: Access; path: string | null; user: SessionUser };
+
 /**
  * Gate a server-rendered subtree on `access`: any signed-in person, a platform administrator, or a
  * capability of the catalog held anywhere. What is held comes from the gateway's effective
  * permissions (`GET /api/v1/me/permissions`), never from the role in the session. Redirects to the
- * login bridge when the bearer is missing/expired, to `/` when the caller is signed in but lacks
- * the access (or is inactive; Home then explains why), and returns `unavailable` — for the caller
- * to render as an error — when the gateway could not be asked, so an outage is not dressed up as
- * "you are not allowed here". The gateway still checks every request the page makes.
+ * login bridge when the bearer is missing/expired and to `/` when the account is inactive (Home
+ * then explains why). Returns `denied` when the caller is signed in but lacks the access, for the
+ * caller to render the access-denied page in place, and `unavailable` when the gateway could not
+ * be asked, so an outage is not dressed up as "you are not allowed here". The gateway still checks
+ * every request the page makes.
  */
-export async function requireAccess(access: Access): Promise<RoleCheck> {
+export async function requireAccess(access: Access): Promise<AccessCheck> {
   const result = await requireActiveSession();
   if (result.status !== 'ok' || access === 'any') {
     return result;
@@ -134,7 +140,7 @@ export async function requireAccess(access: Access): Promise<RoleCheck> {
   }
   if (!holdsAccess(perms, access)) {
     const headerStore = await headers();
-    redirect(deniedHref(headerStore.get(PATHNAME_HEADER) ?? '/', access));
+    return { access, path: headerStore.get(PATHNAME_HEADER), status: 'denied', user: result.user };
   }
   return result;
 }

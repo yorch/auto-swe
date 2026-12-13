@@ -101,6 +101,22 @@ export async function ownerOfDataset(datasetId: string): Promise<SpendOwner> {
 }
 
 /**
+ * The team an offline eval run is attributed to for governance (`EvalRun.attributedTeamId`): the
+ * team of what it evaluates. That is the dataset's own team, else the team owning the repository
+ * whose setup secrets its cases read; null for a dataset that names neither (a platform-wide
+ * dataset with no linked repository). Deliberately separate from {@link ownerOfDataset}: the run's
+ * spend stays with the dataset's owner, so attributing a platform dataset's run to a team for its
+ * security events never charges that team's budget or holds the run to that team's cap.
+ */
+export async function evalRunAttributedTeamId(datasetId: string): Promise<string | null> {
+  const dataset = await prisma.evalDataset.findUnique({
+    select: { setupSecretsConnection: { select: { teamId: true } }, teamId: true },
+    where: { id: datasetId },
+  });
+  return dataset?.teamId ?? dataset?.setupSecretsConnection?.teamId ?? null;
+}
+
+/**
  * The owner of the current activity's spend: what the activity declared through
  * {@link withSpendOwner}, else what its workflow's rows say, else nobody.
  *

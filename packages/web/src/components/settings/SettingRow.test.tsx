@@ -205,3 +205,32 @@ describe('SettingRow', () => {
     expect(screen.getByText('Unsaved')).toBeTruthy();
   });
 });
+
+describe('SettingRow description', () => {
+  const noop = () => {};
+  const withText = (description: string) => (
+    <SettingRow
+      canWriteHere
+      onClear={noop}
+      onEdit={noop}
+      onSave={noop}
+      scope="TEAM"
+      scopeKey="TEAM:a"
+      setting={{ ...setting, description } as unknown as SettingView}
+    />
+  );
+
+  it('shows the first sentence and puts the rest behind a More disclosure', () => {
+    const { container } = render(withText('Short lead. The long tail of detail.'));
+    expect(screen.getByText('Short lead.')).toBeTruthy();
+    expect(screen.getByText('More')).toBeTruthy();
+    const details = container.querySelector('details');
+    expect(details?.textContent).toContain('The long tail of detail.');
+    expect(details?.open).toBe(false);
+  });
+
+  it('renders no disclosure for a one-sentence description', () => {
+    const { container } = render(withText('Only one.'));
+    expect(container.querySelector('details')).toBeNull();
+  });
+});

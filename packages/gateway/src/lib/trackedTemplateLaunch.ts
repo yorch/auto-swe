@@ -11,6 +11,8 @@ export function launchTrackedTemplateRun(
     request: RepoWorkRequest;
     billingOrgId?: string | null;
     billingTeamId?: string | null;
+    /** A title for a launch that carried no label (see `RunInput.generatedTitle`). */
+    generatedTitle?: string | null;
     requestedByServiceId?: string | null;
     callback?: object | null;
     source?: Pick<WorkflowLedgerRows, 'knowledgeSourceRepo' | 'knowledgeSourceTeam'>;
@@ -37,6 +39,7 @@ export function launchTrackedTemplateRun(
         connectionId: request.connectionId,
         description: request.description,
         externalTicketId: request.externalTicketId,
+        ...(input.generatedTitle ? { generatedTitle: input.generatedTitle } : {}),
         id: request.workRequestId,
         payload: request.payload as object,
         requestedById: request.launchedById ?? null,

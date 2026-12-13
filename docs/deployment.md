@@ -23,7 +23,7 @@ Six long-running processes plus one Docker daemon, and two more that are optiona
 | `otel-lgtm` (optional)     | `grafana/otel-lgtm:0.34.0`                         | Grafana + Loki + Tempo + Mimir bundle for traces, logs, metrics.       |
 | artifact store (one of)    | `dxflrs/garage` (bundled) / AWS S3 / Cloudflare R2 / Backblaze B2 / a mounted directory / Postgres | Where large step outputs, transcripts and run evidence live. S3-compatible stores and a filesystem directory keep them out of the app DB; with neither, they are stored inline in Postgres. See §5c. |
 
-The worker reaches `docker-policy-broker` at `DOCKER_HOST=tcp://docker-policy-broker:2375`. Only the broker shares the separate internal `docker-daemon` network with HAProxy; only HAProxy mounts the host socket. Neither service publishes its API port. The worker spawns ephemeral `node:24-alpine`-style containers per work request. The base image comes from the connection's `executorImage`, falling back to `WORKSPACE_IMAGE` (default `node:24-alpine`); an explicit node image wins. A blank connection image inherits that default.
+The worker reaches `docker-policy-broker` at `DOCKER_HOST=tcp://docker-policy-broker:2375`. Only the broker shares the separate internal `docker-daemon` network with HAProxy; only HAProxy mounts the host socket. Neither service publishes its API port. The worker spawns ephemeral containers per work request. The base image comes from the connection's `executorImage`, falling back to `WORKSPACE_IMAGE` (default `ghcr.io/yorch/auto-swe/executor-node:main`, the published curated Node image); an explicit node image wins. A blank connection image inherits that default. A worker must be able to pull that image from `ghcr.io`; an air-gapped deployment mirrors it and sets `WORKSPACE_IMAGE` to the mirror.
 
 The repository-owned broker (`packages/docker-broker`) defaults to deny by method, canonical path (including API version), query schema and bounded JSON. It rejects duplicate/unknown create fields and validates workspace, probe, preview, firewall, cleanup, hosts-writer, holder, author and git-helper profiles. Profiles cannot request privileged mode, devices, host namespaces, arbitrary host binds, sysctls, extra capabilities or unconfined security options. Network joins and `/workspace` volumes must reference broker-owned objects. The sole host bind is an owned target's hosts file, derived from the broker's own daemon inspection. Ports are ephemeral and loopback-only; tmpfs is restricted to `/tmp`. HAProxy retains `infra/docker-socket-proxy/haproxy.cfg` as a second path filter.
 
@@ -55,9 +55,9 @@ and `executor-go` (and to
 repository the image for its detected stack ([`repositories.md`](./repositories.md#executor-images)).
 `executor-node-browser` is a Node variant rather than a detected stack; use it as the repository's
 `executorImage` when UI validation needs Chromium.
-Reference them by **digest** (`…@sha256:<digest>`), not by a tag: the image runs next to the clone
+Reference them by **digest** (`…@sha256:<digest>`), not by a tag, wherever you choose the image yourself (the built-in default is the `main` tag): the image runs next to the clone
 credential, and a tag that moves changes what runs there without a deploy. A GHCR package is private
-until its visibility is changed, so a worker, and on Kubernetes the pull secret named in
+until its visibility is changed (the default image needs it public, see below), so a worker, and on Kubernetes the pull secret named in
 `K8S_WORKSPACE_IMAGE_PULL_SECRETS`, needs access to it.
 
 For a repository-specific browser image, dispatch `build-executor.yml` with `stack: node-browser`
@@ -71,10 +71,21 @@ Each build also records its settings on the connection (`executorImageBuild`). A
 (`cron: '0 6 * * 1'`) rebuilds every active repository that has such a record, so the workflow's
 `GATEWAY_TOKEN` must be able to list repositories as well as update them.
 
-The fallback `WORKSPACE_IMAGE` is `node:24-alpine` and works without changing images: during Docker
-preparation the worker installs missing git and bash as root, before clone or repository code.
-The curated Node image built from `defaults/Dockerfile.node` uses Node 26 and preinstalls Corepack,
-Yarn, pnpm, git and bash, avoiding those package downloads at workspace creation.
+The default `WORKSPACE_IMAGE` is `ghcr.io/yorch/auto-swe/executor-node:main`, the curated Node image
+built from `defaults/Dockerfile.node`. It uses Node 26 and preinstalls Corepack, Yarn, pnpm, git and
+bash, so no package is downloaded at workspace creation. `main` is the tag each published build moves;
+the repository has no release tags, so there is no immutable version tag to default to. Where a moving
+tag is not acceptable, set `WORKSPACE_IMAGE` to a digest. The default names the upstream repository's
+package: a fork publishing its own images sets `WORKSPACE_IMAGE` (and `DOCKER_BROKER_ALLOWED_IMAGES`
+when its path is not `ghcr.io/yorch/auto-swe/executor-*`).
+
+**The package must be public.** Docker pulls the default image anonymously, so the `executor-node`
+GHCR package needs public visibility (package settings, Change visibility). A private package fails
+every workspace start with a pull error unless the worker's Docker host is logged in to `ghcr.io`
+(`docker login`) or, on Kubernetes, `K8S_WORKSPACE_IMAGE_PULL_SECRETS` names a pull secret. A stock
+image such as `node:24-alpine` still works as an override: during Docker preparation the worker
+installs missing git and bash as root, before clone or repository code, at the cost of those
+downloads on every run.
 
 This is a harder constraint than "some target repos use Yarn". The built-in quality gates are `yarn` commands — `DEFAULT_COMMANDS` in `activities/qualityGates.ts` defines `runBuild`, `runLint`, `runTests`, `runTypecheck` and `runVulnScan` that way — and they run with `docker exec` inside this container. They are the fallback for a repository whose detected root is Yarn, Node with no recorded package manager, or undetected; a detected npm or pnpm root, or a Python, JVM or Go root, runs its own commands instead ([`repositories.md`](./repositories.md#detected-stack)). On an image without `yarn`, every gate that falls back exits `127`, and the failure reads as the agent producing broken code rather than as a missing tool. A per-connection `gateCommands` override sidesteps it, but that is opt-in.
 
@@ -247,7 +258,7 @@ WEB_URL=https://app.example.com      # base URL for the "Open approvals" link (t
 # WORKSPACE_MEMORY=4g                  # defaults; an ADMIN can set the workspace.memory and
 # WORKSPACE_CPUS=2                     # workspace.cpus settings per team, organization or template
 # WORKSPACE_PIDS_LIMIT=512
-# WORKSPACE_IMAGE=node:24-alpine
+# WORKSPACE_IMAGE=ghcr.io/yorch/auto-swe/executor-node:main
 # WORKSPACE_RUN_AS_ROOT=false          # Docker agent workspaces: UID/GID 1000; true restores image USER/HOME
 # WORKSPACE_IMAGE_PYTHON=registry.example/executor-python:1   # per-stack executor images (optional)
 # WORKSPACE_IMAGE_JVM=registry.example/executor-jvm:1

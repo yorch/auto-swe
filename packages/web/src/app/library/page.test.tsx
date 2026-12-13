@@ -81,6 +81,24 @@ const base = {
 };
 
 describe('Workflow library', () => {
+  it('shows a last run that ended at a rejected approval as Not written', () => {
+    const lastRun = {
+      declinedWrite: true,
+      endedAt: '2026-01-03T00:05:00.000Z',
+      id: 'run-1',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      status: 'SUCCESS' as const,
+      workRequestId: 'wr-1',
+    };
+    state.templates = [
+      { ...base, lastRun },
+      { ...base, id: 't-2', lastRun: { ...lastRun, declinedWrite: false, id: 'run-2' }, name: 'B' },
+    ];
+    render(<TemplatesPage />);
+    expect(screen.getAllByText('not written')).toHaveLength(1);
+    expect(screen.getAllByText('success').length).toBeGreaterThan(0);
+  });
+
   it('explains review and automation launch paths instead of offering Run', () => {
     state.templates = [
       { ...base, id: 'review', kind: 'review', name: 'code-review' },

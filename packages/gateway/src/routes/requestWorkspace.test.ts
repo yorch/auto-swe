@@ -108,6 +108,39 @@ describe('request workspace', () => {
     await app.close();
   });
 
+  it('flags a succeeded request whose result is a rejected approval as a declined write', async () => {
+    const { app, prisma } = await build();
+    const row = (contextSnapshot: unknown) => ({
+      ...latest[0],
+      contextSnapshot,
+      endedAt: null,
+      startedAt: new Date(),
+      template: { name: 'Update deps', workspaceProvider: 'git_repo' },
+      workflowId: 'wf-success',
+      workRequest: {
+        _count: { workflowRuns: 1 },
+        activeWorkflows: [],
+        connection: null,
+        description: 'Update dependencies',
+        externalTicketId: 'DEP-1',
+        id: 'request',
+      },
+    });
+    prisma.workflowRun.findMany
+      .mockResolvedValueOnce([latest[0]])
+      .mockResolvedValueOnce([row({ result: { approved: false, written: false } })]);
+    const declined = await app.inject({ headers: auth, url: '/runs/requests' });
+    expect(declined.json().data[0].declinedWrite).toBe(true);
+    expect(JSON.stringify(declined.json())).not.toContain('"result"');
+
+    prisma.workflowRun.findMany
+      .mockResolvedValueOnce([latest[0]])
+      .mockResolvedValueOnce([row({ result: { approved: true, written: true } })]);
+    const written = await app.inject({ headers: auth, url: '/runs/requests' });
+    expect(written.json().data[0].declinedWrite).toBe(false);
+    await app.close();
+  });
+
   it('serializes run provenance, selects the initiator minimally and never sends launchedById', async () => {
     const { app, prisma } = await build();
     prisma.workflowRun.findMany.mockResolvedValueOnce([latest[0]]).mockResolvedValueOnce([

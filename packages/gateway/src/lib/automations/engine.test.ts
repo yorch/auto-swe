@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
   enabled: true,
+  /** The instance's platform PAT, as the gateway's GitHub configuration holds it. */
+  githubToken: 'ghp_platform' as string | null,
   overBudget: false,
   overTeams: new Set<string>(),
   shareCanLaunch: true,
@@ -11,7 +13,21 @@ vi.mock('@auto-swe/shared/config', () => ({
   resolveSetting: vi.fn(async () => m.enabled),
 }));
 vi.mock('@auto-swe/shared/lib/systemConfig', () => ({
+  resolveGitHubConfig: vi.fn(async () => ({
+    apiUrl: 'https://api.github.com',
+    appId: null,
+    appInstallationId: null,
+    appPrivateKey: null,
+    authMode: null,
+    baseUrl: 'https://github.com',
+    token: m.githubToken,
+  })),
   resolveWorkflowDefaults: vi.fn(async () => ({ branchPrefix: 'auto' })),
+}));
+// Launch preflight's view of personal tokens: off, as an automation's run carries no launcher.
+vi.mock('@auto-swe/shared/lib/connectionCredential', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveUserCredentialPolicy: vi.fn(async () => ({ enabled: false, hosts: [] })),
 }));
 vi.mock('../repositoryHost.js', () => ({
   webhookRepositoryWhere: vi.fn(async () => ({ organizationName: 'acme', repoName: 'api' })),
@@ -339,10 +355,15 @@ function harness(
         const rows = [
           {
             automations: triggers,
+            githubApiUrl: null,
+            githubUrl: null,
             id: CONNECTION,
             installation: null,
             // Active, and owned outright: the shape `isRepoTeam` is asked about.
             isActive: true,
+            organizationName: 'acme',
+            repoName: 'api',
+            scmProvider: 'github',
             shares: [],
             team: {
               id: 'team-1',
@@ -380,6 +401,8 @@ function harness(
       }),
       delete: vi.fn(async () => ({})),
     },
+    // No running worker reports an environment GitHub credential.
+    workerEgressCapability: { findMany: vi.fn(async () => []) },
     workflowTemplate: {
       findFirst: vi.fn(async () =>
         opts.template === undefined
@@ -407,6 +430,7 @@ function harness(
 
 beforeEach(() => {
   m.enabled = true;
+  m.githubToken = 'ghp_platform';
   m.overBudget = false;
   m.overTeams.clear();
   m.shareCanLaunch = true;
@@ -682,6 +706,21 @@ describe('handleOccurrence (github.workflow_run.failed)', () => {
     m.overTeams.add('team-1');
     await expect(handle(h)).resolves.toMatchObject({ outcome: 'SUPPRESSED_BUDGET' });
     expect(h.started).toHaveLength(0);
+  });
+
+  it('records a run certain to fail as a precondition, once, and starts nothing', async () => {
+    m.githubToken = null;
+    const h = harness();
+    const out = await handle(h);
+    expect(out).toMatchObject({
+      outcome: 'SUPPRESSED_PRECONDITION',
+      reason: expect.stringContaining('launch preflight: No GitHub token'),
+    });
+    expect(h.started).toHaveLength(0);
+    expect(h.fires).toHaveLength(1);
+    // A redelivery does not decide it again: no retry loop on a configuration problem.
+    await expect(handle(h)).resolves.toEqual({ duplicate: true });
+    expect(h.fires).toHaveLength(1);
   });
 
   it('records FAILED_TO_START when the template is missing', async () => {

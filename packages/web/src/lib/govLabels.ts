@@ -6,6 +6,9 @@ import { BUDGET_TIERS, type BudgetTier } from '@auto-swe/shared/types/workflow';
 
 export type { BudgetTier };
 
+/** The tier a launch runs on when none is chosen (the gateway's default). */
+export const DEFAULT_BUDGET_TIER: BudgetTier = 'STANDARD';
+
 const BUDGET_TIER_LABELS: Record<BudgetTier, string> = {
   EPIC: 'Epic',
   LARGE: 'Large',

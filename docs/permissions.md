@@ -134,6 +134,12 @@ decide(standing, capability, resource?)    // Decision, with no database
 - A **service principal** is judged by its token scopes, never by `can()`: `can()` with a principal
   returns `FORBIDDEN`, and a route that declares `serviceScopes` and a capability fails at
   registration.
+- A **personal access token with scopes** acts without platform-admin standing. The gateway sets
+  the token's `request.user.role` to `USER` for an administrator's scoped token, so `can()`,
+  `heldScope()`, `isPlatformAdmin` and the visibility filters see a person with only the team and
+  organization memberships they hold, and `GET /me/permissions` reports that standing. Platform-scoped
+  capabilities are refused to any scoped token besides. An unscoped token and a session keep the
+  administrator's standing ([architecture.md §5](./architecture.md#5-authentication)).
 - The gateway caches a decision for the life of a request and never across requests. Memberships
   are read on each check.
 
@@ -165,12 +171,23 @@ usePlatformAdmin()                          // the person holds every capability
 - Server pages (`AccessLayout`) gate on the same answer: a platform admin, a capability held
   anywhere, or any signed-in person where the API narrows what the page shows. The navigation
   entries carry the same access, so a page is offered to exactly the people its layout admits.
+  A signed-in person who opens a page they lack access to stays at that address and sees an
+  access-denied page instead: which page, what it needs in plain words (the platform admin role, a
+  settings grant, or the roles that confer the capability, read from the catalog), and whom to ask.
+  An inactive account is still sent Home, which explains it.
 - The role selects offer the roles up to the person's effective rank on the team: all three for
   authority held through the organization or the platform, the person's own team role and below for
   authority held through a team role. The gateway applies the same rule and refuses the rest.
 - This only hides controls. Every request is checked again by the gateway.
 - A `403 FORBIDDEN` from any request refreshes the cached permissions, at most once every five seconds, because it may mean the person's role changed. A refused permissions read does not refresh itself.
 - A refusal that reads `Requires <ROLE> in this team or <ROLE> in the team's organization` is shown with role labels (for example "Needs a Team lead in this team or an Org admin in the team's organization") and the capability's description. Any other message is shown as the server wrote it.
+- A failed run whose recorded error is a configuration problem someone has to fix (`CONFIG_MISSING`,
+  `MODEL_UNPRICED`, `REPO_CREDENTIAL_HOST_MISMATCH`, `REPO_NOT_VISIBLE_TO_INSTALLATION`) states the
+  next step for the person reading it, as launch preflight does: a reader who holds the capability
+  the fixing page needs (`platform.integrations.manage`, or `platform.catalog.manage` for the model
+  catalog) is linked to that page; anyone else is told to ask a platform admin and is not linked to
+  a page they cannot open. The run verdict and the failed-step card both read it from
+  `failureNextStep` in `@auto-swe/shared/lib/agentRunFailure`.
 - **Your access** on `/settings` lists the person's platform role, each organization role and each team role. A team entry with no role of its own is shown as held through organization or platform authority.
 
 ### Declaring a route

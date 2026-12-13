@@ -69,8 +69,17 @@ export const NETWORK_ACCESS_OPTIONS: { value: NetworkAccess; label: string }[] =
   { label: 'Blocked', value: 'blocked' },
 ];
 
-export const NETWORK_ACCESS_HINT =
-  "Can only be stricter than your team's policy. Blocked leaves only the model and package proxies and the repository's git host reachable.";
+export const NETWORK_ACCESS_HINT = networkAccessHint(true);
+
+/**
+ * The hint under the network-access choice. The git host is reachable under Blocked only when
+ * the run clones a repository, so the hint names it only then.
+ */
+export function networkAccessHint(clonesRepository: boolean): string {
+  return `Can only be stricter than your team's policy. Blocked leaves only the model and package proxies${
+    clonesRepository ? " and the repository's git host" : ''
+  } reachable.`;
+}
 
 export function parseNetworkAccess(raw: string): NetworkAccess {
   return NETWORK_ACCESS_OPTIONS.find((o) => o.value === raw)?.value ?? 'team';

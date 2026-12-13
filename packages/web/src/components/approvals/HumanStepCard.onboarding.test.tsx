@@ -165,10 +165,9 @@ describe('onboarding approval decision', () => {
       target: { value: 'Looks right to me' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-    // The note carries into the dialog's own field.
-    expect((screen.getByLabelText('Comment (optional)') as HTMLTextAreaElement).value).toBe(
-      'Looks right to me'
-    );
+    // The dialog shows the card's note read-only instead of a second field.
+    expect(screen.queryByLabelText('Comment (optional)')).toBeNull();
+    expect(screen.getByTestId('approve-note').textContent).toBe('Looks right to me');
     fireEvent.click(screen.getAllByRole('button', { name: 'Approve' }).at(-1) as HTMLElement);
     expect(mutateAsync.mock.calls[0]?.[0]).toMatchObject({
       action: 'approve',

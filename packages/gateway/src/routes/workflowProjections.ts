@@ -10,6 +10,7 @@ import { isRunTrigger, type RunTrigger } from '@auto-swe/shared/lib/runTrigger';
 import {
   type AutonomyDecisionDto,
   type EvalResultDto,
+  isDeclinedWriteResult,
   toImplementerRuntime,
 } from '@auto-swe/shared/types/api';
 import { z } from 'zod';
@@ -84,6 +85,8 @@ export interface RunWithWorkRequest extends RunProvenanceFields {
   endedAt: Date | null;
   costUsdAccrued: number;
   launchedById?: string | null;
+  /** When the query read it, the run's `result` is looked at for a declined write. */
+  contextSnapshot?: unknown;
   outcomeDomain: string | null;
   outcomeType: string | null;
   template?: { name: string; workspaceProvider: string | null } | null;
@@ -129,10 +132,25 @@ export function projectWorkRequest(wr: RunWithWorkRequest['workRequest']) {
   };
 }
 
+/**
+ * Whether a succeeded run ended at a rejected approval with nothing written. `contextSnapshot` is
+ * the column the run's terminate-node result is parsed from; only a SUCCESS run can be declined.
+ */
+export function runDeclinedWrite(status: string, contextSnapshot: unknown): boolean {
+  if (status !== 'SUCCESS' || typeof contextSnapshot !== 'object' || contextSnapshot === null) {
+    return false;
+  }
+  return isDeclinedWriteResult((contextSnapshot as { result?: unknown }).result);
+}
+
 /** `viewerId` makes the summary caller-relative: `isMine` is whether the viewer launched the run. */
 export function projectRunSummary(r: RunWithWorkRequest, viewerId?: string) {
   return {
     costUsdAccrued: r.costUsdAccrued,
+    // Only when the query read the snapshot: absent means unknown, not false.
+    ...(r.contextSnapshot !== undefined
+      ? { declinedWrite: runDeclinedWrite(r.status, r.contextSnapshot) }
+      : {}),
     domain: r.template?.workspaceProvider ?? null,
     endedAt: r.endedAt,
     id: r.id,

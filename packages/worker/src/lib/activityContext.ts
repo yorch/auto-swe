@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { prisma } from '@auto-swe/shared/db';
 import { trace } from '@opentelemetry/api';
 import { activityInfo, Context } from '@temporalio/activity';
@@ -101,6 +102,18 @@ export async function currentWorkflowRunId(): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+const evalRunScope = new AsyncLocalStorage<string>();
+
+/**
+ * Runs `fn` with every trace row it persists tagged with the offline eval run that wrote it
+ * (`AgentTrace.evalRunId`). An eval workflow keeps no `WorkflowRun`, so this tag is what ties its
+ * rows (and their security events) to the `EvalRun` and, through it, to the run's attributed team.
+ * It is not spend attribution: that is `withSpendOwner`.
+ */
+export function withEvalRunTraces<T>(evalRunId: string, fn: () => Promise<T>): Promise<T> {
+  return evalRunScope.run(evalRunId, fn);
 }
 
 /** Next free `seq` per activity attempt, keyed by the attempt's own Context. */
@@ -284,8 +297,9 @@ async function writeActivityTrace(
   // (briefly over-counting the budget) until the re-sent batch is skipped as duplicates.
   const { input, output } = tracer.llmTokenTotals();
   const restore = takePersistingUsage(workflowId, temporalRunId, input, output);
+  const evalRunId = evalRunScope.getStore();
   const written = await tracer.persist(
-    { ...ids, ...tags, temporalRunId, workflowId },
+    { ...ids, ...tags, ...(evalRunId ? { evalRunId } : {}), temporalRunId, workflowId },
     currentActivityType(),
     agentKey,
     currentAttempt(),

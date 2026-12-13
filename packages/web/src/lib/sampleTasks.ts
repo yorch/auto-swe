@@ -39,6 +39,20 @@ export const WORKFLOW_SAMPLE = {
   text: 'Add a short "Troubleshooting" section to the README that covers the most common setup problem.',
 } as const;
 
+/** A product brief, for a workflow whose free-text field is `brief` (the PRD draft). */
+export const PRODUCT_BRIEF_SAMPLE =
+  'Invited teammates cannot tell which invitations are still waiting for a reply, so they re-send ' +
+  'them by mistake. Draft a short PRD for showing each invitation status on the members page, ' +
+  'with the open questions a product owner should answer before anyone builds it.';
+
+/** The ticket id a sample fills in for a workflow that asks for one. */
+export const SAMPLE_TICKET_ID = 'DEMO-1';
+
+/** The free-text starter for a workflow's sample field: a product brief for a `brief` field. */
+export function workflowSampleText(field: string): string {
+  return field === 'brief' ? PRODUCT_BRIEF_SAMPLE : WORKFLOW_SAMPLE.text;
+}
+
 /** Property names that read like a free-text task, best match first. */
 const TASK_FIELD_NAMES = ['description', 'task', 'request', 'prompt', 'brief', 'goal', 'summary'];
 

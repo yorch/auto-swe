@@ -21,6 +21,7 @@ import { resolveDefaultTemplate } from '../../routes/workRequests.js';
 import { scanLaunchDescription } from '../descriptionScan.js';
 import { authorizeLaunch, launchRefusalMessage } from '../launchAuthorization.js';
 import { resolveLaunchBrief } from '../launchBrief.js';
+import { loadLaunchPreflight } from '../launchPreflight.js';
 import { asPlatformAdmin } from '../platformAdminScope.js';
 import { runProvenance } from '../runProvenance.js';
 import { EXCLUDE_SYSTEM_TEMPLATES } from '../systemTemplate.js';
@@ -303,6 +304,21 @@ export async function handleRunModalSubmission(
   if (!authorization.ok) {
     return {
       errors: { repo_block: launchRefusalMessage(authorization.refusal) },
+      response_action: 'errors',
+    };
+  }
+  // A run certain to fail (the seeded placeholder, no usable GitHub credential) is refused in the
+  // modal, as the dashboard refuses it, rather than failing later in the worker.
+  const preflight = await loadLaunchPreflight(fastify.prisma, {
+    audience: async () => 'member',
+    launcherId: user.id,
+    needsRepository: true,
+    repository: repo,
+  });
+  const [blocking] = preflight.blocking;
+  if (blocking) {
+    return {
+      errors: { repo_block: `This run cannot succeed: ${blocking.message} ${blocking.action}` },
       response_action: 'errors',
     };
   }

@@ -24,6 +24,7 @@ import {
   type CapabilityKey,
   isCapabilityKey,
   PLATFORM_ROLES,
+  withoutPlatformAdmin,
 } from '@auto-swe/shared/permissions';
 import { SERVICE_TOKEN_SCOPES, type ServiceTokenScope } from '@auto-swe/shared/types/api';
 import { normalizeIP } from '@fastify/rate-limit';
@@ -141,6 +142,14 @@ declare module 'fastify' {
      * to it, and only a route that declares `config.serviceScopes` is reached at all.
      */
     principal?: ServicePrincipalCaller;
+    /**
+     * Set when the caller presented a person's token that carries scopes: those scopes. Absent on
+     * a full-access token and every other credential. A scoped token never exercises a
+     * platform-scoped capability (`lib/authz.ts`), and its `user.role` never carries platform
+     * `ADMIN`: an administrator's scoped token acts with their team and organization memberships
+     * alone (`verifyPatPayload`).
+     */
+    patScopes?: readonly string[];
     /**
      * How `requireAuth` admitted this request, for the audit log's `context.via`. Absent on a
      * route that never ran `requireAuth`, and on a request authenticated some other way (a signed
@@ -669,7 +678,12 @@ async function verifyPatPayload(
     user: {
       exp: now + 60,
       iat: now,
-      role: pat.user.role,
+      // A scoped token never carries platform-admin standing: it acts as its owner would without
+      // it, with only the team and organization memberships they hold. This is the role every
+      // downstream decision reads (`isPlatformAdmin`, `can`, the visibility filters), so a leaked
+      // read token of an administrator reaches what a member of the same teams would, no more.
+      // Only an unscoped token and a session carry the stored role.
+      role: pat.scopes.length > 0 ? withoutPlatformAdmin(pat.user.role) : pat.user.role,
       ...(pat.user.slackId ? { slackId: pat.user.slackId } : {}),
       sub: pat.user.id,
     },
@@ -1673,6 +1687,7 @@ export function requireAuth(options: RBACOptions = {}) {
             }
             if (resolved.scopes.length > 0) {
               const verdict = admitScopedPat(resolved.scopes, {
+                gate: options,
                 method: request.method,
                 serviceScopes: request.routeOptions.config?.serviceScopes,
                 url: request.routeOptions.url,
@@ -1686,6 +1701,9 @@ export function requireAuth(options: RBACOptions = {}) {
                   },
                 });
               }
+            }
+            if (resolved.scopes.length > 0) {
+              request.patScopes = resolved.scopes;
             }
             payload = resolved.user;
             method = 'pat';

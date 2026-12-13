@@ -17,6 +17,7 @@ import {
 } from '@auto-swe/shared/lib/resolveAutonomyPolicy';
 import { CallbackRequestSchema } from '@auto-swe/shared/lib/runCallbacks';
 import { findUnauditedNodes, recordShellAudit } from '@auto-swe/shared/lib/shellAudit';
+import { defaultTaskName } from '@auto-swe/shared/lib/taskName';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import type { TrackerLaunchTeam } from '@auto-swe/shared/lib/trackerSync';
 import {
@@ -154,6 +155,7 @@ import { isValidTicketId } from '../lib/ticketId.js';
 import { launchTrackedTemplateRun } from '../lib/trackedTemplateLaunch.js';
 import { loadLaunchTrackerContexts } from '../lib/trackerLaunchContexts.js';
 import { refuseUnchangedRerun } from '../lib/unchangedRerun.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { planWindow } from '../lib/usageWindows.js';
 import {
   resolveWorkflowRunAttributionScope,
@@ -170,6 +172,7 @@ import {
   projectRunSummary,
   RUN_INITIATOR_INCLUDE,
   RunListPaginationQuery,
+  runDeclinedWrite,
 } from './workflowProjections.js';
 
 /**
@@ -554,6 +557,8 @@ interface LastRunRow {
   startedAt: Date;
   endedAt: Date | null;
   workRequestId: string | null;
+  /** The run succeeded but ended at a rejected approval, so nothing was written. */
+  declinedWrite: boolean;
 }
 
 /**
@@ -602,12 +607,25 @@ async function loadLastRuns(
       workRequestId: true,
     },
     where: { AND: [visibility], OR: keys },
-  })) as unknown as LastRunRow[];
+  })) as unknown as Omit<LastRunRow, 'declinedWrite'>[];
+  // A run's result lives in its context snapshot, which can be large: read it only for the
+  // newest run of each template, and only when that run succeeded (only a SUCCESS run can have
+  // ended at a rejected approval).
+  const succeededIds = rows.filter((r) => r.status === 'SUCCESS').map((r) => r.id);
+  const snapshots = succeededIds.length
+    ? await fastify.prisma.workflowRun.findMany({
+        select: { contextSnapshot: true, id: true },
+        where: { id: { in: succeededIds } },
+      })
+    : [];
+  const declined = new Set(
+    snapshots.filter((r) => runDeclinedWrite('SUCCESS', r.contextSnapshot)).map((r) => r.id)
+  );
   // Newest first; a tie on startedAt keeps the first one seen.
   const map = new Map<string, LastRunRow>();
   for (const r of rows) {
     if (!map.has(r.templateId)) {
-      map.set(r.templateId, r);
+      map.set(r.templateId, { ...r, declinedWrite: declined.has(r.id) });
     }
   }
   return map;
@@ -627,6 +645,7 @@ function projectTemplate(tpl: TemplateWithIncludes, lastRun: LastRunRow | undefi
     kind: tpl.kind,
     lastRun: lastRun
       ? {
+          declinedWrite: lastRun.declinedWrite,
           endedAt: lastRun.endedAt,
           id: lastRun.id,
           startedAt: lastRun.startedAt,
@@ -2367,17 +2386,42 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
   // active version. The request body is the generic payload validated against
   // the template's declared inputSchema (if any). Non-SWE templates that don't
   // need a connectionId may omit it; externalTicketId is auto-generated.
-  const RunTemplateBody = z.object({
-    /** Launch a request that is unchanged since a not-actionable stop (docs/agents.md §3.8). */
-    acknowledgeUnchanged: z.boolean().optional(),
-    /** Where to report the run's outcome (docs/run-callbacks.md). */
-    callback: CallbackRequestSchema.optional(),
-    /** Network egress for this run's containers; can only be stricter than the configured policy. */
-    egressPolicy: egressPolicySchema.optional(),
-    knowledgeBases: KnowledgeBaseOverridesSchema.optional(),
-    label: z.string().max(200).optional(),
-    payload: z.record(z.string(), z.unknown()).optional().default({}),
-  });
+  const RunTemplateBody = z
+    .object({
+      /** Launch a request that is unchanged since a not-actionable stop (docs/agents.md §3.8). */
+      acknowledgeUnchanged: z.boolean().optional(),
+      /** Where to report the run's outcome (docs/run-callbacks.md). */
+      callback: CallbackRequestSchema.optional(),
+      /** Network egress for this run's containers; can only be stricter than the configured policy. */
+      egressPolicy: egressPolicySchema.optional(),
+      knowledgeBases: KnowledgeBaseOverridesSchema.optional(),
+      label: z.string().max(200).optional(),
+      payload: z.record(z.string(), z.unknown()).optional().default({}),
+    })
+    .strict();
+
+  /**
+   * The keys of the template's input schema, for the "did you mean `payload.x`?" suggestion on an
+   * unknown top-level field. Read under the launcher's own visibility filter, so a template the
+   * caller cannot launch yields no hint.
+   */
+  const payloadKeysFor = async (request: FastifyRequest) => {
+    const id = (request.params as { id?: unknown }).id;
+    if (typeof id !== 'string' || !z.string().uuid().safeParse(id).success) {
+      return null;
+    }
+    const caller = requireCaller(request);
+    const tpl = await fastify.prisma.workflowTemplate.findFirst({
+      select: { inputSchema: true },
+      where:
+        caller.kind === 'service'
+          ? serviceLaunchableTemplateWhere(caller.principal, id)
+          : launchableTemplateWhere(caller.user, id),
+    });
+    return tpl && isInputSchema(tpl.inputSchema)
+      ? { keys: Object.keys(tpl.inputSchema.properties), prefix: 'payload' }
+      : null;
+  };
 
   app.post(
     '/:id/runs',
@@ -2387,7 +2431,10 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
       config: { mcpScope: 'write', serviceScopes: ['runs:launch'] },
       onRequest: requireAuth(),
       onSend: mcpWriteAuditHook,
-      preValidation: mcpWriteBegin('start_template_run'),
+      preValidation: [
+        mcpWriteBegin('start_template_run'),
+        rejectUnknownFields(RunTemplateBody, { nestedKeys: payloadKeysFor }),
+      ],
       schema: {
         body: RunTemplateBody,
         headers: IdempotencyHeaderSchema,
@@ -2929,6 +2976,7 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
       if (knowledgeBaseOverrides === false) {
         return;
       }
+      const launchedWithoutLabel = (request.body.label ?? '').trim() === '';
       const repoWorkRequest: RepoWorkRequest = {
         ...(knowledgeBaseOverrides ? { knowledgeBaseOverrides } : {}),
         budgetTier,
@@ -2958,6 +3006,15 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
           billingOrgId,
           billingTeamId,
           callback: callback.create,
+          // A caller that gave no label gets the name the dashboard form would have given it. It
+          // goes in `generatedTitle`, never the payload: `requestPayload` is the replay record, and
+          // a label (a trigger reads it) still wins.
+          generatedTitle: launchedWithoutLabel
+            ? defaultTaskName(
+                isInputSchema(tpl.inputSchema) ? tpl.inputSchema : null,
+                submittedPayload
+              )
+            : null,
           request: repoWorkRequest,
           requestedByServiceId: service?.servicePrincipalId,
           source: connectionResult.source

@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
-import { assertHandlerChecked, can } from '../lib/authz.js';
+import { assertHandlerChecked, can, heldScope } from '../lib/authz.js';
 import {
   type AuthzKind,
   annotateAuthz,
@@ -226,6 +226,37 @@ describe('can() from a handler', () => {
     await can(request, 'team.templates.write', { teamId: TEAM });
     expect(request.authority).toBeUndefined();
     expect(request.teamRole).toBeUndefined();
+  });
+
+  it("never lets a scoped personal token exercise a platform capability, whatever its owner's role", async () => {
+    const { request } = makeRequest({ role: 'ADMIN' });
+    request.user = { exp: 1, iat: 0, role: 'ADMIN' as never, sub: 'u1' };
+    request.patScopes = ['read'];
+    expect(await can(request, 'platform.reports.read-all')).toMatchObject({
+      allowed: false,
+      missing: 'platform.reports.read-all',
+      reason: expect.stringContaining('scoped personal access token'),
+    });
+    expect(await heldScope(request, 'platform.reports.read-all')).toEqual({
+      all: false,
+      orgIds: [],
+      teamIds: [],
+    });
+    // Below platform scope the owner's standing decides, as for a full-access token.
+    expect(await can(request, 'team.templates.write', { teamId: TEAM })).toMatchObject({
+      allowed: true,
+    });
+  });
+
+  it('refuses a platform capability on the route itself for a scoped personal token', async () => {
+    const { request } = makeRequest({ params: {}, role: 'ADMIN' });
+    request.patScopes = ['read'];
+    const reply = makeReply();
+    await requireAuth({ capability: 'platform.audit.read' })(
+      request,
+      reply as unknown as FastifyReply
+    );
+    expect(reply.statusCode).toBe(403);
   });
 
   it('refuses a service principal', async () => {

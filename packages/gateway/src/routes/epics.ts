@@ -15,6 +15,11 @@ import { campaignIdOfEpicWorkflowId, campaignStatusAsEpic } from '../lib/campaig
 import { sendError } from '../lib/httpErrors.js';
 import { uuidFromIdempotencyKey } from '../lib/idempotency.js';
 import { allOfTeams, authorizeLaunch, sendLaunchRefusal } from '../lib/launchAuthorization.js';
+import {
+  loadRepositoriesPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+} from '../lib/launchPreflight.js';
 import { paginationQuery } from '../lib/pagination.js';
 import {
   type ConnectionScopeGate,
@@ -23,18 +28,21 @@ import {
   reachableConnections,
 } from '../lib/tenantScope.js';
 import { ExternalTicketIdSchema, MAX_DESCRIPTION_LENGTH } from '../lib/ticketId.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { launchTrackedWorkflow } from '../lib/workflowLaunch.js';
 import { requireAuth, requireUser } from '../plugins/auth.js';
 import { resolveDefaultTemplate } from './workRequests.js';
 
-const CreateEpicSchema = z.object({
-  description: z
-    .string()
-    .min(1, 'description is required — tell the agent what to build across repos')
-    .max(MAX_DESCRIPTION_LENGTH),
-  externalTicketId: ExternalTicketIdSchema,
-  repoIds: z.array(z.string().uuid()).min(1),
-});
+const CreateEpicSchema = z
+  .object({
+    description: z
+      .string()
+      .min(1, 'description is required — tell the agent what to build across repos')
+      .max(MAX_DESCRIPTION_LENGTH),
+    externalTicketId: ExternalTicketIdSchema,
+    repoIds: z.array(z.string().uuid()).min(1),
+  })
+  .strict();
 
 const ListEpicsQuery = paginationQuery({ defaultLimit: 50, maxLimit: 100 }).extend({
   // MINE narrows to epics the caller requested; TEAM is everything visible to them.
@@ -429,6 +437,7 @@ export const epicRoutes: FastifyPluginAsync = async (fastify) => {
     '/',
     {
       onRequest: requireAuth({ handlerChecked: ['team.launch.multi-repo'] }),
+      preValidation: rejectUnknownFields(CreateEpicSchema),
       schema: {
         body: CreateEpicSchema,
       },
@@ -519,6 +528,16 @@ export const epicRoutes: FastifyPluginAsync = async (fastify) => {
       });
       if (!authorization.ok) {
         return sendLaunchRefusal(reply, authorization.refusal);
+      }
+      // Each child clones its repository: one certain to fail (the seeded placeholder, no usable
+      // GitHub credential) refuses the epic now, naming every such repository.
+      const preflight = await loadRepositoriesPreflight(fastify.prisma, {
+        audience: preflightAudienceFor(request),
+        launcherId: user.sub,
+        repositories: repos,
+      });
+      if (refuseFailedPreflight(reply, preflight)) {
+        return reply;
       }
 
       // With the campaign reconciler on, an epic is a PLANNED campaign (docs/campaigns.md). It is

@@ -284,6 +284,8 @@ export const STATUS_META: Record<string, StatusMeta> = {
   FAILED: DANGER,
   IMPLEMENTING: INFO_LIVE,
   IN_REVIEW: ACCENT2,
+  // ── Display-only: a SUCCESS run that ended at a rejected approval (`displayRunStatus`) ──
+  NOT_WRITTEN: { ...WARNING, label: 'not written' },
   // ── WorkflowStepRecordStatus ──
   PASSED: SUCCESS,
   PENDING: WARNING,

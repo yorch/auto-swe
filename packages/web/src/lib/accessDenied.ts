@@ -1,15 +1,54 @@
+import { CATALOG, isCapabilityKey } from '@auto-swe/shared/permissions/client';
 import type { Access } from '@/lib/capabilities';
+import { capabilityGranters, capabilityHoldersPhrase, joinOr } from '@/lib/capabilityHolders';
 import { knownPageTitle } from '@/lib/navigation';
 
-/**
- * A signed-in user who opens a page they lack access to is sent Home with
- * `?denied=<path>&need=<access>`, and Home says why — rather than bouncing
- * them with no explanation.
- */
-export function deniedHref(path: string, need: Access): string {
-  const params = new URLSearchParams({ denied: path, need });
-  return `/?${params.toString()}`;
+/** What a page's access means in plain words, and whom a refused person can ask. */
+export interface AccessRequirement {
+  /** Completes "This page needs …". */
+  needs: string;
+  /** A sentence that heads off the obvious misreading, where there is one. */
+  note?: string;
+  ask: string;
 }
+
+/**
+ * How a signed-in person who lacks `access` is told what a page needs. A capability is described
+ * from the permission catalog (who holds it), never from the person's own roles.
+ */
+export function accessRequirement(access: Access): AccessRequirement {
+  if (access === 'platform-admin') {
+    return {
+      ask: 'Ask a platform admin if you think you should have access.',
+      needs: 'the platform admin role',
+      note: 'Team and organization admin roles do not include it.',
+    };
+  }
+  if (access === 'settings-writer') {
+    return {
+      ask: 'A platform admin can grant you a setting. Ask one if you think you should have access.',
+      needs: 'permission to change at least one platform setting',
+    };
+  }
+  if (access === 'any' || !isCapabilityKey(access)) {
+    return {
+      ask: 'Ask a platform admin if you think you should have access.',
+      needs: 'more access than your account has',
+    };
+  }
+  const description = CATALOG[access].description.replace(/\.$/, '');
+  return {
+    ask: `Ask ${joinOr(capabilityGranters(access))} if you think you should have access.`,
+    needs: `to be ${capabilityHoldersPhrase(access)}`,
+    note: `It lets a person: ${description.charAt(0).toLowerCase()}${description.slice(1)}.`,
+  };
+}
+
+/**
+ * A signed-in person who opens a page they lack access to sees the access-denied page in place
+ * (`AccessLayout`). Home still explains a denial it is sent: an inactive account, no usage scope,
+ * or a link that carries `?denied=<path>&need=<access>`.
+ */
 
 /** Why a denial is not about a permission: no usage scope, or an inactive account. */
 export type DeniedReason = 'usage' | 'inactive';

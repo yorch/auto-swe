@@ -27,6 +27,8 @@ interface Fixture {
   templateOverrides?: unknown[];
   decisions?: unknown[];
   traces?: unknown[];
+  /** Authenticate with a personal access token carrying these scopes instead of a JWT. */
+  patScopes?: string[];
 }
 
 const policyRow = (over: Record<string, unknown>) => ({
@@ -94,8 +96,24 @@ async function build(fx: Fixture) {
       }),
     },
   };
+  if (fx.patScopes) {
+    Object.assign(prisma, {
+      apiToken: {
+        findUnique: vi.fn().mockResolvedValue({
+          expiresAt: null,
+          id: 'tok-1',
+          revokedAt: null,
+          scopes: fx.patScopes,
+          servicePrincipal: null,
+          user: { id: ME, isActive: true, role: fx.platformRole ?? 'ENGINEER' },
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    });
+  }
   app.decorate('prisma', prisma as never);
   app.decorate('auth', {
+    hashToken: (t: string) => `hash:${t}`,
     verifyAccessToken: () => ({
       exp: 9999999999,
       iat: 0,
@@ -111,7 +129,8 @@ async function build(fx: Fixture) {
 let open: Awaited<ReturnType<typeof build>> | undefined;
 async function get(fx: Fixture, url: string) {
   open = await build(fx);
-  const res = await open.app.inject({ headers: AUTH, method: 'GET', url });
+  const headers = fx.patScopes ? { authorization: 'Bearer ats_person' } : AUTH;
+  const res = await open.app.inject({ headers, method: 'GET', url });
   return { prisma: open.prisma, res };
 }
 afterEach(async () => {
@@ -321,8 +340,58 @@ describe('GET /api/v1/teams/:id/security-events', () => {
     expect(res.json().data.map((e: { eventType: string }) => e.eventType)).toEqual(['SHELL_BLOCK']);
     const { where } = prisma.agentTrace.findMany.mock.calls[0][0];
     expect(where.OR).toEqual([{ error: { startsWith: 'blocked by shell command scanner' } }]);
-    const [scope] = where.AND as Array<{ run: { AND: unknown[] } }>;
-    expect(scope.run.AND[0]).toEqual({ attributedTeamId: TEAM });
-    expect(scope.run.AND[1]).toHaveProperty('OR');
+    const [scope] = where.AND as Array<{ OR: [{ run: { AND: unknown[] } }, unknown] }>;
+    const [runs] = scope.OR;
+    expect(runs.run.AND[0]).toEqual({ attributedTeamId: TEAM });
+    expect(runs.run.AND[1]).toHaveProperty('OR');
+  });
+
+  it('includes the runless rows of eval runs attributed to the team, and only those', async () => {
+    const { prisma, res } = await get({ roles: { [TEAM]: 'LEAD' }, traces: [] }, EVENTS_URL);
+    expect(res.statusCode, res.body).toBe(200);
+    const { where } = prisma.agentTrace.findMany.mock.calls[0][0];
+    const [scope] = where.AND as Array<{ OR: unknown[] }>;
+    expect(scope.OR[1]).toEqual({ evalRun: { attributedTeamId: TEAM }, runId: null });
+  });
+});
+
+describe('an administrator’s scoped access token reads the security feed as a member would', () => {
+  const runFilterOf = (prisma: Awaited<ReturnType<typeof build>>['prisma']) => {
+    const { where } = prisma.agentTrace.findMany.mock.calls[0][0];
+    const [scope] = where.AND as Array<{ OR: [{ run: { AND: unknown[] } }, unknown] }>;
+    return scope.OR[0].run.AND[1];
+  };
+
+  it('refuses another team’s feed to an administrator’s read token', async () => {
+    const { prisma, res } = await get(
+      { patScopes: ['read'], platformRole: 'ADMIN', roles: {} },
+      EVENTS_URL
+    );
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.missing).toBe('team.security-events.read');
+    expect(prisma.agentTrace.findMany).not.toHaveBeenCalled();
+  });
+
+  it('serves the feed of a team the administrator leads, filtered to the runs they may see', async () => {
+    const scoped = await get(
+      { patScopes: ['read'], platformRole: 'ADMIN', roles: { [TEAM]: 'LEAD' }, traces: [] },
+      EVENTS_URL
+    );
+    expect(scoped.res.statusCode, scoped.res.body).toBe(200);
+    const member = await get({ roles: { [TEAM]: 'LEAD' }, traces: [] }, EVENTS_URL);
+    expect(runFilterOf(scoped.prisma)).toEqual(runFilterOf(member.prisma));
+    const admin = await get({ platformRole: 'ADMIN', roles: {}, traces: [] }, EVENTS_URL);
+    expect(runFilterOf(admin.prisma)).not.toEqual(runFilterOf(member.prisma));
+  });
+
+  it('leaves an unscoped administrator token and an administrator’s session their full reach', async () => {
+    const unscoped = await get(
+      { patScopes: [], platformRole: 'ADMIN', roles: {}, traces: [] },
+      EVENTS_URL
+    );
+    expect(unscoped.res.statusCode, unscoped.res.body).toBe(200);
+    const session = await get({ platformRole: 'ADMIN', roles: {}, traces: [] }, EVENTS_URL);
+    expect(session.res.statusCode, session.res.body).toBe(200);
+    expect(runFilterOf(unscoped.prisma)).toEqual(runFilterOf(session.prisma));
   });
 });

@@ -179,6 +179,27 @@ describe('request side panel', () => {
     });
   });
 
+  it('does not offer a retry for a configuration failure a retry cannot fix', async () => {
+    const config = {
+      ...failed,
+      steps: [{ ...failed.steps[0], error: 'CONFIG_MISSING: GitHub token not configured.' }],
+    };
+    setupFetchMock({
+      'GET /api/v1/human-steps': () => ({ data: [] }),
+      'GET /api/v1/workflow-runs': () => ({ data: [config], meta: { total: 1 } }),
+      'GET /api/v1/workflow-runs/requests': () => ({ data: [], meta: { total: 0 } }),
+      'GET /api/v1/workflow-runs/run-failed': () => ({ data: config }),
+    });
+    render(withQuery(<RequestPanel onClose={vi.fn()} requestId={REQUEST} />));
+    const retry = await screen.findByRole('button', { name: 'Retry with instructions' });
+    expect((retry as HTMLButtonElement).disabled).toBe(true);
+    expect(retry.getAttribute('aria-describedby')).toBeTruthy();
+    expect(screen.getByText(/missing configuration this run needs/)).toBeTruthy();
+    // The reader holds no integrations capability: told whom to ask, never linked to Admin.
+    expect(screen.getByText(/Ask a platform admin to add the missing configuration/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Open Integrations' })).toBeNull();
+  });
+
   it('shows query failures instead of claiming a request has no attempts', async () => {
     vi.stubGlobal(
       'fetch',

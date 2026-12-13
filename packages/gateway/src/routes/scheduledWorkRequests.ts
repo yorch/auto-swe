@@ -18,6 +18,11 @@ import { auditContextData } from '../lib/auditContext.js';
 import { can, heldScope } from '../lib/authz.js';
 import { sendError } from '../lib/httpErrors.js';
 import { authorizeLaunch, sendLaunchRefusal } from '../lib/launchAuthorization.js';
+import {
+  loadLaunchPreflight,
+  preflightAudienceFor,
+  refuseFailedPreflight,
+} from '../lib/launchPreflight.js';
 import { EXCLUDE_SYSTEM_TEMPLATES } from '../lib/systemTemplate.js';
 import { assertTeamParam } from '../lib/teamParam.js';
 import {
@@ -193,6 +198,29 @@ async function passesLaunchAuthorization(
   }
   await sendLaunchRefusal(reply, authorization.refusal);
   return false;
+}
+
+/**
+ * Launch preflight for a schedule a person is about to put in a position to fire: creating an
+ * active one, reviving or redefining one, firing one by hand. Each fire runs as that person and
+ * clones the repository, so a repository it is certain to fail on (the seeded placeholder, no
+ * usable GitHub credential) is refused now with `422 PREFLIGHT_FAILED`, rather than every fire
+ * being refused later by the worker. Returns false having already sent the reply.
+ */
+async function passesLaunchPreflight(
+  fastify: FastifyInstance,
+  request: FastifyRequest,
+  user: JwtPayload,
+  repo: RepoWithMembership,
+  reply: FastifyReply
+): Promise<boolean> {
+  const preflight = await loadLaunchPreflight(fastify.prisma, {
+    audience: preflightAudienceFor(request),
+    launcherId: user.sub,
+    needsRepository: true,
+    repository: repo,
+  });
+  return !refuseFailedPreflight(reply, preflight);
 }
 
 /**
@@ -820,6 +848,9 @@ export const scheduledWorkRequestRoutes: FastifyPluginAsync = async (fastify) =>
       if (!(await passesLaunchAuthorization(fastify, request, user, repo, reply, 'caller'))) {
         return;
       }
+      if (body.isActive && !(await passesLaunchPreflight(fastify, request, user, repo, reply))) {
+        return;
+      }
 
       // IDs generated upfront: the synthetic ticket / branch / Temporal
       // schedule ID all derive from the schedule row ID.
@@ -1063,6 +1094,9 @@ export const scheduledWorkRequestRoutes: FastifyPluginAsync = async (fastify) =>
           if (!(await passesLaunchAuthorization(fastify, request, user, repo, reply, 'caller'))) {
             return;
           }
+          if (nextIsActive && !(await passesLaunchPreflight(fastify, request, user, repo, reply))) {
+            return;
+          }
         }
 
         const next: ScheduleRowForSync = {
@@ -1283,6 +1317,9 @@ export const scheduledWorkRequestRoutes: FastifyPluginAsync = async (fastify) =>
         return sendError(reply, 409, 'REPO_INACTIVE', 'Repository is no longer active');
       }
       if (!(await passesLaunchAuthorization(fastify, request, user, repo, reply, 'caller'))) {
+        return;
+      }
+      if (!(await passesLaunchPreflight(fastify, request, user, repo, reply))) {
         return;
       }
 

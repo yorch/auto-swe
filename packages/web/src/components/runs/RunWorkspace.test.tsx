@@ -280,6 +280,31 @@ describe('linked run workspace', () => {
     }
   );
 
+  it.each(['FAILED', 'TIMED_OUT', 'CANCELLED'] as const)(
+    'folds the steps a %s run never reached into one expandable row',
+    (status) => {
+      render(<Harness currentRun={{ ...run, status, steps: [steps[0]] } as WorkflowRunDetail} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+      const execution = screen.getByRole('complementary', { name: 'Execution steps' });
+      expect(within(execution).queryByText('No step recording')).toBeNull();
+      const toggle = within(execution).getByRole('button', { name: /steps? not reached/ });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(within(execution).getAllByText('No step recording').length).toBeGreaterThan(0);
+      fireEvent.click(toggle);
+      expect(within(execution).queryByText('No step recording')).toBeNull();
+    }
+  );
+
+  it('lists unrecorded steps individually while the run is still going', () => {
+    render(<Harness currentRun={{ ...run, endedAt: null, status: 'RUNNING' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+    const execution = screen.getByRole('complementary', { name: 'Execution steps' });
+    expect(within(execution).queryByText(/not reached/)).toBeNull();
+    expect(within(execution).getAllByText('No step recording').length).toBeGreaterThan(0);
+  });
+
   it('retains real graph folds without replaying initialization effects on tab changes', () => {
     graphOptions.real = true;
     vi.stubGlobal(

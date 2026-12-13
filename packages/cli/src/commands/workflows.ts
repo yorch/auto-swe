@@ -17,6 +17,11 @@ import type { CliEnv } from '../lib/env.js';
 import { missingValue, parseFlags } from '../lib/flags.js';
 import { pad, parseOptionalPositiveInt } from '../lib/format.js';
 import { sleep } from '../lib/time.js';
+import {
+  DEFAULT_WAIT_TIMEOUT_MS,
+  parseDuration,
+  waitForWorkRequestRun,
+} from '../lib/waitForRun.js';
 
 const SUB_HELP = `auto-swe workflows — manage workflow templates
 
@@ -27,7 +32,11 @@ const SUB_HELP = `auto-swe workflows — manage workflow templates
                                          Create a template (or add a new version if the name already exists)
   workflows run <name> --payload=<json> [--label=<text>] [--acknowledge-unchanged]
                                          [--egress-policy=open|restricted|blocked]
-                                         Start a run with a generic JSON payload
+                                         [--wait] [--timeout=<duration>]
+                                         Start a run with a generic JSON payload. --wait polls
+                                         until it finishes (exit 0 success, 1 timed out, 2 failed,
+                                         3 cancelled, 4 finished without writing); --timeout is
+                                         seconds or 90s/15m/2h (default 60m)
   workflows generate "<description>" [--name=NAME] [--team=<slug>]
                                          Generate a DRAFT template from a plain-language description (AI)
   workflows explain <name>               Explain a template's active version in plain language (AI)
@@ -347,19 +356,34 @@ async function cmdExplain(args: string[], env: CliEnv): Promise<number> {
   return 0;
 }
 
-async function cmdRun(args: string[], env: CliEnv): Promise<number> {
-  const { positional, flags } = parseFlags(args);
+async function cmdRun(rawArgs: string[], env: CliEnv): Promise<number> {
+  // `--wait` is a boolean: lifted out first so parseFlags does not give it the next word.
+  const wait = rawArgs.includes('--wait');
+  const { positional, flags } = parseFlags(rawArgs.filter((a) => a !== '--wait'));
   const name = positional[0];
   if (!name) {
     process.stderr.write(
-      'Usage: workflows run <name> --payload=<json> [--label=<text>] [--team=<slug>|--global] [--acknowledge-unchanged] [--egress-policy=<policy>]\n'
+      'Usage: workflows run <name> --payload=<json> [--label=<text>] [--team=<slug>|--global] [--acknowledge-unchanged] [--egress-policy=<policy>] [--wait] [--timeout=<duration>]\n'
     );
     return 1;
   }
-  const bare = missingValue(flags, 'egress-policy');
+  const bare = missingValue(flags, 'egress-policy', 'timeout');
   if (bare) {
     process.stderr.write(`--${bare} requires a value\n`);
     return 1;
+  }
+  let waitTimeoutMs = DEFAULT_WAIT_TIMEOUT_MS;
+  if (flags.timeout !== undefined) {
+    if (!wait) {
+      process.stderr.write('--timeout only applies with --wait\n');
+      return 1;
+    }
+    const parsed = parseDuration(flags.timeout);
+    if (parsed === 'invalid') {
+      process.stderr.write('--timeout must be a duration such as 90, 90s, 15m or 2h\n');
+      return 1;
+    }
+    waitTimeoutMs = parsed;
   }
   const egressPolicy = flags['egress-policy'];
   if (egressPolicy !== undefined && !EGRESS_POLICIES.some((p) => p === egressPolicy)) {
@@ -420,6 +444,9 @@ async function cmdRun(args: string[], env: CliEnv): Promise<number> {
   process.stdout.write(
     `Started run for "${name}": workRequestId=${res.workRequestId} workflowId=${res.workflowId} temporalWorkflowId=${res.temporalWorkflowId}\n`
   );
+  if (wait) {
+    return await waitForWorkRequestRun(env, res, { timeoutMs: waitTimeoutMs });
+  }
   // The run row is written once the worker picks the launch up, so no run id exists yet: the
   // request id is what finds it, and `runs tail` follows it from there.
   process.stdout.write(

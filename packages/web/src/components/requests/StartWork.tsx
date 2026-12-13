@@ -32,7 +32,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { QueryBoundary } from '@/components/ui/QueryBoundary';
 import { usePlatformAdmin, useTeamIdsCan } from '@/hooks/useCan';
 import { useTeams } from '@/hooks/useTeams';
-import { useWorkflowTemplates } from '@/hooks/useTemplates';
+import { useTemplateApprovalRules, useWorkflowTemplates } from '@/hooks/useTemplates';
 import { useWorkflowProcess } from '@/hooks/useWorkflowProcess';
 import { HELP_LINKS } from '@/lib/helpLinks';
 import { requestHref } from '@/lib/requestDisplay';
@@ -293,6 +293,13 @@ export function StartWork({
   if (mode === 'plan' && !planSeen) {
     setPlanSeen(true);
   }
+  // A mode's form mounts the first time the mode is shown and is then kept (hidden), so what was
+  // typed survives a switch; a mode never chosen leaves no controls in the page.
+  const [seenModes, setSeenModes] = useState<Mode[]>([mode]);
+  if (!seenModes.includes(mode)) {
+    setSeenModes([...seenModes, mode]);
+  }
+  const seen = (m: Mode) => m === mode || seenModes.includes(m);
   const [visited, setVisited] = useState<string[]>(initialTemplateId ? [initialTemplateId] : []);
   const [chosenTemplateId, setTemplateId] = useState(initialTemplateId);
   // With a `?team=` slug the templates wait for the team list, and stay unloaded when it failed,
@@ -329,7 +336,22 @@ export function StartWork({
   }));
   const template = runnable.find((item) => item.id === templateId);
   const { summary } = useWorkflowProcess(mode === 'workflow' ? (template?.id ?? '') : '');
-  const workflowRail = workflowGuide(summary, template?.workspaceProvider);
+  // The team the run would be attributed to, as far as this page knows it: the team the work is
+  // started for, else the one that owns the workflow. The repository chosen in the form can name
+  // another team, which is only known there. Without any, the rules resolve for the workflow and
+  // the platform default alone.
+  const policyTeamId = scopeTeam?.id ?? template?.team?.id ?? null;
+  const hasGatedStep = summary?.humanStepDetails.some((step) => step.riskClass !== null) ?? false;
+  const approvalRules = useTemplateApprovalRules(
+    mode === 'workflow' ? (template?.id ?? '') : '',
+    policyTeamId,
+    { enabled: hasGatedStep }
+  );
+  const workflowRail = workflowGuide(
+    summary,
+    template?.workspaceProvider,
+    approvalRules.data?.rules
+  );
   const unrunnableTemplate =
     !!initialTemplateId &&
     !teamsPending &&
@@ -440,90 +462,98 @@ export function StartWork({
               </details>
             </Step>
             <div className="space-y-8" hidden={mode !== 'workflow'}>
-              <Step
-                hint="Choose the process that matches the outcome you need."
-                number={2}
-                title="Pick a workflow"
-              >
-                <Card className="p-5">
-                  <QueryBoundary
-                    error={teamsFailed ? memberTeams.error : templates.error}
-                    isError={teamsFailed || templates.isError}
-                    isFetching={teamsFailed ? memberTeams.isFetching : templates.isFetching}
-                    isLoading={teamsPending || templates.isLoading}
-                    label="workflows"
-                    onRetry={() => void (teamsFailed ? memberTeams.refetch() : templates.refetch())}
+              {seen('workflow') && (
+                <>
+                  <Step
+                    hint="Choose the process that matches the outcome you need."
+                    number={2}
+                    title="Pick a workflow"
                   >
-                    {!runnable.length ? (
-                      <EmptyState
-                        action={
-                          <ButtonLink href="/library" size="sm">
-                            Open the library
-                          </ButtonLink>
+                    <Card className="p-5">
+                      <QueryBoundary
+                        error={teamsFailed ? memberTeams.error : templates.error}
+                        isError={teamsFailed || templates.isError}
+                        isFetching={teamsFailed ? memberTeams.isFetching : templates.isFetching}
+                        isLoading={teamsPending || templates.isLoading}
+                        label="workflows"
+                        onRetry={() =>
+                          void (teamsFailed ? memberTeams.refetch() : templates.refetch())
                         }
-                        hint="Ask a lead or administrator to activate a workflow in the library."
-                        icon="layers"
-                        title="No active workflows available"
-                      />
-                    ) : (
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                        <Combobox
-                          className="min-w-0 flex-1"
-                          label="Workflow"
-                          onChange={(id) => {
-                            setTemplateId(id);
-                            setVisited((prev) => [...new Set([...prev, templateId, id])]);
-                          }}
-                          placeholder="Find a workflow…"
-                          sections={sections}
-                          value={templateId}
-                        />
-                        {template && (
-                          <ButtonLink
-                            className="sm:mb-px"
-                            href={`/library/${template.id}`}
-                            variant="ghost"
-                          >
-                            View process
-                            <Icon name="arrowRight" size={14} />
-                          </ButtonLink>
+                      >
+                        {!runnable.length ? (
+                          <EmptyState
+                            action={
+                              <ButtonLink href="/library" size="sm">
+                                Open the library
+                              </ButtonLink>
+                            }
+                            hint="Ask a lead or administrator to activate a workflow in the library."
+                            icon="layers"
+                            title="No active workflows available"
+                          />
+                        ) : (
+                          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                            <Combobox
+                              className="min-w-0 flex-1"
+                              label="Workflow"
+                              onChange={(id) => {
+                                setTemplateId(id);
+                                setVisited((prev) => [...new Set([...prev, templateId, id])]);
+                              }}
+                              placeholder="Find a workflow…"
+                              sections={sections}
+                              value={templateId}
+                            />
+                            {template && (
+                              <ButtonLink
+                                className="sm:mb-px"
+                                href={`/library/${template.id}`}
+                                variant="ghost"
+                              >
+                                View process
+                                <Icon name="arrowRight" size={14} />
+                              </ButtonLink>
+                            )}
+                          </div>
                         )}
-                      </div>
-                    )}
-                    {template?.description && (
-                      <p className="mt-3 text-sm leading-relaxed text-paper-400">
-                        {template.description}
-                      </p>
-                    )}
-                    {template && (
-                      <div className="mt-4">
-                        <WorkflowLaunchSummary templateId={template.id} />
-                      </div>
-                    )}
-                  </QueryBoundary>
-                </Card>
-              </Step>
-              {/* Visited forms stay mounted (hidden) so switching workflows keeps what was typed. */}
-              <div hidden={!template}>
-                <Step number={detailsStep} title="Describe the task">
-                  {runnable
-                    .filter((item) => item.id === templateId || visited.includes(item.id))
-                    .map((item) => (
-                      <div hidden={templateId !== item.id} key={item.id}>
-                        <WorkflowLaunchForm
-                          onLaunched={onLaunched}
-                          showProcessSummary={false}
-                          template={item}
-                        />
-                      </div>
-                    ))}
-                </Step>
-              </div>
+                        {template?.description && (
+                          <p className="mt-3 text-sm leading-relaxed text-paper-400">
+                            {template.description}
+                          </p>
+                        )}
+                        {template && (
+                          <div className="mt-4">
+                            <WorkflowLaunchSummary teamId={policyTeamId} templateId={template.id} />
+                          </div>
+                        )}
+                      </QueryBoundary>
+                    </Card>
+                  </Step>
+                  {/* Visited forms stay mounted (hidden) so switching workflows keeps what was typed. */}
+                  <div hidden={!template}>
+                    <Step number={detailsStep} title="Describe the task">
+                      {runnable
+                        .filter((item) => item.id === templateId || visited.includes(item.id))
+                        .map((item) => (
+                          <div hidden={templateId !== item.id} key={item.id}>
+                            <WorkflowLaunchForm
+                              onLaunched={onLaunched}
+                              showProcessSummary={false}
+                              template={item}
+                            />
+                          </div>
+                        ))}
+                    </Step>
+                  </div>
+                </>
+              )}
             </div>
             <div hidden={mode !== 'agent'}>
-              <Step number={detailsStep} title="Describe the task">
-                <AgentRunForm onLaunched={onLaunched} reviewBeforeLaunch />
-              </Step>
+              {seen('agent') && (
+                <Step number={detailsStep} title="Describe the task">
+                  <AgentRunForm onLaunched={onLaunched} reviewBeforeLaunch />
+                </Step>
+              )}
             </div>
             <div hidden={mode !== 'orchestrate'}>
               <Step number={detailsStep} title="Describe the task">
@@ -544,14 +574,18 @@ export function StartWork({
               )}
             </div>
             <div hidden={mode !== 'epic'}>
-              <Step number={detailsStep} title="Describe the epic">
-                <EpicLaunchForm onLaunched={(path) => router.push(path)} reviewBeforeLaunch />
-              </Step>
+              {seen('epic') && (
+                <Step number={detailsStep} title="Describe the epic">
+                  <EpicLaunchForm onLaunched={(path) => router.push(path)} reviewBeforeLaunch />
+                </Step>
+              )}
             </div>
             <div hidden={mode !== 'prd'}>
-              <Step number={detailsStep} title="Describe the PRD">
-                <PrdRunLaunchForm reviewBeforeLaunch />
-              </Step>
+              {seen('prd') && (
+                <Step number={detailsStep} title="Describe the PRD">
+                  <PrdRunLaunchForm reviewBeforeLaunch />
+                </Step>
+              )}
             </div>
           </div>
           <aside

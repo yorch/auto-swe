@@ -53,7 +53,12 @@ const persistActivityTrace = vi.fn(async () => {});
 vi.mock('../lib/activityContext.js', () => ({
   currentWorkflowId: vi.fn(() => 'eval-wf-1'),
   persistActivityTrace: (...args: unknown[]) => persistActivityTrace(...(args as [])),
+  withEvalRunTraces: (evalRunId: string, fn: () => Promise<unknown>) => {
+    tracedEvalRunIds.push(evalRunId);
+    return fn();
+  },
 }));
+const tracedEvalRunIds: string[] = [];
 const assertBudgetAvailable = vi.fn(async () => {});
 const recordLlmUsage = vi.fn(async () => ({
   costUsd: 0.01,
@@ -122,6 +127,7 @@ vi.mock('@auto-swe/shared/config', () => ({
 import { resolveWorkflowDefaults } from '@auto-swe/shared/lib/systemConfig';
 import {
   _defaults,
+  attributeEvalRun,
   type EvalCaseRow,
   type HarnessCaseRow,
   type HarnessDeps,
@@ -804,5 +810,64 @@ describe('runEvalHarnessActivity', () => {
       { implementer: 'mastra' },
       { 'workspace.implementerRuntime': 'mastra' },
     ]);
+  });
+});
+
+describe('attributeEvalRun', () => {
+  beforeEach(() => {
+    evalRunUpdateMany.mockReset();
+    evalDatasetFindUnique.mockReset();
+  });
+
+  it("gives the run its dataset's team", async () => {
+    evalDatasetFindUnique.mockResolvedValueOnce({
+      setupSecretsConnection: { teamId: 'team-repo' },
+      teamId: 'team-ds',
+    });
+    await attributeEvalRun({ attributedTeamId: null, datasetId: 'd1', id: 'run-1' });
+    expect(evalRunUpdateMany).toHaveBeenCalledExactlyOnceWith({
+      data: { attributedTeamId: 'team-ds' },
+      where: { attributedTeamId: null, id: 'run-1' },
+    });
+  });
+
+  it("falls back to the team owning the dataset's setup-secrets repository", async () => {
+    evalDatasetFindUnique.mockResolvedValueOnce({
+      setupSecretsConnection: { teamId: 'team-repo' },
+      teamId: null,
+    });
+    await attributeEvalRun({ attributedTeamId: null, datasetId: 'd1', id: 'run-1' });
+    expect(evalRunUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { attributedTeamId: 'team-repo' } })
+    );
+  });
+
+  it('leaves a run whose dataset names no team, or that is already attributed, alone', async () => {
+    evalDatasetFindUnique.mockResolvedValueOnce({ setupSecretsConnection: null, teamId: null });
+    await attributeEvalRun({ attributedTeamId: null, datasetId: 'd1', id: 'run-1' });
+    await attributeEvalRun({ attributedTeamId: 'team-x', datasetId: 'd1', id: 'run-2' });
+    expect(evalRunUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('never fails the run when the lookup fails', async () => {
+    evalDatasetFindUnique.mockRejectedValueOnce(new Error('db down'));
+    await expect(
+      attributeEvalRun({ attributedTeamId: null, datasetId: 'd1', id: 'run-1' })
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe('runEvalHarnessActivity trace tagging', () => {
+  it('tags every trace the harness writes with its eval run', async () => {
+    tracedEvalRunIds.length = 0;
+    evalCaseFindMany.mockResolvedValueOnce([]);
+    evalRunUpdateMany.mockResolvedValue({ count: 1 });
+    await runEvalHarnessActivity({
+      baselineRef: 'implementer@1',
+      candidateRef: 'implementer@2',
+      datasetId: 'd1',
+      evalRunId: 'run-9',
+    });
+    expect(tracedEvalRunIds).toEqual(['run-9']);
   });
 });

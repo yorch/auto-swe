@@ -36,6 +36,25 @@ const REQUEST: WorkspaceRequestSummary = {
 };
 
 describe('RequestList', () => {
+  it('reads a succeeded request that was rejected at approval as Not written, not Success', () => {
+    render(
+      <RequestList
+        requests={[{ ...REQUEST, declinedWrite: true, pendingStepCount: 0, status: 'SUCCESS' }]}
+      />
+    );
+    expect(screen.getByText('not written')).toBeTruthy();
+    expect(screen.queryByText('success')).toBeNull();
+  });
+
+  it('still reads a written success as Success', () => {
+    render(
+      <RequestList
+        requests={[{ ...REQUEST, declinedWrite: false, pendingStepCount: 0, status: 'SUCCESS' }]}
+      />
+    );
+    expect(screen.getByText('success')).toBeTruthy();
+  });
+
   it('uses the run history column order', () => {
     render(<RequestList requests={[REQUEST]} />);
     expect(screen.getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual([

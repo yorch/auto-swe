@@ -38,6 +38,7 @@ import { startCampaignAttempt } from '../lib/campaignAttempt.js';
 import { signalCampaignReconciler } from '../lib/campaignWake.js';
 import { sendError } from '../lib/httpErrors.js';
 import { IdempotencyHeaderSchema } from '../lib/idempotency.js';
+import { loadLaunchPreflight, preflightSkipReason } from '../lib/launchPreflight.js';
 import { memberTeams, permissionRequirement } from '../lib/tenantScope.js';
 import { requireAuth, requireUser } from '../plugins/auth.js';
 
@@ -784,6 +785,19 @@ export const campaignControlRoutes: FastifyPluginAsync = async (fastify) => {
         });
         if (!decision.ok) {
           refused.push({ connectionId, reason: decision.reason.slice(0, REASON_MAX) });
+          continue;
+        }
+        // A target whose run is certain to fail (the seeded placeholder, no usable GitHub
+        // credential for the launcher its children run as) is not added: it could only be skipped.
+        const preflight = await loadLaunchPreflight(prisma, {
+          audience: async () => 'member',
+          launcherId: campaign.launchedById,
+          needsRepository: true,
+          repository: repo,
+        });
+        const skip = preflightSkipReason(preflight);
+        if (skip) {
+          refused.push({ connectionId, reason: skip.slice(0, REASON_MAX) });
           continue;
         }
         known.add(connectionId);

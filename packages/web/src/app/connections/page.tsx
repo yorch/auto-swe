@@ -37,13 +37,14 @@ import { PageHeader, SectionHeader } from '@/components/ui/PageHeader';
 import { Pagination } from '@/components/ui/Pagination';
 import { QueryBoundary } from '@/components/ui/QueryBoundary';
 import { SearchInput, Toolbar } from '@/components/ui/Toolbar';
-import { useCan, useCanOnTeams } from '@/hooks/useCan';
+import { useCan, useCanOnTeams, useCanState } from '@/hooks/useCan';
 import {
   useRepoDependencySuggestions,
   useTriggerRepoDependencyScan,
 } from '@/hooks/useRepoDependencies';
 import { useMyCredentials, useRepositories, useRunRepoOnboarding } from '@/hooks/useRepositories';
 import { useTeams } from '@/hooks/useTeams';
+import { capabilityHoldersPhrase } from '@/lib/capabilityHolders';
 import { connectionLabel } from '@/lib/connectionDisplay';
 import { errMsg } from '@/lib/errors';
 import { HELP_LINKS } from '@/lib/helpLinks';
@@ -84,7 +85,8 @@ export default function ConnectionsPage() {
   // is not "owned by" someone else.
   const myTeamIds = new Set((useTeams({ memberOnly: true }).data ?? []).map((t) => t.id));
   // May the person add a connection to some team? Each row below asks its own team.
-  const canManage = useCan('team.repos.create');
+  const createState = useCanState('team.repos.create');
+  const canManage = createState.allowed;
   // Deactivating a connection must not make it vanish for the people who can
   // reactivate it — they can opt into seeing inactive rows.
   const [showInactive, setShowInactive] = useState(false);
@@ -191,6 +193,12 @@ export default function ConnectionsPage() {
         }
         items={['connections']}
       />
+      {!canManage && !createState.pending && (
+        <p className="text-sm text-paper-400" role="note">
+          Adding a connection needs {capabilityHoldersPhrase('team.repos.create')}. Ask a lead of
+          your team, or a platform admin, to add the one you need.
+        </p>
+      )}
       {notice && (
         <Alert
           action={

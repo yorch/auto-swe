@@ -12,11 +12,12 @@ import { Icon, isIconName } from '@/components/ui/Icon';
 import { IconButton } from '@/components/ui/IconButton';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/SegmentedControl';
 import { useApprovalsCount } from '@/hooks/useApprovals';
+import { usePlatformAdmin } from '@/hooks/useCan';
 import { useTeamNav } from '@/hooks/useTeamNav';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
 import { useVisibleNavGroups } from '@/hooks/useVisibleNav';
 import { APPROVALS_HREF, activeNavHref, isStartWorkPath, type NavItem } from '@/lib/navigation';
-import { platformRoleLabel } from '@/lib/roleLabels';
+import { standingLabel } from '@/lib/roleLabels';
 import { teamHref, teamSlugFromPath } from '@/lib/teamSpace';
 import { cn, FOCUS_RING } from '@/lib/utils';
 import { useAuthStore } from '@/stores/authStore';
@@ -103,6 +104,15 @@ function UserMenu() {
   const palette = useThemeStore((s) => s.palette);
   const setPalette = useThemeStore((s) => s.setPalette);
   const name = user?.email?.split('@')[0] ?? 'user';
+  const pathname = usePathname();
+  const teamNav = useTeamNav();
+  const isPlatformAdmin = usePlatformAdmin();
+  const standing = standingLabel(
+    user?.role,
+    isPlatformAdmin,
+    teamNav.entries.map((e) => e.team),
+    teamSlugFromPath(pathname)
+  );
   const handleLogout = async () => {
     // logout() clears the gateway session and local cookies; navigating before
     // it settles can land on /login with the old session still valid.
@@ -135,8 +145,8 @@ function UserMenu() {
         </span>
         <span className="min-w-0 flex-1" data-rail-label>
           <span className="block truncate text-sm font-semibold text-paper-200">{name}</span>
-          {user?.role && platformRoleLabel(user.role).toLowerCase() !== name.toLowerCase() && (
-            <span className="block text-xs text-paper-400">{platformRoleLabel(user?.role)}</span>
+          {standing && standing.toLowerCase() !== name.toLowerCase() && (
+            <span className="block truncate text-xs text-paper-400">{standing}</span>
           )}
         </span>
         <Icon

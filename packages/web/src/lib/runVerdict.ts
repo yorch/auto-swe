@@ -1,3 +1,4 @@
+import { failureNextStep } from '@auto-swe/shared/lib/agentRunFailure';
 import type {
   HumanStepSummary,
   WorkflowRunDetail,
@@ -201,11 +202,25 @@ function pendingVerdict(steps: readonly PendingHumanStep[], cost: number, now: n
   };
 }
 
-function failedVerdict(run: VerdictRun, failed: WorkflowStepRecord | null): RunVerdict {
+function failedVerdict(
+  run: VerdictRun,
+  failed: WorkflowStepRecord | null,
+  holds: (capability: string) => boolean
+): RunVerdict {
   const timedOut = run.status === 'TIMED_OUT';
   const cost = costSentence(run.costUsdAccrued);
   const jump: RunVerdictAction = { kind: 'jump-to-failure', label: 'Jump to the failed step' };
   const view = classifyAgentRunFailure(failed?.error);
+  // A failure someone fixes in the platform's configuration names the next step for this reader:
+  // the page that fixes it for a person who can open it, whom to ask for everyone else.
+  const next = failureNextStep(failed?.error, holds);
+  const nextSentence = next ? ` ${next.text}` : '';
+  const nextAction: RunVerdictAction | undefined =
+    next?.href && next.linkLabel
+      ? { external: false, href: next.href, kind: 'link', label: next.linkLabel }
+      : failed
+        ? jump
+        : undefined;
   // A budget stop reads the same for every template. Its sentence is neutral because the same
   // error code comes from a run's token-tier cap, an organization's monthly spending cap and a
   // runless budget, and the verdict cannot tell which from the code alone.
@@ -221,9 +236,9 @@ function failedVerdict(run: VerdictRun, failed: WorkflowStepRecord | null): RunV
   // looking needs to know a retry cannot help until someone fixes it.
   if (view?.code === 'CONFIG_MISSING') {
     return {
-      detail: `${view.explanation}${cost}`,
+      detail: `${view.explanation}${nextSentence}${cost}`,
       headline: view.title,
-      nextAction: failed ? jump : undefined,
+      nextAction,
       tone: 'error',
     };
   }
@@ -231,13 +246,21 @@ function failedVerdict(run: VerdictRun, failed: WorkflowStepRecord | null): RunV
   // explained as one.
   if (view && run.isAgentRun === true) {
     return {
-      detail: `${view.explanation}${cost}`,
+      detail: `${view.explanation}${nextSentence}${cost}`,
       headline: view.title,
-      nextAction: failed ? jump : undefined,
+      nextAction,
       tone: 'error',
     };
   }
   const outcome = timedOut ? 'The run timed out' : 'The run failed';
+  if (failed && next) {
+    return {
+      detail: `${outcome} at "${failed.nodeId}" on a problem in the platform's configuration, not in the work itself; the failed-step card shows what was recorded. A re-run fails the same way until it is fixed.${nextSentence}${cost}`,
+      headline: 'Platform configuration problem',
+      nextAction,
+      tone: 'error',
+    };
+  }
   if (failed) {
     return {
       detail: `${outcome}. The latest step recorded as failed is "${failed.nodeId}". The dashboard does not recognise this error, so no cause is stated here; the failed-step card shows what was recorded.${cost}`,
@@ -311,12 +334,15 @@ function successVerdict(run: VerdictRun): RunVerdict {
  * The run page's verdict in plain language, from what the run record says and nothing more.
  * It names a cause only when the recorded error is one the dashboard classifies; otherwise it
  * says so and points at the failed step. `pendingHumanSteps` are the open gates of this run.
+ * `holds` says whether the reader holds a capability; a configuration failure links to the page
+ * that fixes it only for a reader who does, and tells anyone else whom to ask.
  */
 export function deriveRunVerdict(
   run: VerdictRun,
   pendingHumanSteps: readonly PendingHumanStep[] = [],
   /** The clock, injectable so a deadline can be tested. */
-  now: number = Date.now()
+  now: number = Date.now(),
+  holds: (capability: string) => boolean = () => false
 ): RunVerdict {
   switch (run.status) {
     case 'RUNNING':
@@ -332,7 +358,7 @@ export function deriveRunVerdict(
       return successVerdict(run);
     case 'FAILED':
     case 'TIMED_OUT':
-      return failedVerdict(run, findFailedStep(run.status, run.steps));
+      return failedVerdict(run, findFailedStep(run.status, run.steps), holds);
     case 'CANCELLED':
       return {
         detail: `The run was stopped before it finished, so its output may be incomplete.${costSentence(run.costUsdAccrued)}`,

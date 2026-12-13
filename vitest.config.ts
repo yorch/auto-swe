@@ -136,6 +136,10 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/egressPolicy.ts'),
       },
       {
+        find: '@auto-swe/shared/lib/infraErrorHint',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/infraErrorHint.ts'),
+      },
+      {
         find: '@auto-swe/shared/lib/crypto',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/crypto.ts'),
       },
@@ -316,6 +320,10 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/channelTask.ts'),
       },
       {
+        find: '@auto-swe/shared/lib/taskName',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/taskName.ts'),
+      },
+      {
         find: '@auto-swe/shared/lib/ticketId',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/ticketId.ts'),
       },
@@ -374,6 +382,10 @@ export default defineConfig({
       {
         find: '@auto-swe/shared/lib/seedPlaceholder',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/seedPlaceholder.ts'),
+      },
+      {
+        find: '@auto-swe/shared/lib/gitCredentialState',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/gitCredentialState.ts'),
       },
       {
         find: '@auto-swe/shared/lib/ciLogScreen',

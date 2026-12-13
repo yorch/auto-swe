@@ -126,11 +126,11 @@ describe('HumanStepCard approvals', () => {
   it('approve opens a dialog and sends the optional comment', () => {
     render(<HumanStepCard step={approvalStep()} />);
     fireEvent.click(screen.getByRole('button', { name: RESPOND }));
-    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-    expect(mutateAsync).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText('Comment (optional)'), {
+    fireEvent.change(screen.getByLabelText('Note for the requester'), {
       target: { value: 'Ship it' },
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(mutateAsync).not.toHaveBeenCalled();
     fireEvent.click(screen.getAllByRole('button', { name: 'Approve' }).at(-1) as HTMLElement);
     expect(mutateAsync.mock.calls[0][0]).toMatchObject({
       action: 'approve',
@@ -256,14 +256,21 @@ describe('HumanStepCard dialog and responses', () => {
     expect(closeButton()?.disabled).toBe(true);
   });
 
-  it('caps the note and shows how much of it is used', () => {
+  it('does not repeat the note field in the approve dialog, and shows the card note read-only', () => {
     render(<HumanStepCard step={approvalStep()} />);
     fireEvent.click(screen.getByRole('button', { name: RESPOND }));
-    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-    const note = screen.getByLabelText('Comment (optional)') as HTMLTextAreaElement;
+    const note = screen.getByLabelText('Note for the requester') as HTMLTextAreaElement;
     expect(note.maxLength).toBe(2000);
-    fireEvent.change(note, { target: { value: 'abc' } });
-    expect(screen.getByText('3 / 2000')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    // Nothing typed: the dialog only confirms.
+    expect(screen.queryByLabelText('Comment (optional)')).toBeNull();
+    expect(screen.getAllByLabelText('Note for the requester')).toHaveLength(1);
+    expect(screen.queryByTestId('approve-note')).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Cancel' }).at(-1) as HTMLElement);
+    fireEvent.change(note, { target: { value: 'Ship it' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(screen.getByTestId('approve-note').textContent).toBe('Ship it');
+    expect(screen.getAllByLabelText('Note for the requester')).toHaveLength(1);
   });
 
   it('labels a submitted review and shows what was submitted', () => {

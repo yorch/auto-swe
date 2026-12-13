@@ -624,6 +624,35 @@ describe("requireAuth — a person's scoped token", () => {
     expect(errorCode(post.reply)).toBe('INSUFFICIENT_SCOPE');
   });
 
+  it("read refuses an administrator's read, even to an administrator's token", async () => {
+    for (const [url, capability] of [
+      ['/api/v1/platform/audit-log', 'platform.audit.read'],
+      ['/api/v1/platform/security-events', 'platform.audit.read'],
+      ['/api/v1/users', 'platform.users.manage'],
+    ] as const) {
+      const { reply, request } = await call(
+        personToken(['read'], 'ADMIN'),
+        { method: 'GET', url },
+        { capability }
+      );
+      expect(reply.statusCode, url).toBe(403);
+      expect(errorCode(reply)).toBe('SCOPED_TOKEN_NOT_ALLOWED');
+      expect(JSON.stringify(reply.body)).toContain('regular member');
+      expect(request.user).toBeUndefined();
+    }
+  });
+
+  it('read admits a GET without a capability only when it was reviewed as a member read', async () => {
+    const listed = await call(personToken(['read']), { method: 'GET', url: '/api/v1/campaigns' });
+    expect(listed.request.patScopes).toEqual(['read']);
+    // An assistant-readable GET with no capability that the reviewed list does not name.
+    const unlisted = await call(personToken(['read']), {
+      method: 'GET',
+      url: '/api/v1/lessons/stats',
+    });
+    expect(unlisted.reply.statusCode).toBe(403);
+  });
+
   it('read refuses a GET the assistant may not read: a stream, or an unlisted route', async () => {
     for (const url of ['/api/v1/human-steps/stream', '/api/v1/not-a-listed-route']) {
       const { reply } = await call(personToken(['read']), { method: 'GET', url });
@@ -645,6 +674,51 @@ describe("requireAuth — a person's scoped token", () => {
     expect(reply.statusCode).toBe(403);
     expect(reply.body).toMatchObject({
       error: { code: 'FORBIDDEN', missing: 'platform.users.manage' },
+    });
+  });
+
+  it("an administrator's scoped token acts without platform-admin standing", async () => {
+    const { reply, request } = await call(personToken(['read'], 'ADMIN'), {
+      method: 'GET',
+      url: '/api/v1/campaigns',
+    });
+    expect(reply.statusCode).toBeUndefined();
+    expect(request.user).toMatchObject({ role: 'USER', sub: 'user-7' });
+    expect(request.patScopes).toEqual(['read']);
+  });
+
+  it("an administrator's unscoped token keeps platform-admin standing", async () => {
+    const { reply, request } = await call(personToken([], 'ADMIN'), {
+      method: 'GET',
+      url: '/api/v1/campaigns',
+    });
+    expect(reply.statusCode).toBeUndefined();
+    expect(request.user).toMatchObject({ role: 'ADMIN', sub: 'user-7' });
+    expect(request.patScopes).toBeUndefined();
+  });
+
+  it("an administrator's scoped token does not pass a team capability on a team they are not in", async () => {
+    const request = makeRequest({
+      authorization: 'Bearer ats_person',
+      method: 'GET',
+      params: { id: TEAM_ID },
+      prisma: {
+        ...resolverPrisma({}),
+        apiToken: {
+          findUnique: vi.fn().mockResolvedValue(personToken(['read'], 'ADMIN')),
+          update: vi.fn().mockResolvedValue({}),
+        },
+      },
+      url: '/api/v1/teams/:id/members',
+    });
+    const reply = makeReply();
+    await requireAuth({ capability: 'team.members.read', team: { param: 'id' } })(
+      request,
+      reply as unknown as FastifyReply
+    );
+    expect(reply.statusCode).toBe(403);
+    expect(reply.body).toMatchObject({
+      error: { code: 'FORBIDDEN', missing: 'team.members.read' },
     });
   });
 

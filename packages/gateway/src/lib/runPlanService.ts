@@ -49,6 +49,11 @@ import {
 } from '@auto-swe/shared/workflow/runPlan';
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply } from 'fastify';
 import { launchableAgentKeys } from './launchableAgents.js';
+import {
+  loadLaunchPreflight,
+  type PreflightAudience,
+  templateRunPreflightTarget,
+} from './launchPreflight.js';
 import { validateRunConnection } from './runConnection.js';
 import { runProvenance } from './runProvenance.js';
 import { launchTrackedWorkflow } from './workflowLaunch.js';
@@ -157,6 +162,8 @@ export interface PlanRefusal {
   status: number;
   code: string;
   message: string;
+  /** Sent as `error.details`: the issues of a `PREFLIGHT_FAILED` refusal. */
+  details?: unknown;
 }
 
 export const refuse = (status: number, code: string, message: string): PlanRefusal => ({
@@ -199,6 +206,8 @@ export interface RunPlanServiceDeps {
   log?: FastifyBaseLogger | undefined;
   now?: () => Date;
   quotas?: RunPlanQuotaPolicy;
+  /** Who reads a launch preflight refusal (`preflightAudienceFor`); unset reads as a member. */
+  preflightAudience?: () => Promise<PreflightAudience>;
 }
 
 export interface RunPlanLaunchDeps extends RunPlanServiceDeps {
@@ -1046,6 +1055,27 @@ export async function launchApprovedPlan(
   }
   if (repository.repo.teamId !== plan.teamId) {
     return refuse(409, 'PLAN_REPOSITORY_CHANGED', 'The repository changed teams since approval');
+  }
+  // The run clones the repository as the approver: one it is certain to fail on (the seeded
+  // placeholder, no usable GitHub credential) is refused before anything starts, and the approval
+  // is returned to PENDING like any other refused launch.
+  const preflight = await loadLaunchPreflight(deps.prisma, {
+    audience: deps.preflightAudience ?? (async () => 'member'),
+    launcherId: actor.sub,
+    ...(await templateRunPreflightTarget(deps.prisma, {
+      connectionId: plan.connectionId,
+      workspaceProvider: 'git_repo',
+    })),
+  });
+  if (preflight.blocking.length > 0) {
+    return {
+      ...refuse(
+        422,
+        'PREFLIGHT_FAILED',
+        `This run cannot succeed: ${preflight.blocking.map((issue) => issue.message).join(' ')}`
+      ),
+      details: { issues: preflight.blocking, warnings: preflight.warnings },
+    };
   }
   const template = await loadPlannedRunTemplate(deps);
   if (!template?.activeVersion) {

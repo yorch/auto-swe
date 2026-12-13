@@ -98,6 +98,19 @@ export function SetupReadiness({
                   {readinessSummary(item, data).map((line) => (
                     <p key={line}>{line}</p>
                   ))}
+                  {item.hint && !item.ok && item.detail && (
+                    <details className="mt-1">
+                      <summary
+                        className={cn(
+                          'w-fit cursor-pointer rounded-sm hover:text-paper-100',
+                          FOCUS_RING
+                        )}
+                      >
+                        Details
+                      </summary>
+                      <p className="mt-1 break-words font-mono">{item.detail}</p>
+                    </details>
+                  )}
                   {item.id === 'credentials' && !item.ok && (
                     <details className="mt-1">
                       <summary

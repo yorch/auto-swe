@@ -82,6 +82,17 @@ export function actorOf(request: FastifyRequest) {
   return userActor(request.user);
 }
 
+/**
+ * Whether this request came with a scoped personal access token and `capability` is platform-scoped.
+ * Such a token covers only what a regular member could do (`patScopes.ts`), so it never exercises
+ * an administrator's capability, whatever its owner holds — in a route's own check or a handler's.
+ */
+function scopedTokenBarred(request: FastifyRequest, capability: CapabilityKey): boolean {
+  return (request.patScopes?.length ?? 0) > 0 && CATALOG[capability].scope === 'platform';
+}
+
+const SCOPED_TOKEN_REASON = 'a scoped personal access token does not carry platform capabilities';
+
 async function evaluate(
   request: FastifyRequest,
   capability: CapabilityKey,
@@ -92,7 +103,10 @@ async function evaluate(
   let hit = state.cache.get(cacheKey);
   if (!hit) {
     const standing = await loadStanding(request.server.prisma, actorOf(request), resource);
-    hit = { decision: decide(standing, capability, resource), standing };
+    const decision: Decision = scopedTokenBarred(request, capability)
+      ? { allowed: false, code: 'FORBIDDEN', missing: capability, reason: SCOPED_TOKEN_REASON }
+      : decide(standing, capability, resource);
+    hit = { decision, standing };
     state.cache.set(cacheKey, hit);
   }
   if (hit.decision.allowed) {
@@ -123,7 +137,9 @@ export async function heldScope(
   request: FastifyRequest,
   capability: CapabilityKey
 ): Promise<HeldScope> {
-  const held = await loadHeldScope(request.server.prisma, actorOf(request), capability);
+  const held = scopedTokenBarred(request, capability)
+    ? { all: false, orgIds: [], teamIds: [] }
+    : await loadHeldScope(request.server.prisma, actorOf(request), capability);
   // A scope applied to a list is the check: it is declared like any other.
   recordAllowed(request, capability);
   return held;

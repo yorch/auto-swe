@@ -14,9 +14,11 @@ import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@auto-swe/shared/lib/systemConfig', () => ({
+  // A platform PAT, as a configured deployment has: launch preflight refuses a run with none.
   resolveGitHubConfig: vi.fn(async () => ({
     apiUrl: 'https://api.github.com',
     baseUrl: 'https://github.com',
+    token: 'ghp_test',
   })),
   resolveWorkflowDefaults: vi.fn(async () => ({ branchPrefix: 'auto' })),
 }));

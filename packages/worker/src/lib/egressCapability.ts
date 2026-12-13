@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { PrismaClient } from '@auto-swe/shared';
 import type { WorkerEgressReport } from '@auto-swe/shared/lib/egressPolicy';
-import { resolveWorkspaceInfra } from '@auto-swe/shared/lib/systemConfig';
+import {
+  type WorkerGitHubEnvReport,
+  workerGitHubEnvReport,
+} from '@auto-swe/shared/lib/gitCredentialState';
+import { resolveGitHubConfig, resolveWorkspaceInfra } from '@auto-swe/shared/lib/systemConfig';
 import { workspaceBackend } from './workspaceBackend/index.js';
 import type { WorkspaceBackend } from './workspaceBackend/types.js';
 
@@ -67,21 +71,67 @@ export async function probeEgressCapability(
   return result;
 }
 
+/** A worker whose environment supplies no GitHub credential. */
+const NO_GITHUB_ENV: WorkerGitHubEnvReport = {
+  githubApiHost: null,
+  githubEnvApp: false,
+  githubEnvAppInstallation: false,
+  githubEnvToken: false,
+};
+
+/**
+ * Which GitHub credential this worker's environment supplies, for the gateway's launch
+ * preflight: presence flags and the instance API host, never the credential itself.
+ */
+export async function probeGitHubEnvCredential(
+  env: Record<string, string | undefined> = process.env
+): Promise<WorkerGitHubEnvReport> {
+  try {
+    const { apiUrl } = await resolveGitHubConfig();
+    return workerGitHubEnvReport(env, apiUrl);
+  } catch (error) {
+    // Advisory: without a report the gateway judges only its own configuration.
+    console.warn(
+      'Could not resolve the GitHub API URL to report the environment credential:',
+      error
+    );
+    return NO_GITHUB_ENV;
+  }
+}
+
+/**
+ * The worker's heartbeat row: written at start-up, refreshed every 10 minutes, deleted on a clean
+ * shutdown. It carries the egress capability and the environment GitHub credential report, both
+ * rewritten on every refresh. On start-up the worker also clears the GitHub report of every
+ * earlier row of its own host and task queue: a restarted worker without the credential must not
+ * leave its predecessor's report counting until it ages out. A live peer on the same host and
+ * queue restores its own report at its next refresh.
+ */
 export async function startEgressReporting(
   prisma: PrismaClient,
   capability: Awaited<ReturnType<typeof probeEgressCapability>>,
-  taskQueue: string
+  taskQueue: string,
+  github: WorkerGitHubEnvReport = NO_GITHUB_ENV
 ) {
-  const id = `${hostname()}:${taskQueue}:${process.pid}:${randomUUID()}`;
+  const prefix = `${hostname()}:${taskQueue}:`;
+  const id = `${prefix}${process.pid}:${randomUUID()}`;
   const report = async () => {
     const reportedAt = new Date();
     await prisma.workerEgressCapability.upsert({
-      create: { id, ...capability, reportedAt },
-      update: { reportedAt },
+      create: { id, ...capability, ...github, reportedAt },
+      update: { ...github, reportedAt },
       where: { id },
     });
   };
   await report();
+  try {
+    await prisma.workerEgressCapability.updateMany({
+      data: NO_GITHUB_ENV,
+      where: { id: { not: id, startsWith: prefix } },
+    });
+  } catch (error) {
+    console.warn('Could not clear earlier GitHub credential reports of this host:', error);
+  }
   let pending = Promise.resolve();
   const timer = setInterval(() => {
     pending = pending

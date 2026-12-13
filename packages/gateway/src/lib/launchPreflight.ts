@@ -1,15 +1,19 @@
 import {
-  CredentialUnreadableError,
-  resolveUserCredential,
-  resolveUserCredentialPolicy,
-} from '@auto-swe/shared/lib/connectionCredential';
-import { resolvePlatformCredential } from '@auto-swe/shared/lib/githubHostCredential';
-import { hostKey, isGitHubRepository } from '@auto-swe/shared/lib/githubHostScope';
+  type GitCredentialState,
+  missingGitCredentialMessage,
+  PREFLIGHT_REPOSITORY_SELECT,
+  type PreflightRepository,
+  platformTokenConfigured,
+  resolveGitCredentialState,
+} from '@auto-swe/shared/lib/gitCredentialState';
 import { isSeedPlaceholderRepository } from '@auto-swe/shared/lib/seedPlaceholder';
-import { type ResolvedGitHubConfig, resolveGitHubConfig } from '@auto-swe/shared/lib/systemConfig';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { can } from './authz.js';
 import { sendError } from './httpErrors.js';
+
+// The credential lookup lives in shared so the worker's scheduled-fire check reads it the same way.
+export type { GitCredentialState, PreflightRepository };
+export { PREFLIGHT_REPOSITORY_SELECT, platformTokenConfigured, resolveGitCredentialState };
 
 /**
  * Launch preflight: refuse a run that is certain to fail before it starts, instead of letting it
@@ -20,8 +24,9 @@ import { sendError } from './httpErrors.js';
  * A run that does not touch a repository is never judged on repository conditions.
  *
  * {@link evaluateLaunchPreflight} is the pure decision over facts; {@link loadLaunchPreflight}
- * gathers the facts the same way the worker will meet them (`resolvePlatformCredential`, the
- * launcher's saved token through `resolveUserCredential`).
+ * gathers the facts the same way the worker will meet them (`resolveGitCredentialState` in
+ * `@auto-swe/shared/lib/gitCredentialState`: `resolvePlatformCredential`, then the launcher's saved
+ * token through `resolveUserCredential`).
  */
 
 /** Stable codes: clients branch on these, never on the message. */
@@ -46,49 +51,14 @@ export interface PreflightIssue {
   action: string;
   /** The dashboard page that fixes it, set only for a caller who can open that page. */
   href?: string;
+  /** The repository the issue is about, set when one launch names several. */
+  repositoryId?: string;
 }
 
 export interface PreflightResult {
   blocking: PreflightIssue[];
   warnings: PreflightIssue[];
 }
-
-/** The columns of the target connection the preflight reads. */
-export interface PreflightRepository {
-  id: string;
-  type: string;
-  organizationName: string | null;
-  repoName: string | null;
-  scmProvider: string;
-  githubUrl: string | null;
-  githubApiUrl: string | null;
-  installation: { host: string; installationId: string } | null;
-}
-
-/** Whether a run on the repository will hold a credential it can clone and push with. */
-export type GitCredentialState =
-  /** The platform credential for the host, or the launcher's own saved token, is usable. */
-  | { kind: 'available'; source: 'platform' | 'launcher' }
-  /** Nothing the run could use: the worker would fail at its first git or GitHub call. */
-  | {
-      kind: 'missing';
-      reason:
-        | 'not-configured'
-        | 'host-without-credential'
-        | 'host-misconfigured'
-        | 'installation-host-mismatch';
-      /** The repository's host, for the message. */
-      host: string;
-      /** Whether the launcher could instead save their own token (`github.userCredentialsEnabled`). */
-      userCredentialsEnabled: boolean;
-    }
-  /** The lookup could not be completed; nothing certain can be said. */
-  | { kind: 'unknown'; reason: 'launcher-token-unreadable' | 'lookup-failed' }
-  /**
-   * Not a GitHub repository (`scmProvider`): GitHub credentials do not apply, and this check
-   * does not judge another provider's.
-   */
-  | { kind: 'not-applicable' };
 
 /** Who reads the issues: the fixer of the configuration, or someone who has to ask one. */
 export type PreflightAudience = 'integrations-admin' | 'member';
@@ -111,13 +81,7 @@ function credentialIssue(
   state: Extract<GitCredentialState, { kind: 'missing' }>,
   audience: PreflightAudience
 ): PreflightIssue {
-  const message = {
-    'host-misconfigured':
-      "The repository's web URL and API URL are on different hosts, so no GitHub credential can be attached to it.",
-    'host-without-credential': `No GitHub credential is configured for ${state.host}, the host this repository is on.`,
-    'installation-host-mismatch': `The repository's GitHub App installation is recorded for a different host than ${state.host}.`,
-    'not-configured': `No GitHub token or GitHub App installation is configured for ${state.host}, so the run could not clone the repository.`,
-  }[state.reason];
+  const message = missingGitCredentialMessage(state);
   // A saved personal token is no way round a repository whose own URLs are inconsistent: the
   // worker refuses it before looking at any token.
   const ownToken = state.userCredentialsEnabled && state.reason !== 'host-misconfigured';
@@ -190,109 +154,6 @@ export function evaluateLaunchPreflight(facts: PreflightFacts): PreflightResult 
 }
 
 /**
- * Whether the platform credential set can produce a token without asking GitHub: the same
- * branch `resolveGitHubToken` takes (`authMode`, App fully configured, an installation id),
- * minus the network call. A configured App whose mint later fails is not judged here.
- */
-export function platformTokenConfigured(
-  config: Pick<
-    ResolvedGitHubConfig,
-    'appId' | 'appInstallationId' | 'appPrivateKey' | 'authMode' | 'token'
-  >,
-  repoInstallationId: string | null
-): boolean {
-  const mode = config.authMode ?? 'auto';
-  const installationId = repoInstallationId ?? config.appInstallationId;
-  const appConfigured =
-    Boolean(config.appId) && Boolean(config.appPrivateKey) && Boolean(installationId);
-  const useApp = mode === 'app' || (mode === 'auto' && appConfigured);
-  return useApp ? Boolean(installationId) : Boolean(config.token);
-}
-
-/**
- * The credential a run on `repo` would hold, decided in the worker's order (`runToken` in the
- * worker's GitHub SCM client): inconsistent URLs refuse everything; the launcher's own saved token
- * wins; otherwise the platform credential for the repository's host. Never throws: a failed lookup
- * is `unknown`.
- */
-export async function resolveGitCredentialState(
-  prisma: FastifyInstance['prisma'],
-  repo: PreflightRepository,
-  launcherId: string | null
-): Promise<GitCredentialState> {
-  if (!isGitHubRepository(repo)) {
-    return { kind: 'not-applicable' };
-  }
-  try {
-    const ghConfig = await resolveGitHubConfig();
-    const credential = await resolvePlatformCredential(
-      {
-        apiUrl: repo.githubApiUrl,
-        baseUrl: repo.githubUrl,
-        installationHost: repo.installation?.host ?? null,
-        installationId: repo.installation?.installationId ?? null,
-        scmProvider: repo.scmProvider,
-      },
-      ghConfig
-    );
-    if (credential.scope === 'scm-provider') {
-      return { kind: 'not-applicable' };
-    }
-    const host = hostKey(repo.githubUrl ?? repo.githubApiUrl ?? ghConfig.baseUrl);
-    if (credential.scope === 'misconfigured') {
-      return { host, kind: 'missing', reason: 'host-misconfigured', userCredentialsEnabled: false };
-    }
-    if (
-      (credential.scope === 'instance' || credential.scope === 'host') &&
-      platformTokenConfigured(credential.config, repo.installation?.installationId ?? null)
-    ) {
-      return { kind: 'available', source: 'platform' };
-    }
-    if (launcherId) {
-      try {
-        if (await resolveUserCredential(prisma, { connectionId: repo.id, userId: launcherId })) {
-          return { kind: 'available', source: 'launcher' };
-        }
-      } catch (err) {
-        return {
-          kind: 'unknown',
-          reason:
-            err instanceof CredentialUnreadableError
-              ? 'launcher-token-unreadable'
-              : 'lookup-failed',
-        };
-      }
-    }
-    const { enabled } = await resolveUserCredentialPolicy();
-    return {
-      host,
-      kind: 'missing',
-      reason:
-        credential.scope === 'mismatch'
-          ? 'host-without-credential'
-          : credential.scope === 'installation-mismatch'
-            ? 'installation-host-mismatch'
-            : 'not-configured',
-      userCredentialsEnabled: enabled,
-    };
-  } catch {
-    return { kind: 'unknown', reason: 'lookup-failed' };
-  }
-}
-
-/** The connection columns {@link PreflightRepository} names, as a Prisma `select`. */
-export const PREFLIGHT_REPOSITORY_SELECT = {
-  githubApiUrl: true,
-  githubUrl: true,
-  id: true,
-  installation: { select: { host: true, installationId: true } },
-  organizationName: true,
-  repoName: true,
-  scmProvider: true,
-  type: true,
-} as const;
-
-/**
  * Whether a template run clones its target, and the target if so: a template on the git
  * workspace (`git_repo`, or none declared, which is the git workspace) whose `connectionId` is a
  * `git_repo` connection. A document, tracker, record or API-only run, and a run with no
@@ -345,6 +206,55 @@ export async function loadLaunchPreflight(
   }
   const audience = await input.audience();
   return audience === 'member' ? first : evaluateLaunchPreflight({ ...facts, audience });
+}
+
+/**
+ * The preflight of a launch that starts one run on each of several repositories (an epic, a
+ * campaign): every repository is judged as its own run would be, and each issue names its
+ * repository, in its message and in `repositoryId`, so one answer lists every repository to fix.
+ */
+export async function loadRepositoriesPreflight(
+  prisma: FastifyInstance['prisma'],
+  input: {
+    repositories: PreflightRepository[];
+    launcherId: string | null;
+    audience: () => Promise<PreflightAudience>;
+  }
+): Promise<PreflightResult> {
+  let asked: Promise<PreflightAudience> | null = null;
+  const audience = () => {
+    asked ??= input.audience();
+    return asked;
+  };
+  const merged: PreflightResult = { blocking: [], warnings: [] };
+  for (const repository of input.repositories) {
+    const result = await loadLaunchPreflight(prisma, {
+      audience,
+      launcherId: input.launcherId,
+      needsRepository: true,
+      repository,
+    });
+    const label = `${repository.organizationName ?? '?'}/${repository.repoName ?? repository.id}`;
+    const named = (issue: PreflightIssue): PreflightIssue => ({
+      ...issue,
+      message: `${label}: ${issue.message}`,
+      repositoryId: repository.id,
+    });
+    merged.blocking.push(...result.blocking.map(named));
+    merged.warnings.push(...result.warnings.map(named));
+  }
+  return merged;
+}
+
+/**
+ * Why an unattended launch (a schedule's fire, an automation, a campaign's child) is skipped, in
+ * one line for the record a person reads later; null when nothing blocks it. Warnings never skip.
+ */
+export function preflightSkipReason(result: PreflightResult): string | null {
+  if (result.blocking.length === 0) {
+    return null;
+  }
+  return `launch preflight: ${result.blocking.map((issue) => issue.message).join(' ')}`;
 }
 
 /** The audience for a request: whoever holds `platform.integrations.manage` can fix GitHub access. */

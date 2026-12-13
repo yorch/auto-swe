@@ -26,6 +26,7 @@ import { mcpWriteAuditHook, mcpWriteBegin } from '../lib/mcpWriteGuard.js';
 import { isOrgMember } from '../lib/orgAccess.js';
 import { asPlatformAdmin } from '../lib/platformAdminScope.js';
 import { reachableConnections } from '../lib/tenantScope.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { requireAuth, requireCaller, requireUser } from '../plugins/auth.js';
 
 /**
@@ -46,6 +47,11 @@ const RepoContextQuery = z.object({
 });
 
 const RerunParams = z.object({ workRequestId: z.string().uuid() });
+const RerunBody = z
+  .object({ instructions: z.string().trim().max(4000).optional() })
+  .strict()
+  .nullish();
+const StrictCreateAgentRunBody = CreateAgentRunBody.strict();
 
 function error(reply: FastifyReply, status: number, code: string, message: string) {
   return sendError(reply, status, code, message);
@@ -311,8 +317,11 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
       config: { mcpScope: 'write', serviceScopes: ['runs:agent'] },
       onRequest: requireAuth(),
       onSend: mcpWriteAuditHook,
-      preValidation: mcpWriteBegin('start_agent_run'),
-      schema: { body: CreateAgentRunBody, headers: IdempotencyHeaderSchema },
+      preValidation: [
+        mcpWriteBegin('start_agent_run'),
+        rejectUnknownFields(StrictCreateAgentRunBody),
+      ],
+      schema: { body: StrictCreateAgentRunBody, headers: IdempotencyHeaderSchema },
     },
     async (request, reply) => {
       const caller = requireCaller(request);
@@ -344,8 +353,9 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
     '/:workRequestId/rerun',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(RerunBody),
       schema: {
-        body: z.object({ instructions: z.string().trim().max(4000).optional() }).nullish(),
+        body: RerunBody,
         headers: IdempotencyHeaderSchema,
         params: RerunParams,
       },

@@ -4,6 +4,7 @@ import {
   loadCoverageInput,
 } from '@auto-swe/shared/lib/credentialCoverage';
 import { deploymentAgentRequirements } from '@auto-swe/shared/lib/deploymentAgents';
+import { classifyInfraError, type InfraErrorHint } from '@auto-swe/shared/lib/infraErrorHint';
 import { SEED_PLACEHOLDER_REPO } from '@auto-swe/shared/lib/seedPlaceholder';
 import { resolveGitHubConfig } from '@auto-swe/shared/lib/systemConfig';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
@@ -38,7 +39,10 @@ export interface ReadinessItem {
   id: 'credentials' | 'embeddings' | 'github' | 'connections' | 'egress';
   label: string;
   ok: boolean;
+  /** The raw text; pages show it behind a "Details" disclosure. */
   detail: string;
+  /** A plain-language reading of `detail` when the item failed on an infrastructure error. */
+  hint?: InfraErrorHint;
   href: string;
 }
 
@@ -81,8 +85,20 @@ export const readinessRoutes: FastifyPluginAsync = async (fastify) => {
     // them is left without a usable credential.
     const usedBy = new Map<string, Set<string>>();
     const uncovered = new Set<string>();
+    // A persona that inherits its model calls the provider of the agent it inherits from, so it
+    // counts here too; otherwise this card names fewer agents than the credential it rests on.
+    const globalByKey = new Map(globalAgents.map((a) => [a.key, a]));
+    const specOf = (agent: (typeof globalAgents)[number]): string | null => {
+      let source: (typeof globalAgents)[number] | undefined = agent;
+      const seen = new Set<string>();
+      while (source && !source.modelSpec && source.inheritsModelFrom && !seen.has(source.key)) {
+        seen.add(source.key);
+        source = globalByKey.get(source.inheritsModelFrom);
+      }
+      return source?.modelSpec ?? null;
+    };
     for (const agent of globalAgents) {
-      const provider = providerOf(agent.modelSpec);
+      const provider = providerOf(specOf(agent));
       if (provider) {
         usedBy.set(provider, (usedBy.get(provider) ?? new Set()).add(agent.key));
       }
@@ -129,6 +145,9 @@ export const readinessRoutes: FastifyPluginAsync = async (fastify) => {
     const items: ReadinessItem[] = [
       {
         detail: egress.detail,
+        ...(!egress.ok && classifyInfraError(egress.detail)
+          ? { hint: classifyInfraError(egress.detail) as InfraErrorHint }
+          : {}),
         href: '/admin/platform-settings#group-workspace',
         id: 'egress',
         informational: egress.reports.length === 0,

@@ -50,7 +50,7 @@ function TokenStatus({ revoked, expired }: { revoked: boolean; expired: boolean 
 
 /** What each scope admits, always within what the token's owner may do. */
 const SCOPE_HINTS: Record<PersonalTokenScope, string> = {
-  read: 'Read what you can see: runs, templates, teams and the rest of the API’s plain reads. No token or secret listings',
+  read: 'Read what a team member can see: runs, templates, teams and the rest of the API’s plain reads. No administration pages, token or secret listings, even on an administrator’s token',
   'runs:agent': 'Start agent runs, and orchestrations, with any prompt you could give',
   'runs:cancel': 'Cancel runs you may cancel',
   'runs:launch': 'Launch workflow templates you may launch',

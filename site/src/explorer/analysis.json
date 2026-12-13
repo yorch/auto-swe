@@ -8238,7 +8238,7 @@
     {
       "body": "A detected stack picks gate and test commands for one target directory and, where the deployer configured one, that stack’s workspace image; a layout that does not resolve to one place, or a stack with no image set, falls back.",
       "category": "Isolation",
-      "detail": "A repository’s workspace image is its executor image (only a platform ADMIN may set one), else the deployer’s WORKSPACE_IMAGE_PYTHON, WORKSPACE_IMAGE_JVM or WORKSPACE_IMAGE_GO for its target’s stack, else WORKSPACE_IMAGE (node:24-alpine unless set). Detection records a suggested Dockerfile but builds no image, so a Python, JVM or Go repository on a deployment with no image for its stack gets its stack’s commands with no toolchain to run them: its gates fail, and the TDD loop stops at the first test run that cannot find the runner. A run does not pin its detection: each activity reads the repository’s stored detection when it runs, so a scheduled scan that lands mid-run can move later steps to another image or directory. The target is the root whenever it has a stack signal, so a polyglot root is served as its Node side only; otherwise one directory is chosen only when it is the only signalled one in a complete listing, so a repository whose real build is a root file detection does not read (a Makefile, say) beside one nested package.json is targeted at that directory. Several signalled directories and no root signal leave every stack-default gate unconfigured and the workspace on the default image, and a truncated listing (the provider’s tree, or more than 50 signalled directories) with no root signal keeps the built-in yarn commands. A Node component’s manager comes from its lockfile names alone. A Python target has no default lint, typecheck or build, Yarn Classic no default vulnerability scan, and the package-registry proxy serves npm only, so another ecosystem’s private registry is not fronted. Eval cases pick their own pinned image from the stack they name.",
+      "detail": "A repository’s workspace image is its executor image (only a platform ADMIN may set one), else the deployer’s WORKSPACE_IMAGE_PYTHON, WORKSPACE_IMAGE_JVM or WORKSPACE_IMAGE_GO for its target’s stack, else WORKSPACE_IMAGE (the published executor-node image unless set). Detection records a suggested Dockerfile but builds no image, so a Python, JVM or Go repository on a deployment with no image for its stack gets its stack’s commands with no toolchain to run them: its gates fail, and the TDD loop stops at the first test run that cannot find the runner. A run does not pin its detection: each activity reads the repository’s stored detection when it runs, so a scheduled scan that lands mid-run can move later steps to another image or directory. The target is the root whenever it has a stack signal, so a polyglot root is served as its Node side only; otherwise one directory is chosen only when it is the only signalled one in a complete listing, so a repository whose real build is a root file detection does not read (a Makefile, say) beside one nested package.json is targeted at that directory. Several signalled directories and no root signal leave every stack-default gate unconfigured and the workspace on the default image, and a truncated listing (the provider’s tree, or more than 50 signalled directories) with no root signal keeps the built-in yarn commands. A Node component’s manager comes from its lockfile names alone. A Python target has no default lint, typecheck or build, Yarn Classic no default vulnerability scan, and the package-registry proxy serves npm only, so another ecosystem’s private registry is not fronted. Eval cases pick their own pinned image from the stack they name.",
       "id": "multiStackBounds",
       "refs": [
         "executorImageFor",
@@ -17524,12 +17524,12 @@
       "title": "WORKSPACE_IMAGE_PYTHON, _JVM and _GO are read from the environment; unset means none"
     },
     {
-      "anchor": "image: validatedEnv('WORKSPACE_IMAGE', 'node:24-alpine', DOCKER_IMAGE_REF_RE, IMAGE_HINT),",
-      "before": 0,
+      "anchor": "      DEFAULT_WORKSPACE_IMAGE,",
+      "before": 2,
       "id": "workspaceImageDefault",
-      "lines": 1,
+      "lines": 5,
       "path": "packages/shared/src/lib/systemConfig.ts",
-      "title": "WORKSPACE_IMAGE defaults to node:24-alpine"
+      "title": "WORKSPACE_IMAGE defaults to the published executor-node image"
     },
     {
       "anchor": "for (const name of ['WORKSPACE_IMAGE_PYTHON', 'WORKSPACE_IMAGE_JVM', 'WORKSPACE_IMAGE_GO']) {",
@@ -18084,10 +18084,10 @@
       "title": "A bridged agent-run launch passes the MCP write guards, then the delivery-mode allowlist"
     },
     {
-      "anchor": "preValidation: mcpWriteBegin('start_agent_run'),",
-      "before": 6,
+      "anchor": "mcpWriteBegin('start_agent_run'),",
+      "before": 7,
       "id": "agentRunMcpRoute",
-      "lines": 10,
+      "lines": 12,
       "path": "packages/gateway/src/routes/agentRuns.ts",
       "title": "POST /agent-runs is reachable from MCP with the write scope, and audited as start_agent_run"
     },

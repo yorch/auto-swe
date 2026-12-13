@@ -217,6 +217,7 @@ export function TeamMembersPanel({ team: summary }: { team: TeamSummary }) {
                           })
                         }
                         ariaLabel={`Team role for ${m.user.email ?? 'member'}`}
+                        className="w-44"
                         confirm={(from, to) =>
                           teamRoleRank(to) > teamRoleRank(from) && teamRoleRank(to) > 0
                             ? {

@@ -338,6 +338,8 @@ export class AgentTracer {
       orgId?: string;
       /** The in-app assistant reply whose turn wrote these rows. */
       assistantMessageId?: string;
+      /** The offline eval run whose harness wrote these rows (`withEvalRunTraces`). */
+      evalRunId?: string;
     },
     nodeId: string,
     agentKey: string,
@@ -366,6 +368,7 @@ export class AgentTracer {
           createdAt: r.createdAt,
           durationMs: r.durationMs,
           error: r.error ?? null,
+          evalRunId: ids.evalRunId ?? null,
           id: r.id,
           inputJson: r.inputJson as object | undefined,
           inputTokens: r.inputTokens ?? null,

@@ -1,6 +1,7 @@
 'use client';
 
 import { DEFAULT_BRIEF_INPUT_SCHEMA, isInputSchema } from '@auto-swe/shared/lib/inputSchema';
+import { defaultTaskName } from '@auto-swe/shared/lib/taskName';
 import { workflowPresentation } from '@auto-swe/shared/lib/workflowCatalog';
 import {
   getWorkspaceProviderMetadata,
@@ -36,20 +37,25 @@ import { type TicketPreview, useTicketPreview } from '@/hooks/useTicketPreview';
 import {
   describeLaunchError,
   egressPolicyFor,
-  NETWORK_ACCESS_HINT,
   NETWORK_ACCESS_OPTIONS,
   type NetworkAccess,
+  networkAccessHint,
   parseNetworkAccess,
 } from '@/lib/agentRun';
 import { ApiError } from '@/lib/api';
 import { connectionLabel } from '@/lib/connectionDisplay';
 import { errMsg } from '@/lib/errors';
+import { budgetTierLabel, DEFAULT_BUDGET_TIER } from '@/lib/govLabels';
 import { preflightRefusal } from '@/lib/launchPreflight';
-import { pickSampleField, WORKFLOW_SAMPLE } from '@/lib/sampleTasks';
+import {
+  pickSampleField,
+  SAMPLE_TICKET_ID,
+  WORKFLOW_SAMPLE,
+  workflowSampleText,
+} from '@/lib/sampleTasks';
 import {
   applyTicketErrors,
   DESCRIPTION_HINT_WITH_TICKET,
-  defaultTaskName,
   submitPayload,
   TASK_NAME_HINT,
   TRACKER_UNREACHABLE,
@@ -167,6 +173,8 @@ export function WorkflowLaunchForm({
   const preflightBlocked = (preflight.data?.blocking.length ?? 0) > 0;
   const unchanged = failure?.runAnyway ? failure : null;
   const sampleField = pickSampleField(schema);
+  // A workflow that asks for a ticket id gets the sample's placeholder one, so it can be reviewed.
+  const sampleTicket = schema?.properties.ticketId?.type === 'string';
   const preview = useTicketPreview();
   const [previewKey, setPreviewKey] = useState('');
   const ticketIdValue = typeof payload.ticketId === 'string' ? payload.ticketId : '';
@@ -195,6 +203,9 @@ export function WorkflowLaunchForm({
   const schemaHasConnection = Object.entries(schema?.properties ?? {}).some(
     ([key, prop]) => key === 'connectionId' && prop.type === 'connection'
   );
+  // Only a git_repo workspace (the default when none is declared) clones a repository, so only
+  // there is the repository's git host a reachable destination under Blocked.
+  const clonesRepository = !template.workspaceProvider || template.workspaceProvider === 'git_repo';
   const needsConnection = providerConnectionTypes.length > 0 && !schemaHasConnection;
   const connectionError =
     needsConnection && !payload.connectionId ? 'Choose a connection to run against' : undefined;
@@ -324,11 +335,24 @@ export function WorkflowLaunchForm({
                 label: 'Workflow',
                 value: `${template.name} · active version ${template.activeVersion}`,
               },
-              ...Object.entries(payload).map(([key, value]) => ({
-                label: fieldLabel(key),
-                multiline: true,
-                value: displayValue(key, value),
-              })),
+              ...Object.entries(payload).flatMap(([key, value]) => {
+                if (value === '' || value == null) {
+                  // An unchosen budget runs on the tier the gateway defaults to; any other
+                  // optional field left empty is not part of the request, so it has no row.
+                  return key === 'budget'
+                    ? [
+                        {
+                          label: fieldLabel(key),
+                          multiline: true,
+                          value: `${budgetTierLabel(DEFAULT_BUDGET_TIER)} (default)`,
+                        },
+                      ]
+                    : [];
+                }
+                return [
+                  { label: fieldLabel(key), multiline: true, value: displayValue(key, value) },
+                ];
+              }),
               {
                 label: 'Network access',
                 value: NETWORK_ACCESS_OPTIONS.find((option) => option.value === networkAccess)
@@ -373,11 +397,19 @@ export function WorkflowLaunchForm({
         <>
           {sampleField && (
             <SampleTaskButton
-              blocked={label.trim() !== '' || hasText(payload[sampleField])}
-              caption={`Fills in the task name and the “${fieldLabel(sampleField)}” field with a small documentation request. Other fields stay as they are.`}
+              blocked={
+                label.trim() !== '' ||
+                hasText(payload[sampleField]) ||
+                (sampleTicket && hasText(payload.ticketId))
+              }
+              caption={`Fills in the task name${sampleTicket ? `, the ticket ID (${SAMPLE_TICKET_ID})` : ''} and the “${fieldLabel(sampleField)}” field with a small ${sampleField === 'brief' ? 'product brief' : 'documentation request'}. You still choose the connections and any other fields.`}
               onFill={() => {
                 setLabel(WORKFLOW_SAMPLE.label);
-                setPayload((prev) => ({ ...prev, [sampleField]: WORKFLOW_SAMPLE.text }));
+                setPayload((prev) => ({
+                  ...prev,
+                  ...(sampleTicket ? { ticketId: SAMPLE_TICKET_ID } : {}),
+                  [sampleField]: workflowSampleText(sampleField),
+                }));
               }}
             />
           )}
@@ -456,7 +488,7 @@ export function WorkflowLaunchForm({
             value={references}
           />
           <Select
-            hint={NETWORK_ACCESS_HINT}
+            hint={networkAccessHint(clonesRepository)}
             label="Network access"
             onChange={(v) => setNetworkAccess(parseNetworkAccess(v))}
             options={NETWORK_ACCESS_OPTIONS}

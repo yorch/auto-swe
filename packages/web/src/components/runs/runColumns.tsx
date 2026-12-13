@@ -5,6 +5,7 @@ import type { DataTableColumn } from '@/components/ui/DataTable';
 import { Icon } from '@/components/ui/Icon';
 import { RelativeTime } from '@/components/ui/RelativeTime';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { displayRunStatus } from '@/lib/declinedWrite';
 import { describeRunInitiator, RUN_TRIGGER_LABELS } from '@/lib/runInitiator';
 import { summarizeTitle } from '@/lib/runTitle';
 import { cn, formatCost, formatDuration } from '@/lib/utils';
@@ -30,7 +31,7 @@ export function workTitle(
 
 export function statusColumn<Row extends WorkflowRunSummary>(): DataTableColumn<Row> {
   return {
-    cell: (row) => <StatusBadge status={row.status} />,
+    cell: (row) => <StatusBadge status={displayRunStatus(row.status, row.declinedWrite)} />,
     header: 'Status',
     id: 'status',
     width: 'sm:w-28',

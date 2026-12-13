@@ -34,7 +34,7 @@ import {
   type ImplementerTurnRunner,
 } from '../agents/implementerRuntimeSelect.js';
 import { IMPLEMENTER_SYSTEM_PROMPT } from '../agents/prompts.js';
-import { persistActivityTrace } from '../lib/activityContext.js';
+import { persistActivityTrace, withEvalRunTraces } from '../lib/activityContext.js';
 import { logWarn } from '../lib/activityLog.js';
 import { AgentTracer } from '../lib/agentTracer.js';
 import { parseAgentRef } from '../lib/config/agentRef.js';
@@ -46,7 +46,7 @@ import { startDatasetScreen } from '../lib/evalScreenStart.js';
 import { type PairedOutcome, regressionVerdict } from '../lib/evalStats.js';
 import { recordRunFinalized } from '../lib/metrics.js';
 import { withRunlessCapScale } from '../lib/runlessBudget.js';
-import { ownerOfDataset, withSpendOwner } from '../lib/spendOwner.js';
+import { evalRunAttributedTeamId, ownerOfDataset, withSpendOwner } from '../lib/spendOwner.js';
 import { evalWorkspaceImageFor } from './evalWorkspaceImage.js';
 import { createWorkspace, type Workspace } from './workspace.js';
 
@@ -555,6 +555,36 @@ export async function runEvalHarness(input: HarnessInput, deps: HarnessDeps) {
 export const _defaults = { defaultFinalize, defaultLoadCases };
 
 /**
+ * Write the run's governance team once, before any case runs, so every security event its cases
+ * record reaches that team's Governance tab. A run that already carries a team keeps it. Best
+ * effort: a failed lookup leaves the run unattributed (visible in the platform feed only) rather
+ * than failing a benchmark.
+ */
+export async function attributeEvalRun(run: {
+  id: string;
+  datasetId: string;
+  attributedTeamId: string | null;
+}): Promise<void> {
+  if (run.attributedTeamId) {
+    return;
+  }
+  try {
+    const teamId = await evalRunAttributedTeamId(run.datasetId);
+    if (teamId) {
+      await prisma.evalRun.updateMany({
+        data: { attributedTeamId: teamId },
+        where: { attributedTeamId: null, id: run.id },
+      });
+    }
+  } catch (err) {
+    logWarn('eval run team attribution failed', {
+      error: err instanceof Error ? err.message : String(err),
+      evalRunId: run.id,
+    });
+  }
+}
+
+/**
  * Temporal activity entry: run the harness with the real DB + Docker deps. The
  * durable `EvalRunWorkflow` proxies this; the per-case execution (workspace at
  * the pinned SHA + golden test) happens here, not in the workflow isolate.
@@ -564,25 +594,28 @@ export async function runEvalHarnessActivity(input: HarnessInput): Promise<void>
     // No run row: the spend is the dataset's owner's, and the dataset's tenant is
     // the scope every case resolves its settings and Agent rows in.
     const owner = ownerOfDataset(input.datasetId);
-    await withSpendOwner(owner, async () => {
-      const scope = await owner;
-      const run = await prisma.evalRun.findUniqueOrThrow({ where: { id: input.evalRunId } });
-      const corpus = await loadEvalCorpus(run.datasetId);
-      verifyEvalCorpus(corpus, run.corpusHash, [run.candidateMemoryMode, run.baselineMemoryMode]);
-      const pinnedInput = {
-        ...input,
-        baselineMemoryMode: run.baselineMemoryMode,
-        candidateMemoryMode: run.candidateMemoryMode,
-        corpusHash: run.corpusHash,
-        datasetId: run.datasetId,
-      };
-      return runEvalHarness(pinnedInput, {
-        loadCases: defaultLoadCases,
-        runCase: (caseRow, ref, runtime, mode) =>
-          runCaseDefault(caseRow, ref, scope, runtime, { corpus, mode: mode ?? 'OFF' }),
-        startScreen: startDatasetScreen,
-      });
-    });
+    await withSpendOwner(owner, () =>
+      withEvalRunTraces(input.evalRunId, async () => {
+        const scope = await owner;
+        const run = await prisma.evalRun.findUniqueOrThrow({ where: { id: input.evalRunId } });
+        await attributeEvalRun(run);
+        const corpus = await loadEvalCorpus(run.datasetId);
+        verifyEvalCorpus(corpus, run.corpusHash, [run.candidateMemoryMode, run.baselineMemoryMode]);
+        const pinnedInput = {
+          ...input,
+          baselineMemoryMode: run.baselineMemoryMode,
+          candidateMemoryMode: run.candidateMemoryMode,
+          corpusHash: run.corpusHash,
+          datasetId: run.datasetId,
+        };
+        return runEvalHarness(pinnedInput, {
+          loadCases: defaultLoadCases,
+          runCase: (caseRow, ref, runtime, mode) =>
+            runCaseDefault(caseRow, ref, scope, runtime, { corpus, mode: mode ?? 'OFF' }),
+          startScreen: startDatasetScreen,
+        });
+      })
+    );
   } catch (err) {
     // Mark the run FAILED (not stuck RUNNING / not a false SUCCESS) and re-throw
     // so Temporal records the failure.

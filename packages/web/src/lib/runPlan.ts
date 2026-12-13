@@ -335,6 +335,15 @@ export function describePlanError(err: unknown): PlanErrorView {
         retryable: true,
         title: 'Approval key already used',
       };
+    case 'PREFLIGHT_FAILED':
+      // The gateway's text is built from fixed preflight wording, already phrased for the reader,
+      // so it goes in the hint: it names what is missing.
+      return {
+        hint: `${message} The plan is still pending, so approve it again once that is fixed.`,
+        message: 'Something this run needs is missing, so it was not started.',
+        retryable: false,
+        title: 'The run cannot start',
+      };
     case 'PLAN_NOT_LAUNCHABLE':
       return {
         message: 'This plan cannot be launched. Generate a new one.',

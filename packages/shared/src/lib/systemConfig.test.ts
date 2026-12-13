@@ -14,11 +14,13 @@ vi.mock('@auto-swe/shared/db', () => ({
 }));
 
 import { prisma } from '@auto-swe/shared/db';
+import { DOCKER_IMAGE_REF_RE } from '../workflow/shellImageAllowlist.js';
 import { encryptSecret } from './crypto.js';
 import {
   __resetSmtpPassAliasWarningForTests,
   assertScheduledSweepsEnv,
   assertWorkspaceInfraEnv,
+  DEFAULT_WORKSPACE_IMAGE,
   resolveApproverBotSlugs,
   resolveAuthEmailConfig,
   resolveGitHubApproverAppConfig,
@@ -640,7 +642,7 @@ describe('systemConfig resolvers', () => {
         dns: ['1.1.1.1', '8.8.8.8'],
         egressProxy: null,
         harnessModelProxy: null,
-        image: 'node:24-alpine',
+        image: DEFAULT_WORKSPACE_IMAGE,
         kubernetes: {
           imagePullSecrets: [],
           kubectl: 'kubectl',
@@ -872,10 +874,15 @@ describe('systemConfig resolvers', () => {
       expect(resolveWorkspaceInfra().maxConcurrentActivities).toBe(10);
     });
 
+    it('defaults to the published executor image and accepts it as a reference', () => {
+      expect(DEFAULT_WORKSPACE_IMAGE).toMatch(/^ghcr\.io\/yorch\/auto-swe\/executor-node:[\w.-]+$/);
+      expect(DOCKER_IMAGE_REF_RE.test(DEFAULT_WORKSPACE_IMAGE)).toBe(true);
+    });
+
     it('falls back to the default for an image that is not a valid reference', () => {
       vi.stubEnv('WORKSPACE_IMAGE', 'my image:latest');
       const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-      expect(resolveWorkspaceInfra().image).toBe('node:24-alpine');
+      expect(resolveWorkspaceInfra().image).toBe(DEFAULT_WORKSPACE_IMAGE);
       error.mockRestore();
     });
 

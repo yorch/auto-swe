@@ -229,6 +229,8 @@ function buildHarness(opts?: {
         return opts?.memberships ?? [];
       },
     },
+    // No running worker reports an environment GitHub credential.
+    workerEgressCapability: { findMany: async () => [] },
     workflowRun: {
       // The first lookup is the stops; the second, the runs after one.
       findMany: async () => {
@@ -522,6 +524,71 @@ describe('POST /workflow-templates/:id/runs', () => {
   });
 });
 
+describe('POST /workflow-templates/:id/runs: unknown top-level fields', () => {
+  const send = (h: Harness, payload: Record<string, unknown>) =>
+    h.app.inject({
+      headers: { authorization: 'Bearer t' },
+      method: 'POST',
+      payload,
+      url: `/api/v1/workflow-templates/${TEMPLATE_ID}/runs`,
+    });
+
+  it('answers UNKNOWN_FIELD and suggests payload.<key> for a field the input schema declares', async () => {
+    const h = buildHarness({
+      inputSchema: {
+        properties: { budgetTier: { type: 'string' }, description: { type: 'string' } },
+        type: 'object',
+      },
+    });
+    await h.app.ready();
+
+    const res = await send(h, { budgetTier: 'LARGE', payload: { description: 'x' } });
+
+    expect(res.statusCode).toBe(400);
+    const error = res.json().error;
+    expect(error.code).toBe('UNKNOWN_FIELD');
+    expect(error.message).toContain('`budgetTier` is not a top-level field');
+    expect(error.message).toContain('did you mean `payload.budgetTier`?');
+    expect(error.details.fields).toEqual(['budgetTier']);
+    expect(error.details.suggestions).toEqual({ budgetTier: 'payload.budgetTier' });
+    expect(h.started).toHaveLength(0);
+  });
+
+  it('suggests the closest top-level key for a typo', async () => {
+    const h = buildHarness();
+    await h.app.ready();
+
+    const res = await send(h, { lable: 'nightly', payload: {} });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('UNKNOWN_FIELD');
+    expect(res.json().error.details.suggestions).toEqual({ lable: 'label' });
+    expect(res.json().error.message).toContain('did you mean `label`?');
+  });
+
+  it('names every unknown field and lists the accepted ones when nothing is near', async () => {
+    const h = buildHarness();
+    await h.app.ready();
+
+    const res = await send(h, { payload: {}, qqqqqqqq: 1, zzzzzzzz: 2 });
+
+    expect(res.statusCode).toBe(400);
+    const error = res.json().error;
+    expect(error.details.fields).toEqual(['qqqqqqqq', 'zzzzzzzz']);
+    expect(error.details.suggestions).toEqual({});
+    expect(error.message).toContain('Accepted fields:');
+  });
+
+  it('still launches a body with only known fields', async () => {
+    const h = buildHarness();
+    await h.app.ready();
+
+    const res = await send(h, { label: 'nightly', payload: { description: 'x' } });
+
+    expect(res.statusCode).toBe(201);
+  });
+});
+
 describe('POST /workflow-templates/:id/runs with a callback', () => {
   it('stores the sealed callback with the request, and not in its raw payload', async () => {
     const h = buildHarness();
@@ -661,6 +728,50 @@ describe('POST /workflow-templates/:id/runs: ticket id and description', () => {
     await h.app.ready();
     expect((await launch(h, { payload: { description: 'do it' } })).statusCode).toBe(201);
     expect(JSON.parse(String(h.runInputs[0]?.requestPayload))).not.toHaveProperty('label');
+  });
+
+  describe('default title', () => {
+    const BRIEF_SCHEMA = {
+      properties: { brief: { type: 'string' }, budget: { enum: ['STANDARD'], type: 'string' } },
+      required: ['brief'],
+      type: 'object',
+    };
+
+    it('titles a launch without a label from its first required text field, off the payload', async () => {
+      const h = buildHarness({ inputSchema: BRIEF_SCHEMA });
+      await h.app.ready();
+      const payload = { brief: '  Dark mode for billing\nand the rest' };
+      expect((await launch(h, { payload })).statusCode).toBe(201);
+      expect(h.runInputs[0]?.generatedTitle).toBe('Dark mode for billing');
+      const stored = JSON.parse(String(h.runInputs[0]?.requestPayload));
+      expect(stored).toEqual({ payload });
+      expect(stored).not.toHaveProperty('label');
+    });
+
+    it('treats a blank label as none', async () => {
+      const h = buildHarness({ inputSchema: BRIEF_SCHEMA });
+      await h.app.ready();
+      await launch(h, { label: '   ', payload: { brief: 'Fix it' } });
+      expect(h.runInputs[0]?.generatedTitle).toBe('Fix it');
+    });
+
+    it('leaves a given label alone', async () => {
+      const h = buildHarness({ inputSchema: BRIEF_SCHEMA });
+      await h.app.ready();
+      await launch(h, { label: 'Mine', payload: { brief: 'Fix it' } });
+      expect(h.runInputs[0]).not.toHaveProperty('generatedTitle');
+    });
+
+    it('derives nothing when a description or ticket names the request, or no schema applies', async () => {
+      const h = buildHarness({ inputSchema: DESCRIPTION_SCHEMA });
+      await h.app.ready();
+      await launch(h, { payload: { description: 'do it' } });
+      expect(h.runInputs[0]).not.toHaveProperty('generatedTitle');
+      const none = buildHarness();
+      await none.app.ready();
+      await launch(none, { payload: { brief: 'x' } });
+      expect(none.runInputs[0]).not.toHaveProperty('generatedTitle');
+    });
   });
 
   it('uses payload.ticketId as the external ticket id', async () => {

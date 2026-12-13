@@ -1453,6 +1453,56 @@ describe('workflowRunRoutes GET / (q text filter)', () => {
   });
 });
 
+describe("workflowRunRoutes with a person's access token", () => {
+  const PERSON = { authorization: 'Bearer ats_person' };
+
+  /** An app whose caller presents a personal access token owned by `role`, with `scopes`. */
+  async function buildPatApp(role: 'ADMIN' | 'ENGINEER', scopes: string[]) {
+    const built = await buildApp('ENGINEER');
+    const prisma = built.prisma as unknown as Record<string, unknown>;
+    prisma.apiToken = {
+      findUnique: vi.fn().mockResolvedValue({
+        expiresAt: null,
+        id: 'tok-1',
+        revokedAt: null,
+        scopes,
+        servicePrincipal: null,
+        user: { id: 'u-1', isActive: true, role },
+      }),
+      update: vi.fn().mockResolvedValue({}),
+    };
+    (built.app as unknown as { auth: Record<string, unknown> }).auth.hashToken = (t: string) =>
+      `hash:${t}`;
+    return built;
+  }
+
+  async function listWhere(
+    built: Awaited<ReturnType<typeof buildApp>>,
+    headers: Record<string, string>
+  ) {
+    const res = await built.app.inject({
+      headers,
+      method: 'GET',
+      url: '/api/v1/workflow-runs?scope=ALL',
+    });
+    expect(res.statusCode).toBe(200);
+    return JSON.stringify(lastListWhere(built.prisma));
+  }
+
+  it("filters an administrator's read token to the runs a member of their teams sees", async () => {
+    const member = await listWhere(await buildApp('ENGINEER'), AUTH);
+    const admin = await listWhere(await buildApp('ADMIN'), AUTH);
+    expect(member).not.toBe(admin);
+    expect(await listWhere(await buildPatApp('ADMIN', ['read']), PERSON)).toBe(member);
+    expect(await listWhere(await buildPatApp('ADMIN', ['runs:read']), PERSON)).toBe(member);
+  });
+
+  it("leaves an administrator's unscoped token its full reach", async () => {
+    const admin = await listWhere(await buildApp('ADMIN'), AUTH);
+    expect(await listWhere(await buildPatApp('ADMIN', []), PERSON)).toBe(admin);
+  });
+});
+
 describe('workflowRunRoutes with a service principal token', () => {
   const SP = '33333333-3333-4333-8333-333333333333';
   const RUN = '6f9619ff-8b86-4a08-8b86-3e6f9619ffd1';

@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { writeAuditLog } from '../lib/auditLog.js';
 import { sendError } from '../lib/httpErrors.js';
 import { IdempotencyHeaderSchema } from '../lib/idempotency.js';
+import { preflightAudienceFor } from '../lib/launchPreflight.js';
 import { paginationQuery } from '../lib/pagination.js';
 import { describeNode, type NodeDetail, nodesFeedingImplementer } from '../lib/runPlanNodeView.js';
 import { createRunPlanQuotaPolicy, reserveRouteSlot } from '../lib/runPlanQuotas.js';
@@ -31,6 +32,7 @@ import { planIdForJob, RunPlanMemoSchema, startRunPlan, user8Of } from '../lib/r
 import { planSaveBlock, saveRunPlanAsTemplate } from '../lib/runPlanTemplate.js';
 import { EXCLUDE_SYSTEM_TEMPLATES } from '../lib/systemTemplate.js';
 import { teamMembershipFilter } from '../lib/templateLaunch.js';
+import { rejectUnknownFields } from '../lib/unknownFields.js';
 import { requireAuth, requireUser } from '../plugins/auth.js';
 
 /**
@@ -307,6 +309,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
   const deps = (request: FastifyRequest) => ({
     gate: request.repoAccessGate,
     log: request.log,
+    preflightAudience: preflightAudienceFor(request),
     prisma: fastify.prisma,
     quotas,
   });
@@ -359,6 +362,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
     '/route',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(RouteBody),
       schema: { body: RouteBody },
     },
     async (request, reply) => {
@@ -466,6 +470,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
     '/',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(CreateBody),
       schema: { body: CreateBody, headers: IdempotencyHeaderSchema },
     },
     async (request, reply) => {
@@ -822,6 +827,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
     '/:id/approve',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(ApproveBody),
       schema: { body: ApproveBody, headers: IdempotencyHeaderSchema, params: IdParam },
     },
     async (request, reply) => {
@@ -919,7 +925,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
           return sendError(reply, 422, result.code, result.message);
         }
         const drift = DRIFT_KINDS[result.code];
-        return sendRefusal(reply, result, drift ? { drift } : undefined);
+        return sendRefusal(reply, result, drift ? { drift } : result.details);
       }
       await audit({
         action: 'UPDATE',
@@ -987,6 +993,7 @@ export const runPlanRoutes: FastifyPluginAsync = async (fastify) => {
     '/:id/save-as-template',
     {
       onRequest: requireAuth(),
+      preValidation: rejectUnknownFields(SaveAsTemplateBody),
       schema: { body: SaveAsTemplateBody, params: IdParam },
     },
     async (request, reply) => {

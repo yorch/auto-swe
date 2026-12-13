@@ -52,6 +52,7 @@ export {
   teamRankMeets,
   teamRankOf,
   teamRolesAtLeast,
+  withoutPlatformAdmin,
 } from './standing.js';
 export type {
   Actor,

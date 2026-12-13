@@ -186,6 +186,13 @@ hosts). Matched pull requests are grouped by repository and each group is aggreg
 with its own credential, so one repository's checks never decide another's verdict. A group whose
 checks are still running keeps waiting while the others are signalled.
 
+### Who may add one
+
+Adding a connection, directly or by import, needs `team.repos.create` on the team that will own it:
+a lead or admin of that team, an admin of its organization, or a platform admin. The Connections
+page shows **Add connection** and **Import from GitHub** only to someone who holds it on some team;
+anyone else sees a note naming who can add one instead.
+
 ### Importing from GitHub
 
 Connections → **Import from GitHub** lists repositories from every active registered GitHub App

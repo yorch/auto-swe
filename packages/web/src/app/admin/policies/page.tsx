@@ -396,19 +396,23 @@ function PolicyModal({
                   ]}
                   value={r.action}
                 />
-                <Input
-                  aria-label={i === 0 ? undefined : `Approvers, rule ${i + 1}`}
-                  disabled={r.action !== 'require_approval'}
-                  error={approverCountError(r)}
-                  id={`rule-${r.id}-approvers`}
-                  label={i === 0 ? 'Approvers' : undefined}
-                  min="1"
-                  onChange={(e) => setRuleField(i, { approverCount: e.target.value })}
-                  placeholder="1"
-                  step="1"
-                  type="number"
-                  value={r.approverCount}
-                />
+                {r.action === 'require_approval' ? (
+                  <Input
+                    aria-label={i === 0 ? undefined : `Approvers, rule ${i + 1}`}
+                    error={approverCountError(r)}
+                    id={`rule-${r.id}-approvers`}
+                    label={i === 0 ? 'Approvers' : undefined}
+                    min="1"
+                    onChange={(e) => setRuleField(i, { approverCount: e.target.value })}
+                    placeholder="1"
+                    step="1"
+                    type="number"
+                    value={r.approverCount}
+                  />
+                ) : (
+                  // Approvers only apply when approval is required; keep the grid column.
+                  <div aria-hidden="true" />
+                )}
                 <IconButton
                   aria-label={`Remove rule ${i + 1}`}
                   onClick={() => removeRule(i)}

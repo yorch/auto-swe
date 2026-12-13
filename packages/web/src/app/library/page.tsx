@@ -44,6 +44,7 @@ import {
   useWorkflowTemplates,
 } from '@/hooks/useTemplates';
 import { useUrlFilters } from '@/hooks/useUrlFilters';
+import { displayRunStatus } from '@/lib/declinedWrite';
 import { runHref, templateHref } from '@/lib/entityLinks';
 import { errMsg } from '@/lib/errors';
 import { HELP_LINKS } from '@/lib/helpLinks';
@@ -594,7 +595,7 @@ const templateColumns: DataTableColumn<WorkflowTemplateSummary>[] = [
           }
           title={formatDate(t.lastRun.startedAt)}
         >
-          <StatusBadge status={t.lastRun.status} />
+          <StatusBadge status={displayRunStatus(t.lastRun.status, t.lastRun.declinedWrite)} />
           <span className="text-xs text-paper-500 tabular-nums">
             {formatRelativeTime(t.lastRun.startedAt)}
           </span>
