@@ -37,9 +37,9 @@ import { type TicketPreview, useTicketPreview } from '@/hooks/useTicketPreview';
 import {
   describeLaunchError,
   egressPolicyFor,
-  NETWORK_ACCESS_HINT,
   NETWORK_ACCESS_OPTIONS,
   type NetworkAccess,
+  networkAccessHint,
   parseNetworkAccess,
 } from '@/lib/agentRun';
 import { ApiError } from '@/lib/api';
@@ -203,6 +203,9 @@ export function WorkflowLaunchForm({
   const schemaHasConnection = Object.entries(schema?.properties ?? {}).some(
     ([key, prop]) => key === 'connectionId' && prop.type === 'connection'
   );
+  // Only a git_repo workspace (the default when none is declared) clones a repository, so only
+  // there is the repository's git host a reachable destination under Blocked.
+  const clonesRepository = !template.workspaceProvider || template.workspaceProvider === 'git_repo';
   const needsConnection = providerConnectionTypes.length > 0 && !schemaHasConnection;
   const connectionError =
     needsConnection && !payload.connectionId ? 'Choose a connection to run against' : undefined;
@@ -485,7 +488,7 @@ export function WorkflowLaunchForm({
             value={references}
           />
           <Select
-            hint={NETWORK_ACCESS_HINT}
+            hint={networkAccessHint(clonesRepository)}
             label="Network access"
             onChange={(v) => setNetworkAccess(parseNetworkAccess(v))}
             options={NETWORK_ACCESS_OPTIONS}

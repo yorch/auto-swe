@@ -168,6 +168,25 @@ describe('workflow launch', () => {
     // The untouched optional text field has no row at all.
     expect(screen.queryByText('Note')).toBeNull();
   });
+  it.each([
+    ['api_only', false],
+    ['git_repo', true],
+    [undefined, true],
+  ] as const)(
+    'names the git host in the network hint only when %s clones one',
+    (provider, names) => {
+      gateway();
+      render(
+        withQuery(
+          <WorkflowLaunchForm
+            onLaunched={vi.fn()}
+            template={{ ...template, workspaceProvider: provider }}
+          />
+        )
+      );
+      expect(Boolean(screen.queryByText(/repository's git host/))).toBe(names);
+    }
+  );
   it('omits the review process summary when the picker already shows it', async () => {
     gateway();
     render(
