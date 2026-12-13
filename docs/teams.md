@@ -517,7 +517,9 @@ mid-run guard covers them. The children of a campaign, including an epic launche
 exception: the gateway re-runs the launch decision, caps included, before every attempt starts
 ([campaigns.md](./campaigns.md#113-starting-an-attempt)).
 Pull-request evaluation starts and eval screens check neither cap at launch either, and are held
-only by the mid-run guard.
+only by the mid-run guard. So are offline eval runs of a dataset that belongs to the team: their
+spend counts in the team's monthly spend, and a team at its cap stops them at their next model call
+([evals.md](./evals.md#3-offline-harness)); a platform-wide dataset is charged to no team.
 
 ---
 

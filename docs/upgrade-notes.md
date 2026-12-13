@@ -3158,3 +3158,27 @@ orchestration an administrator launched with a scoped personal access token, end
 
 **Verify.** With an administrator's MCP client, `list_teams` returns only the teams the administrator
 belongs to, and `get_run` on a run of another team answers `Run not found.`
+
+### An eval dataset given a team charges its runs to that team (`this PR (see the merge commit)`)
+
+**Affected.** Deployments whose teams set a monthly budget cap (`Team.monthlyBudgetUsdCents`) and
+whose platform administrators run offline evals (`EvalRunWorkflow`, the scheduled regression run).
+Nothing changes on upgrade: no existing dataset is given a team, and existing datasets stay as they
+are, so their runs are charged and capped exactly as before.
+
+**What changes.** Creating or editing a dataset (`POST`/`PATCH /api/v1/platform/evals[/:id]`, the
+New dataset dialog, the dataset page's **Team** picker) can now give it a team. From then on every
+harness run of that dataset started afterwards is charged to that team: its model spend counts in
+the team's and its organization's monthly spend, it is held to the team's monthly USD cap, and its
+security events reach the team. A team already at its cap stops those runs at their first model call
+(`BUDGET_EXCEEDED`; a run that completed some cases ends partial with `partial.reason`
+`team_budget`). Runs already going keep their previous owner. A `POST /api/v1/platform/evals` with
+`scope: "TEAM"` and no `teamId` now answers `400 DATASET_TEAM_REQUIRED` instead of creating a TEAM
+dataset with no team.
+
+**Actions.** Before giving a dataset a team, check that team's cap leaves room for the benchmark (the
+team's budget page, `GET /api/v1/teams/:id/budget`), or leave the dataset platform-wide. A client
+that created TEAM datasets with no team sends a `teamId`, or creates them GLOBAL.
+
+**Verify.** `GET /api/v1/platform/evals` lists `teamId: null` for every existing dataset. After
+giving a dataset a team and running it, `GET /api/v1/teams/<id>/budget` includes the run's spend.
