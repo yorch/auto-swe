@@ -331,6 +331,39 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     return { name: team.name, ok: true };
   };
 
+  /**
+   * Whether every lesson the dataset's corpus imported from repository memory came from a
+   * repository of `teamId`. An imported lesson whose source memory item or repository is gone
+   * counts as from elsewhere: its provenance can no longer be shown.
+   */
+  const importedLessonsBelongTo = async (datasetId: string, teamId: string) => {
+    const imported = await fastify.prisma.evalLesson.findMany({
+      select: { sourceMemoryItemId: true },
+      where: { datasetId, source: 'IMPORTED' },
+    });
+    if (imported.length === 0) {
+      return true;
+    }
+    const ids = imported.map((l) => l.sourceMemoryItemId);
+    if (ids.some((id) => id === null)) {
+      return false;
+    }
+    const wanted = [...new Set(ids as string[])];
+    const sources = await runUnscoped(
+      "checks the provenance of a dataset's imported lessons across teams",
+      ['MemoryItem'],
+      () =>
+        fastify.prisma.memoryItem.findMany({
+          select: { id: true, repository: { select: { teamId: true } } },
+          where: { id: { in: wanted } },
+        })
+    );
+    return (
+      sources.length === wanted.length &&
+      sources.every((m) => m.repository !== null && m.repository.teamId === teamId)
+    );
+  };
+
   const LessonInput = z.object({
     content: z.string().trim().min(1).max(5000),
     failureType: z.string().max(100).nullable().optional(),
@@ -390,8 +423,25 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     },
     async (request, reply) => {
       const datasetId = request.params.id;
-      if (!(await fastify.prisma.evalDataset.findUnique({ where: { id: datasetId } }))) {
+      const ds = await fastify.prisma.evalDataset.findUnique({ where: { id: datasetId } });
+      if (!ds) {
         return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
+      }
+      // A team's dataset takes lessons only from its own team's repositories: another team's
+      // memory would otherwise prime runs whose output that team's governance feed shows.
+      if (ds.scope === 'TEAM') {
+        const repo = await fastify.prisma.connection.findUnique({
+          select: { teamId: true },
+          where: { id: request.body.repoId },
+        });
+        if (!repo || repo.teamId !== ds.teamId) {
+          return sendError(
+            reply,
+            400,
+            'REPO_NOT_IN_DATASET_TEAM',
+            "A team dataset can only import lessons from a repository of the dataset's team"
+          );
+        }
       }
       if (!temporalConnected(fastify)) {
         return sendTemporalUnavailable(reply);
@@ -580,36 +630,82 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       if (body.description !== undefined) {
         data.description = body.description;
       }
-      if (body.teamId !== undefined && body.teamId !== ds.teamId) {
-        if (body.teamId) {
-          const team = await assignableTeam(body.teamId);
-          if (!team.ok) {
-            return sendError(reply, 400, team.code, team.message);
-          }
-          // A TEAM dataset may only read the setup secrets of its own team's repository (the
-          // rule `PUT …/setup-secrets-repository` enforces), so a link elsewhere is cleared first.
-          if (ds.setupSecretsConnection && ds.setupSecretsConnection.teamId !== body.teamId) {
-            return sendError(
-              reply,
-              400,
-              'REPO_NOT_IN_DATASET_TEAM',
-              "The dataset reads another team's repository's setup secrets; unlink it first"
-            );
-          }
-          data.teamId = body.teamId;
-          data.scope = 'TEAM';
-          data.orgId = null;
-        } else {
-          data.teamId = null;
-          // Only a TEAM dataset turns platform-wide; another scope keeps what it is.
-          if (ds.scope === 'TEAM') {
-            data.scope = 'GLOBAL';
-          }
+      // A TEAM dataset with no team (created before a team was required) also counts as a change
+      // when its team is cleared: it becomes GLOBAL.
+      const teamChanges =
+        body.teamId !== undefined &&
+        (body.teamId !== ds.teamId || (body.teamId === null && ds.scope === 'TEAM'));
+      if (teamChanges && body.teamId) {
+        const target = body.teamId;
+        const team = await assignableTeam(target);
+        if (!team.ok) {
+          return sendError(reply, 400, team.code, team.message);
+        }
+        // A TEAM dataset may only read the setup secrets of its own team's repository (the
+        // rule `PUT …/setup-secrets-repository` enforces), so a link elsewhere is cleared first.
+        if (ds.setupSecretsConnection && ds.setupSecretsConnection.teamId !== target) {
+          return sendError(
+            reply,
+            400,
+            'REPO_NOT_IN_DATASET_TEAM',
+            "The dataset reads another team's repository's setup secrets; unlink it first"
+          );
+        }
+        // Lessons imported from a repository's memory carry that repository's team's knowledge;
+        // they may move only to that team. One whose source is gone cannot be placed, so it holds
+        // the move too: replace the corpus first.
+        if (!(await importedLessonsBelongTo(ds.id, target))) {
+          return sendError(
+            reply,
+            400,
+            'LESSONS_NOT_IN_DATASET_TEAM',
+            "The dataset's lesson corpus was imported from a repository outside that team; replace it first"
+          );
+        }
+        data.teamId = target;
+        data.scope = 'TEAM';
+        data.orgId = null;
+      } else if (teamChanges) {
+        // A platform-wide dataset is linked only from the platform page, so a team whose
+        // repository it reads could no longer see or clear the link: unlink first.
+        if (ds.setupSecretsConnectionId) {
+          return sendError(
+            reply,
+            400,
+            'DATASET_SETUP_SECRETS_LINKED',
+            "The dataset reads a repository's setup secrets; unlink it before making it platform-wide"
+          );
+        }
+        data.teamId = null;
+        // Only a TEAM dataset turns platform-wide; another scope keeps what it is.
+        if (ds.scope === 'TEAM') {
+          data.scope = 'GLOBAL';
+        }
+      }
+      if (Object.keys(data).length > 0) {
+        // Conditional on what was checked: a concurrent link of setup secrets, or another team
+        // change, between the read and this write answers 409 instead of being overwritten.
+        const { count } = await fastify.prisma.evalDataset.updateMany({
+          data,
+          where: {
+            id: ds.id,
+            scope: ds.scope,
+            setupSecretsConnectionId: ds.setupSecretsConnectionId,
+            teamId: ds.teamId,
+          },
+        });
+        if (count === 0) {
+          return sendError(
+            reply,
+            409,
+            'DATASET_CHANGED',
+            'The dataset changed while this edit was checked; reload and try again'
+          );
         }
       }
       const updated =
         Object.keys(data).length > 0
-          ? await fastify.prisma.evalDataset.update({ data, where: { id: ds.id } })
+          ? ((await fastify.prisma.evalDataset.findUnique({ where: { id: ds.id } })) ?? ds)
           : ds;
       if (Object.keys(data).length > 0) {
         await writeAuditLog(fastify, {
@@ -734,10 +830,20 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
           );
         }
       }
-      await fastify.prisma.evalDataset.update({
+      // Conditional on the tenant checked above: a concurrent team or organization change between
+      // the read and this write answers 409 rather than linking another tenant's secrets.
+      const { count } = await fastify.prisma.evalDataset.updateMany({
         data: { setupSecretsConnectionId: connectionId },
-        where: { id: ds.id },
+        where: { id: ds.id, orgId: ds.orgId, scope: ds.scope, teamId: ds.teamId },
       });
+      if (count === 0) {
+        return sendError(
+          reply,
+          409,
+          'DATASET_CHANGED',
+          'The dataset changed while this link was checked; reload and try again'
+        );
+      }
       await writeAuditLog(fastify, {
         action: 'UPDATE',
         actor,

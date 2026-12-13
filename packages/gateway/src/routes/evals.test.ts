@@ -41,6 +41,7 @@ function newMockPrisma() {
       findMany: vi.fn().mockResolvedValue([]),
       findUnique: vi.fn(),
       update: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     evalLesson: { findMany: vi.fn().mockResolvedValue([]) },
     evalResult: {
@@ -408,6 +409,7 @@ describe('evalRoutes', () => {
       orgId: null,
       scope: 'TEAM',
       setupSecretsConnection: null,
+      setupSecretsConnectionId: null,
       slug: 'team-set',
       teamId: TEAM,
       ...over,
@@ -535,22 +537,26 @@ describe('evalRoutes', () => {
       );
     });
 
+    const patch = (app: Awaited<ReturnType<typeof buildApp>>['app'], payload: object) =>
+      app.inject({ headers: AUTH, method: 'PATCH', payload, url: `/api/v1/platform/evals/${DS}` });
+    /** The dataset read before the edit, then the one re-read after it. */
+    const before = (
+      prisma: ReturnType<typeof newMockPrisma>,
+      first: ReturnType<typeof row>,
+      after: ReturnType<typeof row> = first
+    ) => prisma.evalDataset.findUnique.mockResolvedValueOnce(first).mockResolvedValueOnce(after);
+
     it('gives a platform-wide dataset a team, making it a TEAM dataset, and audits it', async () => {
       const { app, prisma } = await buildApp();
-      prisma.evalDataset.findUnique.mockResolvedValue(row({ scope: 'GLOBAL', teamId: null }));
+      before(prisma, row({ scope: 'GLOBAL', teamId: null }), row());
       prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'Payments' });
-      prisma.evalDataset.update.mockResolvedValue(row());
       prisma.team.findMany.mockResolvedValue([{ id: TEAM, name: 'Payments' }]);
-      const res = await app.inject({
-        headers: AUTH,
-        method: 'PATCH',
-        payload: { teamId: TEAM },
-        url: `/api/v1/platform/evals/${DS}`,
-      });
+      const res = await patch(app, { teamId: TEAM });
       expect(res.statusCode).toBe(200);
-      expect(prisma.evalDataset.update).toHaveBeenCalledWith({
+      // Conditional on what was checked: the scope, team and setup-secrets link it read.
+      expect(prisma.evalDataset.updateMany).toHaveBeenCalledWith({
         data: { orgId: null, scope: 'TEAM', teamId: TEAM },
-        where: { id: DS },
+        where: { id: DS, scope: 'GLOBAL', setupSecretsConnectionId: null, teamId: null },
       });
       expect(res.json().data).toMatchObject({ scope: 'TEAM', teamId: TEAM, teamName: 'Payments' });
       expect(prisma.configAuditLog.create.mock.calls[0][0].data).toMatchObject({
@@ -559,70 +565,115 @@ describe('evalRoutes', () => {
       });
     });
 
+    it('answers 409, unaudited, when a setup-secrets link or team changed after the check', async () => {
+      const { app, prisma } = await buildApp();
+      before(prisma, row({ scope: 'GLOBAL', teamId: null }));
+      prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'Payments' });
+      prisma.evalDataset.updateMany.mockResolvedValue({ count: 0 });
+      const res = await patch(app, { teamId: TEAM });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error.code).toBe('DATASET_CHANGED');
+      expect(prisma.configAuditLog.create).not.toHaveBeenCalled();
+    });
+
     it('makes a TEAM dataset platform-wide when its team is cleared', async () => {
       const { app, prisma } = await buildApp();
-      prisma.evalDataset.findUnique.mockResolvedValue(row());
-      prisma.evalDataset.update.mockResolvedValue(row({ scope: 'GLOBAL', teamId: null }));
-      const res = await app.inject({
-        headers: AUTH,
-        method: 'PATCH',
-        payload: { teamId: null },
-        url: `/api/v1/platform/evals/${DS}`,
-      });
+      before(prisma, row(), row({ scope: 'GLOBAL', teamId: null }));
+      const res = await patch(app, { teamId: null });
       expect(res.statusCode).toBe(200);
-      expect(prisma.evalDataset.update).toHaveBeenCalledWith({
+      expect(prisma.evalDataset.updateMany).toHaveBeenCalledWith({
         data: { scope: 'GLOBAL', teamId: null },
-        where: { id: DS },
+        where: { id: DS, scope: 'TEAM', setupSecretsConnectionId: null, teamId: TEAM },
       });
+    });
+
+    it('makes a TEAM dataset that never had a team platform-wide', async () => {
+      const { app, prisma } = await buildApp();
+      before(prisma, row({ teamId: null }), row({ scope: 'GLOBAL', teamId: null }));
+      const res = await patch(app, { teamId: null });
+      expect(res.statusCode).toBe(200);
+      expect(prisma.evalDataset.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { scope: 'GLOBAL', teamId: null } })
+      );
+    });
+
+    it("refuses to make a dataset platform-wide while it reads a repository's setup secrets", async () => {
+      const { app, prisma } = await buildApp();
+      before(
+        prisma,
+        row({ setupSecretsConnection: { teamId: TEAM }, setupSecretsConnectionId: 'repo-a' })
+      );
+      const res = await patch(app, { teamId: null });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('DATASET_SETUP_SECRETS_LINKED');
+      expect(prisma.evalDataset.updateMany).not.toHaveBeenCalled();
     });
 
     it("refuses a new team while the dataset reads another team's setup secrets", async () => {
       const { app, prisma } = await buildApp();
-      prisma.evalDataset.findUnique.mockResolvedValue(
-        row({ setupSecretsConnection: { teamId: TEAM } })
+      before(
+        prisma,
+        row({ setupSecretsConnection: { teamId: TEAM }, setupSecretsConnectionId: 'repo-a' })
       );
       prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'Other' });
+      const res = await patch(app, { teamId: OTHER });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('REPO_NOT_IN_DATASET_TEAM');
+      expect(prisma.evalDataset.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('moves imported lessons only to the team whose repository they came from', async () => {
+      const { app, prisma } = await buildApp();
+      prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'Other' });
+      prisma.evalLesson.findMany.mockResolvedValue([{ sourceMemoryItemId: 'm1' }]);
+      // From the current team's repository: refused for another team.
+      before(prisma, row());
+      prisma.memoryItem.findMany.mockResolvedValue([{ id: 'm1', repository: { teamId: TEAM } }]);
+      const away = await patch(app, { teamId: OTHER });
+      expect(away.statusCode).toBe(400);
+      expect(away.json().error.code).toBe('LESSONS_NOT_IN_DATASET_TEAM');
+      // A source that is gone cannot be placed either.
+      before(prisma, row());
+      prisma.memoryItem.findMany.mockResolvedValue([]);
+      expect((await patch(app, { teamId: OTHER })).statusCode).toBe(400);
+      expect(prisma.evalDataset.updateMany).not.toHaveBeenCalled();
+      // From the target team's repository: allowed.
+      before(prisma, row({ scope: 'GLOBAL', teamId: null }));
+      prisma.memoryItem.findMany.mockResolvedValue([{ id: 'm1', repository: { teamId: OTHER } }]);
+      expect((await patch(app, { teamId: OTHER })).statusCode).toBe(200);
+      expect(prisma.evalLesson.findMany).toHaveBeenCalledWith({
+        select: { sourceMemoryItemId: true },
+        where: { datasetId: DS, source: 'IMPORTED' },
+      });
+    });
+
+    it("refuses importing another team's repository lessons into a team dataset", async () => {
+      const { app, prisma } = await buildApp();
+      prisma.evalDataset.findUnique.mockResolvedValue(row());
+      prisma.connection.findUnique.mockResolvedValue({ teamId: OTHER });
       const res = await app.inject({
         headers: AUTH,
-        method: 'PATCH',
-        payload: { teamId: OTHER },
-        url: `/api/v1/platform/evals/${DS}`,
+        method: 'POST',
+        payload: { repoId: OTHER },
+        url: `/api/v1/platform/evals/${DS}/lessons/import`,
       });
       expect(res.statusCode).toBe(400);
       expect(res.json().error.code).toBe('REPO_NOT_IN_DATASET_TEAM');
-      expect(prisma.evalDataset.update).not.toHaveBeenCalled();
+      expect(prisma.memoryItem.findMany).not.toHaveBeenCalled();
     });
 
     it('edits name and description alone, and answers 404 for an unknown dataset', async () => {
       const { app, prisma } = await buildApp();
-      prisma.evalDataset.findUnique.mockResolvedValueOnce(row());
-      prisma.evalDataset.update.mockResolvedValue(row({ name: 'Renamed' }));
-      const ok = await app.inject({
-        headers: AUTH,
-        method: 'PATCH',
-        payload: { description: 'd', name: 'Renamed' },
-        url: `/api/v1/platform/evals/${DS}`,
-      });
+      before(prisma, row(), row({ name: 'Renamed' }));
+      const ok = await patch(app, { description: 'd', name: 'Renamed' });
       expect(ok.statusCode).toBe(200);
-      expect(prisma.evalDataset.update).toHaveBeenCalledWith({
-        data: { description: 'd', name: 'Renamed' },
-        where: { id: DS },
-      });
+      expect(prisma.evalDataset.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { description: 'd', name: 'Renamed' } })
+      );
+      expect(ok.json().data.name).toBe('Renamed');
       prisma.evalDataset.findUnique.mockResolvedValueOnce(null);
-      const missing = await app.inject({
-        headers: AUTH,
-        method: 'PATCH',
-        payload: { name: 'x' },
-        url: `/api/v1/platform/evals/${DS}`,
-      });
-      expect(missing.statusCode).toBe(404);
-      const empty = await app.inject({
-        headers: AUTH,
-        method: 'PATCH',
-        payload: {},
-        url: `/api/v1/platform/evals/${DS}`,
-      });
-      expect(empty.statusCode).toBe(400);
+      expect((await patch(app, { name: 'x' })).statusCode).toBe(404);
+      expect((await patch(app, {})).statusCode).toBe(400);
     });
   });
 
@@ -1683,9 +1734,9 @@ describe('PUT /evals/:id/setup-secrets-repository', () => {
     prisma.connection.findUnique.mockResolvedValue({ teamId: 'team-a', type: 'git_repo' });
     const res = await put(app, REPO);
     expect(res.statusCode).toBe(200);
-    expect(prisma.evalDataset.update).toHaveBeenCalledWith({
+    expect(prisma.evalDataset.updateMany).toHaveBeenCalledWith({
       data: { setupSecretsConnectionId: REPO },
-      where: { id: 'd1' },
+      where: { id: 'd1', orgId: undefined, scope: 'TEAM', teamId: 'team-a' },
     });
     expect(prisma.configAuditLog.create).toHaveBeenCalledOnce();
   });
@@ -1697,7 +1748,7 @@ describe('PUT /evals/:id/setup-secrets-repository', () => {
     const res = await put(app, REPO);
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.payload).error.code).toBe('REPO_NOT_IN_DATASET_TEAM');
-    expect(prisma.evalDataset.update).not.toHaveBeenCalled();
+    expect(prisma.evalDataset.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses a repository outside an organization dataset's organization", async () => {
@@ -1722,7 +1773,7 @@ describe('PUT /evals/:id/setup-secrets-repository', () => {
       type: 'git_repo',
     });
     expect((await put(app, REPO)).statusCode).toBe(200);
-    expect(prisma.evalDataset.update).toHaveBeenCalledOnce();
+    expect(prisma.evalDataset.updateMany).toHaveBeenCalledOnce();
   });
 
   it('refuses a connection that is not a repository', async () => {
@@ -1730,7 +1781,7 @@ describe('PUT /evals/:id/setup-secrets-repository', () => {
     prisma.evalDataset.findUnique.mockResolvedValue(teamDataset);
     prisma.connection.findUnique.mockResolvedValue({ teamId: 'team-a', type: 'jira' });
     expect((await put(app, REPO)).statusCode).toBe(404);
-    expect(prisma.evalDataset.update).not.toHaveBeenCalled();
+    expect(prisma.evalDataset.updateMany).not.toHaveBeenCalled();
   });
 
   it('clears the link', async () => {
@@ -1740,10 +1791,21 @@ describe('PUT /evals/:id/setup-secrets-repository', () => {
       setupSecretsConnectionId: REPO,
     });
     expect((await put(app, null)).statusCode).toBe(200);
-    expect(prisma.evalDataset.update).toHaveBeenCalledWith({
+    expect(prisma.evalDataset.updateMany).toHaveBeenCalledWith({
       data: { setupSecretsConnectionId: null },
-      where: { id: 'd1' },
+      where: expect.objectContaining({ id: 'd1' }),
     });
+  });
+
+  it('answers 409 when the dataset moved to another tenant after the check', async () => {
+    const { app, prisma } = await buildApp();
+    prisma.evalDataset.findUnique.mockResolvedValue(teamDataset);
+    prisma.connection.findUnique.mockResolvedValue({ teamId: 'team-a', type: 'git_repo' });
+    prisma.evalDataset.updateMany.mockResolvedValue({ count: 0 });
+    const res = await put(app, REPO);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('DATASET_CHANGED');
+    expect(prisma.configAuditLog.create).not.toHaveBeenCalled();
   });
 
   it('is platform-admin only', async () => {
