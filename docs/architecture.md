@@ -1713,9 +1713,11 @@ Current constraints of the system as built. Deliberate product boundaries are in
   limit gets the whole pod evicted, workspace included. The `workspace.memory` and `workspace.cpus`
   settings size the workspace container only.
 
-- **The post-diff security scan has no size bound of its own.** The text sections of the diff it
-  reads are whole (no lockfile or minified-file exclusion, no truncation), because a cut or an
-  exclusion is a place to hide a payload. A change too large for the `securityReview` model's
+- **The post-diff security scan refuses what it cannot read whole.** The text sections of the diff
+  it reads are whole (no lockfile or minified-file exclusion, no truncation), because a cut or an
+  exclusion is a place to hide a payload. A diff over 300,000 characters fails the step as
+  `SECURITY_GATE_DIFF_TOO_LARGE` (non-retryable) before any model reads it, and before the push on
+  the implementer paths; a smaller change that is still too large for the `securityReview` model's
   context makes the gate call fail, which fails the step as `SECURITY_GATE_UNAVAILABLE`
   (non-retryable) rather than passing it unscanned; so does a diff too large to read from the
   workspace, one whose output was cut short, and a binary with more than 8 MiB of printable strings.

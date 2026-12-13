@@ -1,9 +1,43 @@
+import { AGENT_RUN_MAX_GATED_DIFF_CHARS } from '@auto-swe/shared/lib/agentRun';
 import type { CodeSecurityFinding } from '@auto-swe/shared/types/workflow';
 import { ApplicationFailure } from '@temporalio/activity';
 import { nulNoticePaths } from '../activities/scanDiffText.js';
 import type { SecurityScanResult } from '../agents/securityReviewProcessor.js';
 import type { AgentTracer } from './agentTracer.js';
 import { isSpendRefusal } from './usdCapGuard.js';
+
+/**
+ * The longest diff the post-diff gate reads. `scanDiffForSecurityIssues` reads the whole diff in
+ * one model call, and the diff also travels in `CodeResult` through Temporal (2 MB payload
+ * limit), so one bound serves every caller: the same one the agent-run delivery gate enforces.
+ */
+export const SECURITY_GATE_MAX_DIFF_CHARS = AGENT_RUN_MAX_GATED_DIFF_CHARS;
+
+/**
+ * Refuse, non-retryably, a diff the gate cannot read in one pass. A truncated or partial scan
+ * would be a bypass (put the payload past the cut), so a change that is too large is refused,
+ * never shortened. Deterministic and model-free, so a caller that pushes runs it on the committed
+ * diff *before* the push: nothing is published that the gate was always going to refuse.
+ */
+export function assertDiffWithinGateLimit(
+  diff: string,
+  tracer: AgentTracer,
+  limit: number = SECURITY_GATE_MAX_DIFF_CHARS
+): void {
+  if (diff.length <= limit) {
+    return;
+  }
+  tracer.addActivityEvent({
+    name: 'security_gate.diff_too_large',
+    outputJson: { chars: diff.length, limit },
+  });
+  throw ApplicationFailure.nonRetryable(
+    `The diff is ${diff.length} characters, over the ${limit} the security gate can scan. ` +
+      'Nothing was scanned; split the change into smaller steps.',
+    'SECURITY_GATE_DIFF_TOO_LARGE',
+    { chars: diff.length, limit }
+  );
+}
 
 /** The two scanners the post-diff gate runs; injected so each caller keeps its own seam. */
 export interface SecurityGateScanners {
@@ -25,7 +59,12 @@ export interface SecurityGateScanners {
  *       specific truth.
  *     - CRITICAL finding     -> SECURITY_GATE_FAILURE, with the findings as details.
  *
- * Before either scanner, one deterministic check that needs no model: a NUL byte inside a file
+ * First, the size bound ({@link assertDiffWithinGateLimit}): a diff over
+ * {@link SECURITY_GATE_MAX_DIFF_CHARS} fails SECURITY_GATE_DIFF_TOO_LARGE before anything reads
+ * it. Callers that push check it before their push as well; this check is what keeps a caller
+ * that forgets fail-closed.
+ *
+ * Then, before either scanner, one deterministic check that needs no model: a NUL byte inside a file
  * that is not binary by name (see `scanDiffText.ts`) is a CRITICAL finding of its own. The only
  * thing a NUL does in a source file is change how a tool reads it, so it is refused, not weighed.
  *
@@ -36,6 +75,7 @@ export async function runPostDiffSecurityGate(
   tracer: AgentTracer,
   scanners: SecurityGateScanners
 ): Promise<CodeSecurityFinding[]> {
+  assertDiffWithinGateLimit(diff, tracer);
   const nulFiles = [...new Set(nulNoticePaths(diff))];
   if (nulFiles.length > 0) {
     const findings: SecurityScanResult['findings'] = nulFiles.map((file) => ({

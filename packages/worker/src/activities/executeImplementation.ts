@@ -78,7 +78,7 @@ import { withRunDetection } from '../lib/runDetection.js';
 import { loadRunKnowledgeBases } from '../lib/runKnowledgeBases.js';
 import { currentRunLauncherId } from '../lib/runLauncher.js';
 import { getScmProvider, toRepoRef } from '../lib/scm/index.js';
-import { runPostDiffSecurityGate } from '../lib/securityGate.js';
+import { assertDiffWithinGateLimit, runPostDiffSecurityGate } from '../lib/securityGate.js';
 import { resolveTestIntegrityMode, type TestIntegrityGuardMode } from '../lib/testIntegrityGate.js';
 import { resolveTicketContext } from '../lib/ticketFallback.js';
 import { requestHasTrackerTicket } from '../lib/trackerTicket.js';
@@ -342,8 +342,8 @@ export async function executeImplementation(
   try {
     heartbeat('workspace provisioned');
 
-    // Retry safety. This activity can fail AFTER its push (the diff read, the
-    // scanners, the security gate), and createWorkspace always cuts a fresh
+    // Retry safety. This activity can fail AFTER its push (the diff
+    // scanners and the security gate), and createWorkspace always cuts a fresh
     // `branch` from defaultBranch HEAD — so a retry would rebuild the change
     // from scratch and then have its push rejected as non-fast-forward. Sync to
     // whatever a previous attempt pushed, exactly as the fix sessions do.
@@ -706,19 +706,21 @@ export async function executeImplementation(
         pushSha = rebased;
       }
     }
-    // Never push on behalf of a run that has already been cancelled.
-    throwIfActivityCancelled();
-    await recordGitPush(branch, pushSha, () =>
-      workspace.gitAuthed(`push origin ${pushRefspec(branch, pushSha)}`)
-    );
-
-    // Collect results: the pushed commit against the base recorded before the agent ran —
-    // no ref is resolved now, because the agent can move any ref in its checkout.
+    // Collect results: the commit about to be pushed against the base recorded before the
+    // agent ran — no ref is resolved now, because the agent can move any ref in its checkout.
+    // Read before the push so the gate's size bound refuses an unscannable change while
+    // nothing has been published (SECURITY_GATE_DIFF_TOO_LARGE, non-retryable).
     const diff = await diffForResult(
       workspace,
       pathGuard,
       pushSha,
       await resolveStandInOptions(activityCtx)
+    );
+    assertDiffWithinGateLimit(diff, tracer);
+    // Never push on behalf of a run that has already been cancelled.
+    throwIfActivityCancelled();
+    await recordGitPush(branch, pushSha, () =>
+      workspace.gitAuthed(`push origin ${pushRefspec(branch, pushSha)}`)
     );
     // The step reports the commit it pushed, not whatever HEAD has become.
     const headSha = pushSha;

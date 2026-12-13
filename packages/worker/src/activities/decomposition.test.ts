@@ -283,7 +283,7 @@ import {
   resolveMergeConflict,
   subtaskBranchName,
 } from './decomposition.js';
-import { recordMergeInputs, startMerge } from './mergeResolution.js';
+import { diffResolution, recordMergeInputs, startMerge } from './mergeResolution.js';
 import { createWorkspace } from './workspace.js';
 
 const baseRequest = {
@@ -1153,6 +1153,27 @@ describe('resolveMergeConflict', () => {
     ).rejects.toMatchObject({ type: 'SECURITY_GATE_FAILURE' });
     expect(execCommands().some((c) => c.includes('push origin'))).toBe(false);
     expect(vi.mocked(persistActivityTrace)).toHaveBeenCalled();
+  });
+
+  it('refuses a resolution too large for the security gate, asks no model, never pushes', async () => {
+    primeRepo();
+    const git = conflictingGit();
+    installFakeGit(git);
+    resolverThatFixes(git);
+    const { SECURITY_GATE_MAX_DIFF_CHARS } = await import('../lib/securityGate.js');
+    vi.mocked(diffResolution).mockResolvedValueOnce(
+      `diff --git a/foo.ts b/foo.ts\n+${'a'.repeat(SECURITY_GATE_MAX_DIFF_CHARS)}`
+    );
+
+    await expect(
+      resolveMergeConflict({
+        request: baseRequest,
+        sourceBranches: ['auto/TICK-1/db'],
+        targetBranch: 'auto/TICK-1',
+      })
+    ).rejects.toMatchObject({ nonRetryable: true, type: 'SECURITY_GATE_DIFF_TOO_LARGE' });
+    expect(scanSecurityMock).not.toHaveBeenCalled();
+    expect(execCommands().some((c) => c.includes('push origin'))).toBe(false);
   });
 
   it('coerces non-finite maxAttemptsPerBranch back to the default of 1', async () => {

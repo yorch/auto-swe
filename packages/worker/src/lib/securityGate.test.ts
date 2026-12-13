@@ -1,7 +1,12 @@
 import { ApplicationFailure } from '@temporalio/activity';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentTracer } from './agentTracer.js';
-import { runPostDiffSecurityGate, type SecurityGateScanners } from './securityGate.js';
+import {
+  assertDiffWithinGateLimit,
+  runPostDiffSecurityGate,
+  SECURITY_GATE_MAX_DIFF_CHARS,
+  type SecurityGateScanners,
+} from './securityGate.js';
 
 function tracer() {
   const addActivityEvent = vi.fn();
@@ -30,6 +35,37 @@ async function failureOf(p: Promise<unknown>): Promise<ApplicationFailure> {
 }
 
 describe('runPostDiffSecurityGate', () => {
+  it('refuses a diff over the bound without reading it or asking a model', async () => {
+    const s = scanners();
+    const t = tracer();
+    const diff = `diff --git a/a b/a\n+${'x'.repeat(SECURITY_GATE_MAX_DIFF_CHARS)}`;
+    const failure = await failureOf(runPostDiffSecurityGate(diff, t.tracer, s));
+    expect(failure).toMatchObject({ nonRetryable: true, type: 'SECURITY_GATE_DIFF_TOO_LARGE' });
+    expect(failure.details?.[0]).toEqual({
+      chars: diff.length,
+      limit: SECURITY_GATE_MAX_DIFF_CHARS,
+    });
+    expect(s.scanDiffForCodeIssues).not.toHaveBeenCalled();
+    expect(s.scanDiffForSecurityIssues).not.toHaveBeenCalled();
+    expect(t.addActivityEvent).toHaveBeenCalledWith({
+      name: 'security_gate.diff_too_large',
+      outputJson: { chars: diff.length, limit: SECURITY_GATE_MAX_DIFF_CHARS },
+    });
+  });
+
+  it('gates a diff exactly at the bound', async () => {
+    const s = scanners();
+    const diff = 'x'.repeat(SECURITY_GATE_MAX_DIFF_CHARS);
+    await expect(runPostDiffSecurityGate(diff, tracer().tracer, s)).resolves.toEqual([]);
+    expect(s.scanDiffForSecurityIssues).toHaveBeenCalledWith(diff);
+  });
+
+  it('takes a caller-supplied bound for the pre-push check', () => {
+    const t = tracer();
+    expect(() => assertDiffWithinGateLimit('abc', t.tracer, 3)).not.toThrow();
+    expect(() => assertDiffWithinGateLimit('abcd', t.tracer, 3)).toThrow(/over the 3/);
+  });
+
   it('refuses a NUL byte in a text file without asking a model', async () => {
     const s = scanners();
     const t = tracer();
