@@ -4,6 +4,7 @@ import {
   MAX_DEPENDENCY_CHECKOUTS,
   resolveKnowledgeBaseSet,
 } from '@auto-swe/shared/lib/knowledgeBaseResolution';
+import { BUDGET_TIERS, type BudgetTier } from '@auto-swe/shared/types/workflow';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { sendError } from './httpErrors.js';
@@ -52,6 +53,21 @@ export function storedKnowledgeBases(requestPayload: string | null | undefined) 
     return parsed.success ? parsed.data.knowledgeBases : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** The budget tier a launch stored with its request; anything else reads as `STANDARD`. */
+export function storedBudgetTier(requestPayload: string | null | undefined): BudgetTier {
+  if (!requestPayload) {
+    return 'STANDARD';
+  }
+  try {
+    const parsed = z
+      .object({ budgetTier: z.enum(BUDGET_TIERS) })
+      .safeParse(JSON.parse(requestPayload));
+    return parsed.success ? parsed.data.budgetTier : 'STANDARD';
+  } catch {
+    return 'STANDARD';
   }
 }
 

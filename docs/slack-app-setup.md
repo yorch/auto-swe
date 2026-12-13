@@ -24,8 +24,8 @@ All under the gateway's `/api/v1/auth/slack` prefix:
 
 | Endpoint | Used by |
 |---|---|
-| `POST /commands` | `/auto-swe` slash command (HMAC-verified via `SLACK_SIGNING_SECRET`) |
-| `POST /interactive` | Modal submissions (`/auto-swe run` picker, HITL approve/reject comment form), HITL buttons, and shortcuts (global "Run a workflow" + message "Ask auto-swe about this") |
+| `POST /commands` | `/auto-swe` slash command (HMAC-verified via `SLACK_SIGNING_SECRET`), including `/auto-swe run <org/repo> <prompt>`, which starts an [agent run](./agent-runs.md#starting-an-agent-run-from-slack) as the linked user at once (no modal; the bare `/auto-swe run [description]` form still opens the modal). Its status message is posted in the channel only when the channel is registered to the repository's owning team or a team it is shared with, and otherwise sent to the person's direct message with the app (the app's **Messages** tab; `chat:write` covers it) |
+| `POST /interactive` | Modal submissions (`/auto-swe run` picker, HITL approve/reject comment form), HITL buttons, the channel assistant's **Generate plan** and **Start agent run** buttons, and shortcuts (global "Run a workflow" + message "Ask auto-swe about this") |
 | `POST /events` | Slack Events API — the @mention teammate + thread-reply task steering (HMAC-verified; acks within 3s, then starts the assistant workflow or signals an in-flight task run) |
 | `GET  /callback` | OAuth redirect target for the account-link flow (`/connect`) |
 | `GET  /connect` | Account-link flow surfaced in the unknown-Slack-user ephemeral hint (user scope `identity.basic`) |

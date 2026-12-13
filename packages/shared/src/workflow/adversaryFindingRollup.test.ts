@@ -31,7 +31,9 @@ describe('buildAdversaryFindingDailyRollups', () => {
       findings: [
         { ...finding, delivered: true, ruling: 'fixed', verified: true },
         { ...finding, ruling: 'withdrawn', verified: false },
-        { ...finding, humanActedOn: true, ruling: 'not_fixed' },
+        // A row written with both marks (before they were kept disjoint) counts as a line match.
+        { ...finding, humanActedOn: true, humanActedOnFile: true, ruling: 'not_fixed' },
+        { ...finding, humanActedOnFile: true },
         { ...finding },
         { ...finding, adversaryModelSpec: 'google/gemini-3.8-flash' },
         { ...finding, runId: 'unknown-run' },
@@ -44,9 +46,10 @@ describe('buildAdversaryFindingDailyRollups', () => {
       bucketVersion: WORKFLOW_RUN_ROLLUP_BUCKET_VERSION,
       day: new Date('2026-12-01T00:00:00.000Z'),
       delivered: 1,
-      findings: 4,
+      findings: 5,
       fixed: 1,
       humanActedOn: 1,
+      humanActedOnFile: 1,
       orgId: 'org',
       repoId: 'repo',
       ruled: 3,
@@ -75,6 +78,7 @@ describe('qualityAdversaryFromRollups', () => {
       findings: 0,
       fixed: 0,
       humanActedOn: 0,
+      humanActedOnFile: 0,
       ruled: 0,
       verifiedFalse: 0,
       verifiedTrue: 0,
@@ -83,13 +87,14 @@ describe('qualityAdversaryFromRollups', () => {
     };
     const report = qualityAdversaryFromRollups([
       { ...base, findings: 4, fixed: 2, ruled: 3, verifiedFalse: 1, verifiedTrue: 3, withdrawn: 1 },
-      { ...base, findings: 4, fixed: 2, humanActedOn: 2, ruled: 3 },
+      { ...base, findings: 4, fixed: 2, humanActedOn: 2, humanActedOnFile: 4, ruled: 3 },
       { ...base, agentKey: 'other', findings: 1 },
     ]);
     expect(report.byAdversary).toHaveLength(2);
     expect(report.byAdversary[0]).toMatchObject({
       agentKey: 'implementer',
       findings: 8,
+      humanActedOnFileRate: 0.5,
       humanActedOnRate: 0.25,
       resolutionRate: 4 / 6,
       unconfirmedRate: 0.25,

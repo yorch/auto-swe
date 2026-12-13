@@ -164,6 +164,25 @@ async function dirtyDaysSince(since: Date, now: Date, horizon: Date): Promise<nu
         ),
       (step) => recordDay(step.requestedAt)
     ),
+    scanPages(
+      (cursorId) =>
+        runUnscoped(
+          'the workflow run rollup finds old run days with adversary findings marked since the previous sweep',
+          ['AdversaryFinding', 'WorkflowRun'],
+          () =>
+            prisma.adversaryFinding.findMany({
+              ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+              orderBy: { id: 'asc' },
+              select: { id: true, run: { select: { startedAt: true } } },
+              take: DIRTY_DETECTION_PAGE_SIZE,
+              where: {
+                run: { is: { startedAt: { lt: horizon } } },
+                updatedAt: { gt: lowerBound, lte: now },
+              },
+            })
+        ),
+      (finding) => recordDay(finding.run.startedAt)
+    ),
   ]);
   return [...dirtyDays].sort((a, b) => a - b);
 }
@@ -383,6 +402,7 @@ export async function rollupWorkflowRuns(
                 agentKey: true,
                 delivered: true,
                 humanActedOn: true,
+                humanActedOnFile: true,
                 ruling: true,
                 runId: true,
                 verified: true,

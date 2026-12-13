@@ -15,7 +15,7 @@ vi.mock('../activityLog.js', () => ({ logWarn: m.warn }));
 vi.mock('@auto-swe/shared/db', () => ({
   prisma: { workflowRun: { findUnique: m.findUnique, updateMany: m.updateMany } },
 }));
-vi.mock('@auto-swe/shared', () => ({ Prisma: { DbNull: 'DbNull' } }));
+vi.mock('@auto-swe/shared', () => ({ Prisma: { AnyNull: 'AnyNull', DbNull: 'DbNull' } }));
 
 import {
   recordAgentResolution,
@@ -25,7 +25,7 @@ import {
 } from './agentResolutions.js';
 
 /** An in-memory run row whose `updateMany` is a real compare-and-set on `agentResolutions`. */
-function runRow(initial: Record<string, unknown> | null) {
+function runRow(initial: unknown) {
   const row = { agentResolutions: initial, id: 'run-1' };
   m.findUnique.mockImplementation(async () => ({
     agentResolutions: row.agentResolutions === null ? null : structuredClone(row.agentResolutions),
@@ -38,7 +38,7 @@ function runRow(initial: Record<string, unknown> | null) {
     }) => {
       const expected = args.where.agentResolutions.equals;
       const matches =
-        expected === 'DbNull'
+        expected === 'AnyNull'
           ? row.agentResolutions === null
           : JSON.stringify(expected) === JSON.stringify(row.agentResolutions);
       if (!matches) {
@@ -57,8 +57,11 @@ const org = {
   version: 2,
 };
 const global = { id: '0b1c2d3e-0000-4000-8000-000000000002', scope: 'GLOBAL' as const, version: 5 };
-/** The record of `exec-1`, the current execution. */
-const mine = (entries: Record<string, unknown>) => ({ __execution: 'exec-1', ...entries });
+/** The column holding only the record of `exec-1`, the current execution. */
+const mine = (entries: Record<string, unknown>) => ({
+  executions: { 'exec-1': entries },
+  order: ['exec-1'],
+});
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -120,18 +123,49 @@ describe('recordAgentResolution', () => {
     expect(row.agentResolutions).toEqual(mine({ contentWriter: org }));
   });
 
-  it('starts afresh for a later execution that reuses the workflow id', async () => {
+  it('starts its own record for a later execution and keeps the earlier one', async () => {
     const row = runRow({ __execution: 'exec-0', contentWriter: global, other: global });
     await recordAgentResolution('contentWriter', org);
-    expect(row.agentResolutions).toEqual(mine({ contentWriter: org }));
+    expect(row.agentResolutions).toEqual({
+      executions: {
+        'exec-0': { contentWriter: global, other: global },
+        'exec-1': { contentWriter: org },
+      },
+      order: ['exec-0', 'exec-1'],
+    });
     // The same execution keeps its first use.
     resetRecordedAgentResolutions();
     await recordAgentResolution('contentWriter', global);
-    expect(row.agentResolutions).toEqual(mine({ contentWriter: org }));
+    expect(row.agentResolutions).toMatchObject({
+      executions: { 'exec-1': { contentWriter: org } },
+    });
+  });
+
+  it('keeps the last eight executions and evicts the oldest', async () => {
+    const ids = Array.from({ length: 8 }, (_, i) => `old-${i}`);
+    const row = runRow({
+      executions: Object.fromEntries(ids.map((id) => [id, { contentWriter: global }])),
+      order: ids,
+    });
+    await recordAgentResolution('contentWriter', org);
+    const stored = row.agentResolutions as { executions: Record<string, unknown>; order: string[] };
+    expect(stored.order).toEqual([...ids.slice(1), 'exec-1']);
+    expect(Object.keys(stored.executions).sort()).toEqual([...ids.slice(1), 'exec-1'].sort());
+    expect(resolutionsForExecution(stored, 'old-0')).toEqual({ mismatch: true, resolutions: {} });
+    expect(resolutionsForExecution(stored, 'old-1').resolutions).toEqual({ contentWriter: global });
+  });
+
+  it('reads the old single-map format and rewrites it keyed', async () => {
+    const row = runRow({ __execution: 'exec-1', contentWriter: org });
+    await recordAgentResolution('other', global);
+    expect(row.agentResolutions).toEqual(mine({ contentWriter: org, other: global }));
   });
 
   it('records every key when many first uses contend, one winner per round', async () => {
-    const row = { agentResolutions: null as Record<string, unknown> | null, id: 'run-1' };
+    const row = {
+      agentResolutions: null as { executions?: Record<string, Record<string, unknown>> } | null,
+      id: 'run-1',
+    };
     const keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
     // Each round, every contender reads the map as of the last commit, then all try to write;
     // only the first write of a round matches the map it read.
@@ -164,7 +198,7 @@ describe('recordAgentResolution', () => {
           pendingWrites.push(() => {
             const expected = args.where.agentResolutions.equals;
             const ok =
-              expected === 'DbNull'
+              expected === 'AnyNull'
                 ? row.agentResolutions === null
                 : JSON.stringify(expected) === JSON.stringify(row.agentResolutions);
             if (ok) {
@@ -183,7 +217,7 @@ describe('recordAgentResolution', () => {
         flushWhenAll(pendingWrites);
       })
     );
-    expect(Object.keys(row.agentResolutions ?? {}).sort()).toEqual(['__execution', ...keys]);
+    expect(Object.keys(row.agentResolutions?.executions?.['exec-1'] ?? {}).sort()).toEqual(keys);
     expect(m.warn).not.toHaveBeenCalled();
   });
 
@@ -228,6 +262,56 @@ describe('resolutionsOf', () => {
     expect(resolutionsOf(null)).toEqual({});
     expect(resolutionsOf([org])).toEqual({});
   });
+
+  it('reads a legacy flat map with an agent keyed `executions` as the flat map it is', () => {
+    expect(
+      resolutionsOf({ __execution: 'exec-1', contentWriter: global, executions: org })
+    ).toEqual({ contentWriter: global, executions: org });
+    // An `order` that is not an array of strings is not the keyed form either.
+    expect(resolutionsOf({ executions: { a: { x: org } }, order: [1] })).toEqual({});
+    expect(resolutionsForExecution({ executions: org }, null).resolutions).toEqual({
+      executions: org,
+    });
+  });
+
+  it('reads the keyed form: the most recent execution', () => {
+    expect(
+      resolutionsOf({
+        executions: { a: { x: global }, b: { x: org } },
+        order: ['a', 'b'],
+      })
+    ).toEqual({ x: org });
+  });
+});
+
+describe('recordAgentResolution over a column of another shape', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetRecordedAgentResolutions();
+    m.workflowId = 'agent-wf';
+    m.runId = 'exec-1';
+  });
+
+  it('overwrites a JSON array or scalar with the keyed form instead of giving up', async () => {
+    for (const initial of [[org], 'nope', 7]) {
+      resetRecordedAgentResolutions();
+      const row = runRow(initial);
+      await recordAgentResolution('contentWriter', org);
+      expect(row.agentResolutions).toEqual({
+        executions: { 'exec-1': { contentWriter: org } },
+        order: ['exec-1'],
+      });
+    }
+    expect(m.warn).not.toHaveBeenCalled();
+  });
+
+  it('matches a null read with a predicate that covers both a database NULL and a JSON null', async () => {
+    runRow(null);
+    await recordAgentResolution('contentWriter', org);
+    expect(m.updateMany.mock.calls[0]?.[0]).toMatchObject({
+      where: { agentResolutions: { equals: 'AnyNull' } },
+    });
+  });
 });
 
 describe('resolutionsForExecution', () => {
@@ -238,6 +322,19 @@ describe('resolutionsForExecution', () => {
       mismatch: false,
       resolutions: { contentWriter: org },
     });
+  });
+
+  it('reads each execution of the keyed form from its own record', () => {
+    const keyed = {
+      executions: { 'exec-1': { contentWriter: org }, 'exec-2': { contentWriter: global } },
+      order: ['exec-1', 'exec-2'],
+    };
+    expect(resolutionsForExecution(keyed, 'exec-1').resolutions).toEqual({ contentWriter: org });
+    expect(resolutionsForExecution(keyed, 'exec-2').resolutions).toEqual({
+      contentWriter: global,
+    });
+    expect(resolutionsForExecution(keyed, 'exec-3')).toEqual({ mismatch: true, resolutions: {} });
+    expect(resolutionsForExecution(keyed, null).resolutions).toEqual({ contentWriter: global });
   });
 
   it('drops a record of another execution, or one that names none, and says so', () => {

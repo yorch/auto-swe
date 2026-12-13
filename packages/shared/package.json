@@ -185,6 +185,8 @@
     "./lib/repoAccessGate": "./dist/lib/repoAccessGate.js",
     "./lib/slackRepoAccess": "./dist/lib/slackRepoAccess.js",
     "./lib/slackRunPlanToken": "./dist/lib/slackRunPlanToken.js",
+    "./lib/slackAgentRunToken": "./dist/lib/slackAgentRunToken.js",
+    "./lib/slackAgentRunStatusText": "./dist/lib/slackAgentRunStatusText.js",
     "./lib/repoPermission": "./dist/lib/repoPermission.js",
     "./lib/repoMembership": "./dist/lib/repoMembership.js",
     "./lib/pullRequest": "./dist/lib/pullRequest.js",

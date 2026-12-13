@@ -78,10 +78,42 @@ export function buildAgentUpdate(original: AgentRow, draft: AgentRow): UpdateAge
       body[flag] = next;
     }
   }
+  // The verifier needs the key and the verifier switch: without them it is cleared.
+  const draftVerifierKey =
+    draftAdversaryKey !== null && draft.adversaryVerify === true
+      ? draft.adversaryVerifierKey?.trim() || null
+      : null;
+  if (draftVerifierKey !== (original.adversaryVerifierKey ?? null)) {
+    body.adversaryVerifierKey = draftVerifierKey;
+  }
   const beforeSkills = original.skillRefs.map((r) => r.skillId);
   const afterSkills = draft.skillRefs.map((r) => r.skillId);
   if (!sameList(beforeSkills, afterSkills)) {
     body.skillRefs = afterSkills.map((skillId, sortOrder) => ({ skillId, sortOrder }));
   }
   return body;
+}
+
+/**
+ * A new agent's pairing as an edit would send it: keys trimmed, and the verifier dropped unless
+ * there is an adversary key and the verifier switch is on (the gateway refuses it otherwise).
+ */
+export function normaliseAdversaryCreate<
+  T extends {
+    adversaryKey?: string | null;
+    adversaryVerify?: boolean;
+    adversaryVerifierKey?: string | null;
+  },
+>(form: T): T {
+  const adversaryKey = form.adversaryKey?.trim() || undefined;
+  const verifierKey =
+    adversaryKey && form.adversaryVerify === true
+      ? form.adversaryVerifierKey?.trim() || undefined
+      : undefined;
+  const { adversaryVerifierKey: _dropped, ...rest } = form;
+  return {
+    ...rest,
+    ...(form.adversaryKey !== undefined ? { adversaryKey: adversaryKey ?? '' } : {}),
+    ...(verifierKey ? { adversaryVerifierKey: verifierKey } : {}),
+  } as T;
 }

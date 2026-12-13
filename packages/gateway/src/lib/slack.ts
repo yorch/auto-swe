@@ -54,6 +54,8 @@ interface SlackPostMessageOptions {
 interface SlackChatPostMessageResponse {
   ok: boolean;
   ts?: string;
+  /** The conversation it landed in: the DM's `D…` id when `channel` named a user. */
+  channel?: string;
   error?: string;
 }
 
@@ -95,6 +97,19 @@ export async function postSlackMessage(
    */
   seam: { apiBase?: string } = {}
 ): Promise<string | null> {
+  return (await postSlackMessageTo(options, token, seam))?.ts ?? null;
+}
+
+/**
+ * {@link postSlackMessage}, also returning the conversation the message landed in. Posting to a
+ * user id (`U…`) lands in the bot's direct message with that user, and editing that message later
+ * needs the DM's own `D…` id, which only this answer carries.
+ */
+export async function postSlackMessageTo(
+  options: SlackPostMessageOptions,
+  token: string | undefined,
+  seam: { apiBase?: string } = {}
+): Promise<{ ts: string; channel: string } | null> {
   if (!token) {
     return null;
   }
@@ -129,11 +144,51 @@ export async function postSlackMessage(
       // misconfiguration; the token is never logged.
       console.warn(`[slack] chat.postMessage failed: ${data.error ?? `HTTP ${res.status}`}`);
     }
-    return data.ok && data.ts ? data.ts : null;
+    return data.ok && data.ts ? { channel: data.channel ?? options.channel, ts: data.ts } : null;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.warn(`[slack] chat.postMessage failed: ${reason}`);
     return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Best-effort `chat.update` of a message the bot posted. The text is the caller's own, built with
+ * everything from outside escaped (this writer adds no escaping). Returns whether Slack accepted
+ * it; never throws.
+ */
+export async function updateSlackMessage(
+  options: { channel: string; ts: string; text: string },
+  token: string | undefined
+): Promise<boolean> {
+  if (!token) {
+    return false;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SLACK_POST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${SLACK_API_BASE}/chat.update`, {
+      body: JSON.stringify({ channel: options.channel, text: options.text, ts: options.ts }),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      method: 'POST',
+      // The bearer token goes to the API host only; a redirect would carry it elsewhere.
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    const data = (await res.json()) as { ok: boolean; error?: string };
+    if (!data.ok) {
+      console.warn(`[slack] chat.update failed: ${data.error ?? `HTTP ${res.status}`}`);
+    }
+    return data.ok;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn(`[slack] chat.update failed: ${reason}`);
+    return false;
   } finally {
     clearTimeout(timer);
   }

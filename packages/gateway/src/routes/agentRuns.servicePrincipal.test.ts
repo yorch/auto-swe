@@ -13,8 +13,11 @@ vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
   ...(await import('../test/billingMock.js')),
 }));
 const models = vi.hoisted(() => ({ allowlist: [] as string[] }));
+const delivery = vi.hoisted(() => ({ principalsMayDeliver: true }));
 vi.mock('@auto-swe/shared/config', () => ({
   resolveSettings: vi.fn(async () => ({
+    'agentRun.principalsMayDeliver': delivery.principalsMayDeliver,
+    'agentRun.requirePushPermission': true,
     'models.selectableAllowlist': models.allowlist,
     'repoAccess.mode': 'off',
     'repoAccess.staleAfterHours': 24,
@@ -240,6 +243,29 @@ describe('POST /api/v1/agent-runs with a service principal token', () => {
     expect(runInputs[0]).toMatchObject({ requestedById: null, requestedByServiceId: SP });
     // The launch took the principal's row lock inside the ledger transaction.
     expect(locks.some((sql) => sql.includes('FROM service_principals'))).toBe(true);
+  });
+
+  describe('delivery: decided by agentRun.principalsMayDeliver, not by GitHub', () => {
+    afterEach(() => {
+      delivery.principalsMayDeliver = true;
+    });
+
+    it('delivers a draft pull request while the switch is on (the default)', async () => {
+      const res = await post({}, 'ats_service', { deliver: 'draft_pr' });
+      expect(res.statusCode).toBe(201);
+      expect(started).toHaveLength(1);
+    });
+
+    it('refuses delivery with PUSH_PERMISSION_REQUIRED when it is off, nothing started', async () => {
+      delivery.principalsMayDeliver = false;
+      const res = await post({}, 'ats_service', { deliver: 'branch' });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error).toMatchObject({ code: 'PUSH_PERMISSION_REQUIRED' });
+      expect(res.json().error.message).toMatch(/agentRun\.principalsMayDeliver/);
+      expect(started).toHaveLength(0);
+      // deliver: none is unaffected.
+      expect((await post()).statusCode).toBe(201);
+    });
   });
 
   it('launches on a repository shared with its team', async () => {

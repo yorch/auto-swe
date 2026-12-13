@@ -3,6 +3,8 @@ import type { StepMetadata, WorkflowSpec } from '@auto-swe/shared/workflow';
 import {
   describeCostExclusions,
   estimateSpecCost,
+  getStepMetadata,
+  hasStep,
   parseWorkflowSpec,
   validateSpec,
 } from '@auto-swe/shared/workflow';
@@ -284,7 +286,10 @@ export function useWorkflowDetailState(params: Promise<{ id: string }>) {
     }
     return estimateSpecCost(costSpec, {
       pricing: rolePrices ? estimatorPricing(rolePrices) : undefined,
-      stepLookup: (name) => stepRegistryByName.get(name),
+      // The palette registry leaves out internal steps (the agent-run system template's one
+      // step); the estimator still prices them from the built-in registry.
+      stepLookup: (name) =>
+        stepRegistryByName.get(name) ?? (hasStep(name) ? getStepMetadata(name) : undefined),
     });
   }, [costSpec, stepRegistryByName, rolePrices]);
 

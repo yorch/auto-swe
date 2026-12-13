@@ -44,7 +44,13 @@ agent run has reviewed by its adversary and read by its delivery gate, from 300,
 single model call sees the whole change and each part is a paid call; over the limit the adversary
 review is skipped and a delivering run is refused with `AGENT_RUN_DIFF_TOO_LARGE`
 ([agent-runs.md §4.1](./agent-runs.md#41-the-push-policy-and-the-gate)). Code reviews keep their own
-fixed 900,000-character limit. `workspace.agentRunRuntime` picks the loop (`mastra`, `claude-code`, `pi`) for agent runs and workspace `agent` nodes, and may be overridden per team, organization or workflow template. Like `workspace.gitHelperImage`, `workspace.memory` and
+fixed 900,000-character limit. The group also holds three ADMIN-only switches with team and organization
+overrides: `agentRun.requirePushPermission` (on by default) refuses a delivering agent run whose launcher
+lacks GitHub push permission on the repository, `agentRun.principalsMayDeliver` (on by default) decides
+whether a service principal's runs and orchestration writers may deliver at all, since a principal has no
+GitHub permission to ask about, and `agentRun.mcpAllowOpenEgress` (off by default) lets an
+agent run whose agent binds an MCP connection keep the `open` egress policy instead of being narrowed to
+`restricted` ([agent-runs.md §1](./agent-runs.md#who-may-launch-and-as-whom), [§3](./agent-runs.md#3-what-the-agent-can-use)). `workspace.agentRunRuntime` picks the loop (`mastra`, `claude-code`, `pi`) for agent runs and workspace `agent` nodes, and may be overridden per team, organization or workflow template. Like `workspace.gitHelperImage`, `workspace.memory` and
 `workspace.cpus` put workspace infrastructure in the registry, because one team's runs may need more than the
 deployment's default: memory as a Docker value from `512m` to `64g`, CPUs from `0.5` to `16`. Both are ADMIN-only,
 run-pinned and overridable at workflow template, team and organization scope. They default to unset (an empty string

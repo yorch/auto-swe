@@ -16,6 +16,7 @@ import type {
   AgentRunLaunchResponse,
   AgentRunLimits,
 } from '@auto-swe/shared/types/api';
+import type { BudgetTier } from '@auto-swe/shared/types/workflow';
 import { ApiError } from '@/lib/api';
 import { preflightRefusal } from '@/lib/launchPreflight';
 import { randomId } from '@/lib/randomId';
@@ -113,6 +114,8 @@ export interface AgentRunFormValues {
   adversaryModel?: string;
   /** The chosen number of reviews as text; absent or blank is the agent's default. */
   adversaryRounds?: string;
+  /** The token budget tier; absent reads as `STANDARD`. */
+  budgetTier?: BudgetTier;
 }
 
 export type AgentRunFormErrors = Partial<
@@ -226,6 +229,7 @@ export function buildLaunchBody(v: AgentRunFormValues) {
   return {
     ...modelOverridesFor(v),
     agent: buildAgentRef(v.agentKey, v.pinnedVersion),
+    ...(v.budgetTier && v.budgetTier !== 'STANDARD' ? { budgetTier: v.budgetTier } : {}),
     deliver: v.deliver,
     maxSteps: parseCap(v.maxSteps),
     maxWallClockSeconds: parseCap(v.maxWallClockSeconds),
@@ -332,6 +336,13 @@ export function describeLaunchError(err: unknown): LaunchErrorView {
         message,
         retryable: false,
         title: 'Agent not found',
+      };
+    case 'PUSH_PERMISSION_REQUIRED':
+      return {
+        hint: 'Choose "Show the diff only" (deliver none), or ask someone with push access on GitHub to launch it. Linking your GitHub account, or saving a token for the repository, lets the platform check your access.',
+        message,
+        retryable: false,
+        title: 'Push permission required to deliver',
       };
     case 'RUN_CONFLICT':
       return {
@@ -488,6 +499,10 @@ export interface AgentRunOutcome {
   stoppedReason: 'max_steps' | 'wall_clock' | null;
   /** The adversary's verdict and findings; `null` for a run with no adversary. */
   adversary: AgentRunAdversaryOutcome | null;
+  /** The agent's MCP connection: bound, dropped (the launcher cannot reach it), or `null` for none. */
+  mcp: 'bound' | 'dropped_unreachable' | null;
+  /** MCP narrowed the workspace's `open` egress to `restricted`. */
+  mcpEgressRestricted: boolean;
 }
 
 function str(v: unknown): string | null {
@@ -552,6 +567,27 @@ function parseRound(r: Record<string, unknown>): AgentRunAdversaryRound[] {
               ...(str(tests.command) ? { command: str(tests.command) as string } : {}),
               ...(typeof tests.durationMs === 'number' ? { durationMs: tests.durationMs } : {}),
               ...(str(tests.reason) ? { reason: str(tests.reason) as string } : {}),
+              ...(tests.setup === 'reused' || tests.setup === 'per_round'
+                ? { setup: tests.setup }
+                : {}),
+              ...(str(tests.setupNote) ? { setupNote: str(tests.setupNote) as string } : {}),
+              ...(isRecord(tests.deps) &&
+              (tests.deps.status === 'installed' ||
+                tests.deps.status === 'deps_missing' ||
+                tests.deps.status === 'install_failed' ||
+                tests.deps.status === 'skipped')
+                ? {
+                    deps: {
+                      status: tests.deps.status,
+                      ...(str(tests.deps.manager)
+                        ? { manager: str(tests.deps.manager) as string }
+                        : {}),
+                      ...(str(tests.deps.reason)
+                        ? { reason: str(tests.deps.reason) as string }
+                        : {}),
+                    },
+                  }
+                : {}),
             },
           }
         : {}),
@@ -588,7 +624,7 @@ function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
   const versionFallbacks = (Array.isArray(raw.versionFallbacks) ? raw.versionFallbacks : [])
     .filter(isRecord)
     .flatMap((f) =>
-      (f.side === 'worker' || f.side === 'adversary') &&
+      (f.side === 'worker' || f.side === 'adversary' || f.side === 'verifier') &&
       str(f.key) &&
       (count(f.requested) > 0 || f.reason === 'execution_mismatch') &&
       count(f.resolved) > 0
@@ -597,7 +633,7 @@ function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
               key: str(f.key) as string,
               ...(count(f.requested) > 0 ? { requested: count(f.requested) } : {}),
               resolved: count(f.resolved),
-              side: f.side as 'worker' | 'adversary',
+              side: f.side as 'worker' | 'adversary' | 'verifier',
               ...(f.reason === 'execution_mismatch'
                 ? { reason: 'execution_mismatch' as const }
                 : {}),
@@ -614,6 +650,17 @@ function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
     roundsAllowed: count(raw.roundsAllowed),
     roundsRun: count(raw.roundsRun),
     ...(raw.sameFamily === true ? { sameFamily: true } : {}),
+    ...(isRecord(raw.verifier) && str(raw.verifier.agentKey) && str(raw.verifier.modelSpec)
+      ? {
+          verifier: {
+            agentKey: str(raw.verifier.agentKey) as string,
+            modelSpec: str(raw.verifier.modelSpec) as string,
+            ...(count(raw.verifier.version) > 0 ? { version: count(raw.verifier.version) } : {}),
+            ...(raw.verifier.sameFamily === true ? { sameFamily: true } : {}),
+            ...(typeof raw.verifier.ran === 'boolean' ? { ran: raw.verifier.ran } : {}),
+          },
+        }
+      : {}),
     status,
     ...(str(raw.summary) ? { summary: str(raw.summary) as string } : {}),
     workerModelSpec: typeof raw.workerModelSpec === 'string' ? raw.workerModelSpec : '',
@@ -672,6 +719,8 @@ export function parseAgentRunOutcome(result: unknown): AgentRunOutcome | null {
         ? result.gateParts
         : null,
     headSha: str(result.headSha),
+    mcp: result.mcp === 'bound' || result.mcp === 'dropped_unreachable' ? result.mcp : null,
+    mcpEgressRestricted: result.mcpEgress === 'restricted',
     prNumber: typeof result.prNumber === 'number' ? result.prNumber : null,
     prUrl: str(result.prUrl),
     stoppedReason:

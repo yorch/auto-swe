@@ -166,7 +166,8 @@ export async function familyCatalogFor(
 export async function pairingFamilyWarnings(
   prisma: PrismaClient,
   workerSpec: string | null,
-  adversarySpec: string | null
+  adversarySpec: string | null,
+  role: 'adversary' | 'verifier' = 'adversary'
 ): Promise<string[]> {
   if (!(workerSpec && adversarySpec)) {
     return [];
@@ -174,7 +175,7 @@ export async function pairingFamilyWarnings(
   const catalog = await familyCatalogFor(prisma, [workerSpec, adversarySpec]);
   const worker = modelFamily(workerSpec, catalog);
   return worker && worker === modelFamily(adversarySpec, catalog)
-    ? [sameFamilyWarning(worker, workerSpec, adversarySpec)]
+    ? [sameFamilyWarning(worker, workerSpec, adversarySpec, role)]
     : [];
 }
 

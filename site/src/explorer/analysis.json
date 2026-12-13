@@ -12708,12 +12708,12 @@
       "title": "Retry instructions amend the attempt description"
     },
     {
-      "anchor": "workRequestId: request.params.workRequestId,",
-      "before": 14,
+      "anchor": "? { rerunOfWorkRequestId: request.params.workRequestId }",
+      "before": 29,
       "id": "agentRerun",
-      "lines": 18,
+      "lines": 33,
       "path": "packages/gateway/src/routes/agentRuns.ts",
-      "title": "An agent re-run keeps its request identity"
+      "title": "An agent re-run reuses its request, except an orchestration child or a Slack-started run"
     },
     {
       "anchor": "export async function resolveAccess(",
@@ -13644,7 +13644,7 @@
       "title": "Slack replies are best effort: failures are swallowed"
     },
     {
-      "anchor": "return data.ok && data.ts ? data.ts : null;",
+      "anchor": "return data.ok && data.ts ? { channel: data.channel ?? options.channel, ts: data.ts } : null;",
       "before": 3,
       "id": "slackPostNull",
       "lines": 8,

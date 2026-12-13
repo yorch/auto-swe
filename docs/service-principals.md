@@ -14,6 +14,12 @@ What separates a principal from a person's token:
   when the route has opted in and the token holds the scopes that route asks for.
 - **Its runs use the platform credential.** A principal has no GitHub login, so its runs never act as
   a person and never use anyone's saved GitHub token.
+- **Its delivery is an administrator's switch, not GitHub's answer.** A person's delivering agent run
+  needs their GitHub push permission; a principal has none to ask about, so whether its agent runs
+  and orchestration writers may push a branch or open a draft pull request is decided by the ADMIN-only
+  setting `agentRun.principalsMayDeliver` (on by default; overridable per team and organization, read at
+  the repository's team). Off, or unreadable, they are refused with `403 PUSH_PERMISSION_REQUIRED` and
+  `deliver: none` still works. Turning `agentRun.requirePushPermission` off waives both checks.
 
 ## 1. Calling the API with a service token
 
@@ -237,5 +243,9 @@ the principal's id in the record.
 - **A run that is never finalized blocks deleting its principal.** Deletion is refused while the
   principal has a run in flight, and a run whose workflow ended without updating its row counts as in
   flight until the run reaper finalizes it. Disabling the principal still works meanwhile.
+- **A principal's delivery is not tied to anyone's GitHub access.** With
+  `agentRun.principalsMayDeliver` on, a repository on the principal's allowlist is all it needs to push
+  a branch there, so the allowlist grant is the decision a person's push permission would otherwise be.
+  Turn the setting off for a team whose principals should only read.
 - **The CLI does not manage principals.** Principals and their tokens are managed from the dashboard
   or the REST API.

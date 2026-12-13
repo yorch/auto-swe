@@ -57,6 +57,11 @@ export interface AdversaryPlan {
    * `adversaryTools`, `adversaryVerify`); all off for an adversary a launch added by naming a model.
    */
   grounding?: AdversaryGrounding;
+  /**
+   * The agent the verifier pass runs instead of the adversary (`adversaryVerifierKey` of the
+   * worker's version), only with `grounding.verify`; absent: the adversary verifies.
+   */
+  verifierKey?: string;
 }
 
 /** Which grounding an adversary plan turns on. */
@@ -97,6 +102,7 @@ export function planAdversary(
     | 'adversaryRunTests'
     | 'adversaryTools'
     | 'adversaryVerify'
+    | 'adversaryVerifierKey'
     | 'key'
   >,
   request: AgentRunAdversaryRequest | undefined,
@@ -121,10 +127,22 @@ export function planAdversary(
   const agentKey = paired ?? ADVERSARY_AGENT_KEY;
   // Grounding belongs to the version's pairing: an adversary a launch added has none.
   const grounding = paired ? groundingOf(resolved) : undefined;
-  const withGrounding = grounding ? { grounding } : {};
+  // The verifier belongs to the pairing too, and runs only when the verifier pass does.
+  const verifierKey =
+    grounding?.verify && resolved.adversaryVerifierKey ? resolved.adversaryVerifierKey : undefined;
+  const withGrounding = {
+    ...(grounding ? { grounding } : {}),
+    ...(verifierKey ? { verifierKey } : {}),
+  };
   if (!isLaunchableAgentKey(agentKey)) {
     throw refuse(
       `Agent '${agentKey}' cannot be used as an adversary`,
+      MULTI_MODEL_ERROR_CODES.ADVERSARY_NOT_LAUNCHABLE
+    );
+  }
+  if (verifierKey && !isLaunchableAgentKey(verifierKey)) {
+    throw refuse(
+      `Agent '${verifierKey}' cannot be used as a verifier`,
       MULTI_MODEL_ERROR_CODES.ADVERSARY_NOT_LAUNCHABLE
     );
   }
@@ -270,7 +288,14 @@ export interface ReviewExtras {
    * redacted, screened and capped by the caller; `findingId` names the HIGH finding a failed run
    * adds, which the call may withdraw with a reason.
    */
-  tests?: { command: string; status: 'passed' | 'failed'; output: string; findingId?: string };
+  tests?: {
+    command: string;
+    status: 'passed' | 'failed';
+    output: string;
+    findingId?: string;
+    /** The severity of the finding a failed run adds: MEDIUM when its dependencies were missing. */
+    severity?: 'HIGH' | 'MEDIUM';
+  };
   /** The call has the read-only tools over a review copy. */
   tools?: boolean;
 }
@@ -319,7 +344,7 @@ function extrasSections(extras: ReviewExtras | undefined): { lines: string[]; fe
       '',
       t.status === 'passed'
         ? 'The platform ran the repository’s test command on a copy of this change (set up at the base commit, with the base commit’s test files), and it passed. Its output is below.'
-        : `The platform ran the repository’s test command on a copy of this change (set up at the base commit, with the base commit’s test files), and it failed. The platform records that as a HIGH finding with id ${t.findingId ?? '(none)'}. If the failure has nothing to do with this change (the test fails without it, is flaky, or the environment lacks something it needs), withdraw that id in \`rulings\` and say why in \`reason\`; otherwise rule it \`not_fixed\`. Its output is below; the command is on its first line.`,
+        : `The platform ran the repository’s test command on a copy of this change (set up at the base commit, with the base commit’s test files), and it failed. The platform records that as a ${t.severity ?? 'HIGH'} finding with id ${t.findingId ?? '(none)'}. If the failure has nothing to do with this change (the test fails without it, is flaky, or the environment lacks something it needs), withdraw that id in \`rulings\` and say why in \`reason\`; otherwise rule it \`not_fixed\`. Its output is below; the command is on its first line.`,
       '',
       fence('untrusted_test_output', `$ ${t.command}\n${t.output}`)
     );
@@ -1052,6 +1077,7 @@ export async function verifyWithAdversary(args: {
     durationMs: Date.now() - started,
     name: 'agent_run.adversary_verify',
     outputJson: {
+      agentKey: adversary.key,
       checked: args.findings.length,
       costUsd: result.costUsd ?? 0,
       downgraded,
@@ -1160,8 +1186,17 @@ export const AdversaryOutcomeRecordSchema = z.object({
         tests: z
           .object({
             command: z.string().optional(),
+            deps: z
+              .object({
+                manager: z.string().optional(),
+                reason: z.string().optional(),
+                status: z.enum(['installed', 'deps_missing', 'install_failed', 'skipped']),
+              })
+              .optional(),
             durationMs: z.number().int().min(0).optional(),
             reason: z.string().optional(),
+            setup: z.enum(['reused', 'per_round']).optional(),
+            setupNote: z.string().optional(),
             status: z.enum(['passed', 'failed', 'no_command', 'skipped']),
           })
           .optional(),
@@ -1184,6 +1219,15 @@ export const AdversaryOutcomeRecordSchema = z.object({
   summary: z.string().optional(),
   truncatedBlockingFindings: z.number().int().min(1).optional(),
   truncatedFindings: z.number().int().min(1).optional(),
+  verifier: z
+    .object({
+      agentKey: z.string(),
+      modelSpec: z.string(),
+      ran: z.boolean().optional(),
+      sameFamily: z.boolean().optional(),
+      version: z.number().int().min(1).optional(),
+    })
+    .optional(),
   versionFallbacks: z
     .array(
       z.object({
@@ -1192,7 +1236,7 @@ export const AdversaryOutcomeRecordSchema = z.object({
         reason: z.literal('execution_mismatch').optional(),
         requested: z.number().int().min(1).optional(),
         resolved: z.number().int().min(1),
-        side: z.enum(['worker', 'adversary']),
+        side: z.enum(['worker', 'adversary', 'verifier']),
       })
     )
     .max(AGENT_RUN_MAX_VERSION_FALLBACKS)
@@ -1298,6 +1342,20 @@ export function roundGroundingNote(
           ? 'no test command is configured, so no tests ran'
           : `tests not run (${t.reason === 'time' ? 'not enough time left' : (t.reason ?? 'unavailable')})`
     );
+    if (t.deps) {
+      parts.push(
+        t.deps.status === 'installed'
+          ? 'the changed dependencies were installed offline'
+          : t.deps.status === 'deps_missing'
+            ? 'dependencies missing (`deps_missing`): the changed dependencies could not be installed offline, so a failing run counts as MEDIUM'
+            : t.deps.status === 'install_failed'
+              ? `the offline install of the changed dependencies failed (${oneLine(t.deps.reason ?? 'install_failed', 100)})`
+              : `the changed dependencies were not installed (${oneLine(t.deps.reason ?? 'no offline install', 100)})`
+      );
+    }
+    if (t.setup === 'per_round' && t.setupNote) {
+      parts.push(`set up afresh (${oneLine(t.setupNote, 100)})`);
+    }
   }
   if (r.toolSteps !== undefined) {
     parts.push(`${r.toolSteps} tool step(s)`);
@@ -1338,6 +1396,18 @@ export function adversaryPrSection(outcome: AgentRunAdversaryOutcome): string {
     ...(outcome.sameFamily
       ? [
           `The adversary ${codeSpan(outcome.modelSpec, 200)} and the worker ${codeSpan(outcome.workerModelSpec, 200)} are of the same model family, so the review is less independent than a cross-family one.`,
+        ]
+      : []),
+    ...(outcome.verifier
+      ? [
+          outcome.verifier.ran === false
+            ? `The verifier ${codeSpan(outcome.verifier.agentKey, 100)} on ${codeSpan(outcome.verifier.modelSpec, 200)} made no call: no round had a new blocking finding for it to check.`
+            : `Blocking findings were verified by ${codeSpan(outcome.verifier.agentKey, 100)} on ${codeSpan(outcome.verifier.modelSpec, 200)}.`,
+          ...(outcome.verifier.sameFamily
+            ? [
+                `The verifier ${codeSpan(outcome.verifier.modelSpec, 200)} and the worker ${codeSpan(outcome.workerModelSpec, 200)} are of the same model family, so the verification is less independent than a cross-family one.`,
+              ]
+            : []),
         ]
       : []),
     ...(outcome.modelFallbacks ?? []).map(

@@ -175,10 +175,16 @@ export interface HumanReviewThreadRef {
 
 const MAX_THREAD_REFS = 100;
 
+/** A finding and a thread that both name a line match when the lines are this close. */
+export const HUMAN_ACTED_ON_LINE_WINDOW = 5;
+
 /**
- * Mark the open findings (not ruled fixed or withdrawn) of one run that a person raised again in a pull-request review thread: a
- * finding matches a thread on its path, and on its line too when both name one. The caller is a
- * later run (the feedback run), so the originating run is given by id. Idempotent; never throws.
+ * Mark the open findings (not ruled fixed or withdrawn) of one run that a person raised again in a
+ * pull-request review thread. When the finding and the thread both name a line, `humanActedOn`
+ * is set only within `HUMAN_ACTED_ON_LINE_WINDOW` lines; when either names none, the weaker
+ * `humanActedOnFile` is set instead (the path is all there is to match). The two are disjoint
+ * ("file only"): setting `humanActedOn` clears `humanActedOnFile`. The caller is a later
+ * run (the feedback run), so the originating run is given by id. Idempotent; never throws.
  */
 export async function markHumanActedOnFindings(input: {
   runId: string;
@@ -192,7 +198,7 @@ export async function markHumanActedOnFindings(input: {
       return;
     }
     const candidates = await prisma.adversaryFinding.findMany({
-      select: { id: true, line: true, path: true },
+      select: { humanActedOnFile: true, id: true, line: true, path: true },
       where: {
         humanActedOn: false,
         // A finding already fixed or withdrawn was not what the person is asking about.
@@ -202,19 +208,39 @@ export async function markHumanActedOnFindings(input: {
         ...(input.temporalRunId ? { temporalRunId: input.temporalRunId } : {}),
       },
     });
-    const ids = candidates
-      .filter((finding) =>
-        threads.some(
-          (thread) =>
-            clip(thread.path, MAX_TEXT) === finding.path &&
-            (finding.line === null || thread.line == null || finding.line === thread.line)
-        )
-      )
-      .map((finding) => finding.id);
-    if (ids.length > 0) {
+    const lineIds: string[] = [];
+    const fileIds: string[] = [];
+    for (const finding of candidates) {
+      let near = false;
+      let fileOnly = false;
+      for (const thread of threads) {
+        if (clip(thread.path, MAX_TEXT) !== finding.path) {
+          continue;
+        }
+        if (finding.line === null || thread.line == null) {
+          fileOnly = true;
+        } else if (Math.abs(finding.line - thread.line) <= HUMAN_ACTED_ON_LINE_WINDOW) {
+          near = true;
+        }
+      }
+      if (near) {
+        lineIds.push(finding.id);
+      } else if (fileOnly && !finding.humanActedOnFile) {
+        fileIds.push(finding.id);
+      }
+    }
+    if (lineIds.length > 0) {
       await prisma.adversaryFinding.updateMany({
-        data: { humanActedOn: true },
-        where: { id: { in: ids } },
+        // The two marks are disjoint: `humanActedOnFile` means "the file only", so a finding the
+        // line match now covers drops a file mark an earlier, line-less thread gave it.
+        data: { humanActedOn: true, humanActedOnFile: false },
+        where: { id: { in: lineIds } },
+      });
+    }
+    if (fileIds.length > 0) {
+      await prisma.adversaryFinding.updateMany({
+        data: { humanActedOnFile: true },
+        where: { id: { in: fileIds } },
       });
     }
   } catch (error) {

@@ -42,6 +42,8 @@ export interface AgentRow {
   adversaryRunTests?: boolean;
   adversaryTools?: boolean;
   adversaryVerify?: boolean;
+  /** The agent that runs the verifier pass; null = the adversary itself. */
+  adversaryVerifierKey?: string | null;
   origin: string | null;
   isBuiltIn: boolean;
   isVerified: boolean;
@@ -146,6 +148,8 @@ export interface CreateAgentBody {
   adversaryRunTests?: boolean;
   adversaryTools?: boolean;
   adversaryVerify?: boolean;
+  /** Platform-admin only; needs `adversaryKey` and `adversaryVerify`. */
+  adversaryVerifierKey?: string | null;
 }
 
 // Activation is an update-only operation; creating an agent always starts it active.

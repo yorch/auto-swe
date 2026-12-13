@@ -92,6 +92,9 @@ let codeFromPrivateChannel = false;
 let taskRunThrows = false;
 // Plan proposal: optional proposeRun intent returned by the turn + what the activity builds.
 let turnProposeRun: { mode: 'delivering' | 'output-only'; agentKey?: string } | undefined;
+// Agent-run proposal: optional launchAgentRun intent returned by the turn + what the activity builds.
+let turnLaunchAgentRun: { agentKey?: string; deliver?: 'none' | 'branch' | 'draft_pr' } | undefined;
+const agentRunProposals: unknown[] = [];
 let proposalResult: { text: string; blocks?: unknown[] } = {
   blocks: [{ type: 'actions' }],
   text: 'I can generate a plan',
@@ -184,6 +187,10 @@ const fakeActivities = {
   postChannelReply: async (args: PostCall) => {
     calls.posts.push(args);
   },
+  proposeChannelAgentRun: async (input: unknown) => {
+    agentRunProposals.push(input);
+    return { blocks: [{ type: 'actions' }], text: 'I can start an agent run' };
+  },
   proposeChannelRunPlan: async (input: unknown) => {
     calls.proposals.push(input);
     return proposalResult;
@@ -200,6 +207,7 @@ const fakeActivities = {
       card: turnCard,
       delegate: turnDelegate,
       generate: turnGenerate,
+      ...(turnLaunchAgentRun ? { launchAgentRun: turnLaunchAgentRun } : {}),
       proposeRun: turnProposeRun,
       refine: turnRefine,
       reply: turnReply,
@@ -262,6 +270,8 @@ beforeEach((ctx: TestContext) => {
   turnRefine = undefined;
   turnGenerate = undefined;
   turnProposeRun = undefined;
+  turnLaunchAgentRun = undefined;
+  agentRunProposals.length = 0;
   calls.proposals = [];
   proposalResult = { blocks: [{ type: 'actions' }], text: 'I can generate a plan' };
   draftResult = { name: 'Drafted Flow', summary: 'does a thing', templateId: 'tpl-1' };
@@ -492,6 +502,34 @@ describe('ChannelAssistantWorkflow (TestWorkflowEnvironment)', () => {
 
     expect(calls.updates[0]?.text).toBe('I could not tell which repository');
     expect(calls.updates[0]?.blocks).toBeUndefined();
+  }, 60_000);
+
+  // ── Agent-run proposal (launchAgentRun tool) ────────────────────────────────
+
+  it('hands an agent-run proposal to fixed code with the invoker message, and starts nothing', async () => {
+    turnLaunchAgentRun = { agentKey: 'implementer', deliver: 'draft_pr' };
+
+    await env.client.workflow.execute('ChannelAssistantWorkflow', startArgs('ca-agent-run'));
+
+    expect(agentRunProposals).toEqual([
+      {
+        channelId: 'chan-1',
+        intent: { agentKey: 'implementer', deliver: 'draft_pr' },
+        slackChannelId: 'C123',
+        threadTs: '111.222',
+        userSlackId: 'U999',
+        userText: 'hello',
+      },
+    ]);
+    expect(calls.updates[0]).toEqual({
+      blocks: [{ type: 'actions' }],
+      slackChannelId: 'C123',
+      text: 'I can start an agent run',
+      ts: '999.000',
+    });
+    expect(calls.taskRuns).toHaveLength(0);
+    expect(calls.codeTaskRuns).toHaveLength(0);
+    expect(calls.proposals).toHaveLength(0);
   }, 60_000);
 
   // ── Conversational refinement (refineWorkflow tool) ─────────────────────────

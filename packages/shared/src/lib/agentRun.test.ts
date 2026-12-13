@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getSettingDefinition } from '../config/registry.js';
 import {
   AgentRunPayloadSchema,
+  adversaryPairingError,
   agentRunTicketId,
   clampToCeiling,
   isLaunchableAgentKey,
@@ -167,5 +168,39 @@ describe('agent run settings', () => {
 
   it('defaults keep workflow-file changes off', () => {
     expect(getSettingDefinition('workspace.agentRunAllowWorkflowChanges').defaultValue).toBe(false);
+  });
+});
+
+describe('adversaryPairingError and the verifier agent', () => {
+  const paired = { adversaryKey: 'adversarialReviewer', adversaryVerify: true };
+
+  it('accepts a launchable verifier with a key and the verifier pass on', () => {
+    expect(adversaryPairingError({ ...paired, adversaryVerifierKey: 'reviewer' }, true)).toBeNull();
+  });
+
+  it('refuses a verifier without a key, or without the verifier pass', () => {
+    expect(
+      adversaryPairingError({ adversaryVerifierKey: 'reviewer', adversaryVerify: true }, true)?.code
+    ).toBe('ADVERSARY_VERIFIER_WITHOUT_KEY');
+    expect(
+      adversaryPairingError(
+        { adversaryKey: 'adversarialReviewer', adversaryVerifierKey: 'reviewer' },
+        true
+      )?.code
+    ).toBe('ADVERSARY_VERIFIER_WITHOUT_VERIFY');
+  });
+
+  it('holds the verifier to the key grammar and, when it changes, to launchability', () => {
+    expect(adversaryPairingError({ ...paired, adversaryVerifierKey: 'bad key' }, false)?.code).toBe(
+      'ADVERSARY_KEY_INVALID'
+    );
+    expect(
+      adversaryPairingError({ ...paired, adversaryVerifierKey: 'securityReview' }, false, true)
+        ?.code
+    ).toBe('ADVERSARY_NOT_LAUNCHABLE');
+    // A verifier the version already carries is not re-litigated by an edit of another field.
+    expect(
+      adversaryPairingError({ ...paired, adversaryVerifierKey: 'securityReview' }, false, false)
+    ).toBeNull();
   });
 });

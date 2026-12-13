@@ -1,13 +1,11 @@
 import type { PrismaClient } from '@auto-swe/shared';
 import type { AccessLog } from '@auto-swe/shared/lib/accessActor';
-import { permissionMeets } from '@auto-swe/shared/lib/githubPermission';
-import type { RepoAccessGate } from '@auto-swe/shared/lib/repoAccessGate';
 import {
-  lookupPermissionViaUserCredential,
-  lookupRepoPermission,
-  type PermissionRepo,
-  verifiedGithubLoginFor,
-} from '@auto-swe/shared/lib/repoPermission';
+  decidePushPermission,
+  type PushPermissionActor,
+  type RepoAccessGate,
+} from '@auto-swe/shared/lib/repoAccessGate';
+import type { PermissionRepo } from '@auto-swe/shared/lib/repoPermission';
 import { isPlatformAdmin } from '@auto-swe/shared/permissions';
 import type { FastifyReply } from 'fastify';
 import type { JwtPayload } from '../plugins/auth.js';
@@ -83,37 +81,21 @@ export async function authorizeTeamLaunch(
 export type PushPermission = { ok: true } | { ok: false; reason: string };
 
 /**
- * Whether `userId` holds GitHub write (push) permission on `repo`, asked live. Fails closed: no
- * GitHub identity, an unanswered lookup and a host the platform cannot ask about all refuse.
- * Unlike the access gate this does not depend on the gate's mode and has no ADMIN bypass: the
- * writer pushes a branch as that person's identity.
+ * Whether `actor` may have a run push to `repo`: the agent-run delivery decision
+ * (`decidePushPermission`), read at the repository's team and organization, so the
+ * `agentRun.requirePushPermission` waiver and the `agentRun.principalsMayDeliver` switch apply
+ * here as they do to an agent run's own launch. A person's GitHub write permission is asked live;
+ * there is no ADMIN bypass. Fails closed.
  */
 export async function checkPushPermission(
   prisma: PrismaClient,
-  userId: string,
-  repo: PermissionRepo & { id: string }
+  actor: PushPermissionActor,
+  repo: PermissionRepo & { id: string; teamId: string; team: { orgId: string } }
 ): Promise<PushPermission> {
-  try {
-    const viaCredential = await lookupPermissionViaUserCredential(prisma, repo, userId);
-    const lookup =
-      viaCredential ??
-      (await (async () => {
-        const login = await verifiedGithubLoginFor(prisma, userId);
-        return login ? lookupRepoPermission(repo, login) : null;
-      })());
-    if (!lookup) {
-      return { ok: false, reason: 'no GitHub identity to check push permission against' };
-    }
-    if (!lookup.ok) {
-      return {
-        ok: false,
-        reason: `GitHub push permission could not be confirmed (${lookup.failure})`,
-      };
-    }
-    return permissionMeets(lookup.permission, 'write')
-      ? { ok: true }
-      : { ok: false, reason: 'GitHub reports no push access to this repository' };
-  } catch {
-    return { ok: false, reason: 'GitHub push permission could not be confirmed' };
-  }
+  const decision = await decidePushPermission(prisma, {
+    actor,
+    repo,
+    settingsCtx: { orgId: repo.team.orgId, teamId: repo.teamId },
+  });
+  return decision.allowed ? { ok: true } : { ok: false, reason: decision.message };
 }

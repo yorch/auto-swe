@@ -554,6 +554,8 @@ export interface AdversaryFindingDailyRollupFindingInput {
   agentKey: string;
   delivered: boolean;
   humanActedOn: boolean;
+  /** Path-only mark; absent on rows read before the column existed. */
+  humanActedOnFile?: boolean;
   ruling: string | null;
   runId: string;
   verified: boolean | null;
@@ -570,6 +572,7 @@ export interface AdversaryFindingDailyRollupRow {
   findings: number;
   fixed: number;
   humanActedOn: number;
+  humanActedOnFile: number;
   launchedById: string | null;
   orgId: string | null;
   repoId: string | null;
@@ -618,6 +621,7 @@ export function buildAdversaryFindingDailyRollups(input: {
       findings: 0,
       fixed: 0,
       humanActedOn: 0,
+      humanActedOnFile: 0,
       launchedById: run.launchedById ?? null,
       orgId: run.attributedOrgId,
       repoId: run.repoId ?? null,
@@ -646,8 +650,11 @@ export function buildAdversaryFindingDailyRollups(input: {
     } else if (finding.verified === false) {
       row.verifiedFalse++;
     }
+    // Disjoint: the file mark counts only a finding with no line match ("file only").
     if (finding.humanActedOn) {
       row.humanActedOn++;
+    } else if (finding.humanActedOnFile) {
+      row.humanActedOnFile++;
     }
     if (finding.delivered) {
       row.delivered++;

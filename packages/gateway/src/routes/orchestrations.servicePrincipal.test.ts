@@ -20,6 +20,9 @@ vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
 vi.mock('@auto-swe/shared/config', () => ({
   resolveSetting: vi.fn(async () => true),
   resolveSettings: vi.fn(async () => ({
+    // A principal holds no push permission: its writer delivers by `agentRun.principalsMayDeliver`.
+    'agentRun.principalsMayDeliver': true,
+    'agentRun.requirePushPermission': true,
     'mcp.maxConcurrentRuns': 5,
     'mcp.writeCallsPerMinute': 100,
     'mcp.writeToolsEnabled': true,

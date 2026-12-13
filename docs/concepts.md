@@ -160,7 +160,8 @@ attempt preserves the request identity, while an agent attempt allocates a fresh
 When the attempt failed on something another attempt cannot get past whatever it is told, the panel
 offers a plain **Retry** instead of **Retry with instructions**, with the reason beside it and no
 instructions field. It runs the request again as it was; an agent run goes through its re-run
-endpoint, which takes the default budget tier, re-validates the models and applies today's policy
+endpoint, which keeps the original budget tier for the person who made the request (the default
+tier for anyone else), re-validates the models and applies today's policy
 (the stricter egress policy), reports to no callback, and asks first when the run delivers a branch
 or pull request. What a Retry does depends on the cause. Where the cause is checked before an
 attempt starts on every retry path, the retry is refused with the reason (`422 PREFLIGHT_FAILED`
@@ -169,8 +170,10 @@ from launch preflight's git-credential check, shown with the gateway's own wordi
 `REPO_HOST_MISCONFIGURED`, `REPO_INSTALLATION_HOST_MISMATCH`. `AGENT_RUNS_DISABLED` and
 `REPO_HOST_NOT_ALLOWED` are refused up front only for an agent run, whose re-run goes through the
 agent-run launch; a template run's retry checks neither, so there the attempt starts and fails the
-same way. For the rest (`CREDENTIAL_UNREADABLE`, `REPO_NOT_VISIBLE_TO_INSTALLATION`,
-`MODEL_UNPRICED`, `MODEL_CONFIG_INVALID`, `PLUGIN_NOT_ENABLED`, `HARNESS_UNSUPPORTED_MODEL`,
+same way. `PUSH_PERMISSION_REQUIRED` is the same: an agent re-run that delivers asks GitHub for the
+re-runner's push permission before it starts, and it clears once that person has write access and a
+linked GitHub identity, or an administrator waives `agentRun.requirePushPermission`. For the rest (`CREDENTIAL_UNREADABLE`,
+`REPO_NOT_VISIBLE_TO_INSTALLATION`, `MODEL_UNPRICED`, `MODEL_CONFIG_INVALID`, `PLUGIN_NOT_ENABLED`, `HARNESS_UNSUPPORTED_MODEL`,
 `EGRESS_POLICY_UNENFORCEABLE`, `HARNESS_POLICY_UNENFORCEABLE`, `WORKSPACE_BACKEND_UNSUPPORTED`)
 nothing checks first, so a Retry starts an attempt that fails the same way until the cause is
 fixed; the reason names who fixes it (the launcher re-saving an unreadable token, an administrator

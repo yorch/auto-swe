@@ -518,6 +518,7 @@ async function bindPlugin(
         adversaryRounds: head.adversaryRounds,
         adversaryRunTests: head.adversaryRunTests,
         adversaryTools: head.adversaryTools,
+        adversaryVerifierKey: head.adversaryVerifierKey,
         adversaryVerify: head.adversaryVerify,
         channelId: head.channelId,
         createdById: installedById,

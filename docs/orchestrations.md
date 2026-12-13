@@ -138,8 +138,9 @@ The tier is the orchestration's tier: the orchestrator's own ledger row carries 
 launched with it, so every run has the tier's token caps on its own. The orchestrator also stops taking
 turns when its model price or the organisation's USD cap says so (section 2). `deliveryDefault` is stored
 with the orchestration and shown on the attach card. The orchestrator chooses `branch` or `draft_pr` in
-each writer spawn, and the launcher's push permission (for a person; section 1, Service principals, for a
-principal) and the path scopes bound what the writer can do.
+each writer spawn, and the launcher's push permission (for a person; for a principal,
+`agentRun.principalsMayDeliver`, see Service principals below) and the path scopes bound what the writer
+can do.
 For an orchestration launched through MCP, `deliveryDefault` is also a ceiling: a writer's delivery must
 be allowed by the live setting `mcp.agentRunAllowedDeliverModes` and cannot exceed the launch's
 `deliveryDefault` (`none` allows no writer, `branch` allows `branch`, `draft_pr` allows both).
@@ -161,9 +162,10 @@ orchestrator or a child, cancel a child, cancel the orchestration and end it, an
 orchestrations (section 7). Nobody can approve a tool call or attach a repository for it, since both are a
 person's acts, so any MCP write its agents attempt is denied and it works on the repository it was
 launched with. A writer child is allowed when the repository is on the principal's allowlist and the
-principal's team owns it or has it shared; there is no GitHub push permission to ask about, and each child
-spawn takes the same launch guard as a direct service-principal agent run (the daily and in-flight
-limits). The push policy, the path scopes and the security gate still bound the delivery. The principal's
+principal's team owns it or has it shared, and the ADMIN-only setting `agentRun.principalsMayDeliver` (on
+by default, read at the repository's team) is on; there is no GitHub push permission to ask about, so with
+the setting off a writer spawn answers `409 PUSH_PERMISSION_REQUIRED`. Each child spawn takes the same launch
+guard as a direct service-principal agent run (the daily and in-flight limits). The push policy, the path scopes and the security gate still bound the delivery. The principal's
 `Idempotency-Key` is scoped to the principal. A principal cannot launch without a repository
 (`400 REPO_REQUIRED`).
 
@@ -282,7 +284,7 @@ A child is one agent run started by an intent. It has a **role**, a **label**, a
 | Delivery | `none` | `branch` or `draft_pr` |
 | Path scopes | None | 1 to 20, required |
 | Repository | Optional | Required (attached) |
-| Launcher's GitHub push permission | Not checked | Checked live at every spawn |
+| Launcher's GitHub push permission | Not checked | Checked live at every spawn (a principal: `agentRun.principalsMayDeliver`) |
 | Where it runs | With a repository: a clone of the default branch, delivering nothing. Without: no workspace at all | A clone of the default branch, then the agent-run delivery path |
 
 A reader cannot change anything outside its own container. A **repo-less** reader has no workspace: it
@@ -344,8 +346,9 @@ token and the intent. The gateway is the authority. It validates in this order a
    child, so two concurrent spawns cannot both pass. A start that fails leaves no child row.
 
 A malformed intent is `422 INVALID_INTENT`. Every refusal writes an audit entry and, on the worker side,
-a notice the next turn reads. A run an orchestration started cannot be re-run
-(`409 ORCHESTRATION_CHILD_NO_RERUN`); the orchestrator starts another instead.
+a notice the next turn reads. A run an orchestration started can be re-run by a person as a
+standalone run, attached to no orchestration ([agent-runs.md](./agent-runs.md#1-launching-one)); the orchestrator starts another
+child instead of re-running one.
 
 ### The result contract
 
@@ -922,11 +925,12 @@ the user, so a client polls and tries again after a slot frees.
   reload of the transcript (a fresh read from the start) always shows it.
 - **The default allowlist is not tuned per team.** An organisation can override it; a team cannot, and a
   launcher who wants fewer agents narrows the pre-selection in the form or passes `allowlist`.
-- **GitHub push permission is checked per writer spawn for a person; direct agent runs do not check it.**
-  A person's writer needs the launcher to hold push permission, live, at each spawn, with no ADMIN
-  bypass. A principal-launched writer is authorised by the principal's allowlist and team instead. A direct agent
-  run that delivers does not, and the repository's own push-triggered workflows are still reachable by a
-  pushed branch ([agent-runs.md](./agent-runs.md#limitations)).
+- **GitHub push permission is asked at spawn, not held for the child.** A person's writer needs the
+  launcher to hold push permission, live, at each spawn and again in the worker, with no platform-ADMIN
+  bypass; `agentRun.requirePushPermission` off waives it. A principal-launched writer is authorised by the
+  principal's allowlist and team while `agentRun.principalsMayDeliver` is on, with no GitHub question at
+  all. Either way the repository's own push-triggered workflows are reachable by a pushed branch
+  ([agent-runs.md](./agent-runs.md#limitations)).
 - **A principal's other tokens keep an orchestration alive.** The model records which principal launched
   an orchestration, not which of its tokens, so any unrevoked, unexpired `runs:agent` token of that
   principal keeps the orchestration's authority to act.

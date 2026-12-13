@@ -37,7 +37,7 @@ import { useMcpConnections } from '@/hooks/useMcpConnections';
 import { useTeamSkills } from '@/hooks/useSkills';
 import { useTeamPlugins } from '@/hooks/useTeamPlugins';
 import { modelLabel } from '@/lib/agentDisplay';
-import { buildAgentUpdate } from '@/lib/agentEditPatch';
+import { buildAgentUpdate, normaliseAdversaryCreate } from '@/lib/agentEditPatch';
 import { describeAgentSaveError } from '@/lib/agentSaveError';
 import { scanWarningLead } from '@/lib/scanWarnings';
 
@@ -137,7 +137,9 @@ export function TeamAgentLibrarySection({ teamId }: { teamId: string }) {
     try {
       setSaveWarnings(
         await createAgent.mutateAsync(
-          cleanAgentPayload({ ...form, harnessProfiles: createProfiles }) as CreateTeamAgentBody
+          cleanAgentPayload(
+            normaliseAdversaryCreate({ ...form, harnessProfiles: createProfiles })
+          ) as CreateTeamAgentBody
         )
       );
       setCreateOpen(false);

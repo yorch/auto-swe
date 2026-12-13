@@ -42,6 +42,8 @@ export interface AgentFormValue {
   adversaryTools?: boolean;
   /** Confirm each CRITICAL or HIGH finding with one more call. Needs an adversary. */
   adversaryVerify?: boolean;
+  /** The agent that makes the verifier call instead of the adversary. Needs `adversaryVerify`. */
+  adversaryVerifierKey?: string | null;
 }
 
 const REASONING_OPTIONS: { label: string; value: '' | ReasoningLevel }[] = [
@@ -417,7 +419,7 @@ export function AgentFormFields({
             <Checkbox
               checked={Boolean(value.adversaryKey?.trim()) && value.adversaryRunTests === true}
               disabled={!value.adversaryKey?.trim()}
-              hint="Before each review, set up a copy of the repository at the base commit, apply the change and run the repository’s test command there (no network, the base commit’s test files; dependencies the change adds are not installed). A failing run is a HIGH finding the adversary may withdraw with a reason."
+              hint="Before each review, set up a copy of the repository at the base commit, apply the change and run the repository’s test command there (no network, the base commit’s test files; a changed manifest is installed offline from what setup fetched). A failing run is a HIGH finding the adversary may withdraw with a reason."
               label="Run the tests before each review"
               onChange={(e) => onChange({ adversaryRunTests: e.target.checked })}
             />
@@ -431,9 +433,23 @@ export function AgentFormFields({
             <Checkbox
               checked={Boolean(value.adversaryKey?.trim()) && value.adversaryVerify === true}
               disabled={!value.adversaryKey?.trim()}
-              hint="One more call by the adversary must confirm each new CRITICAL or HIGH finding; one it does not confirm is downgraded to MEDIUM."
+              hint="One more call, by the adversary or the verifier agent below, must confirm each new CRITICAL or HIGH finding; one it does not confirm is downgraded to MEDIUM."
               label="Verify blocking findings"
-              onChange={(e) => onChange({ adversaryVerify: e.target.checked })}
+              onChange={(e) =>
+                onChange({
+                  adversaryVerify: e.target.checked,
+                  ...(e.target.checked ? {} : { adversaryVerifierKey: '' }),
+                })
+              }
+            />
+            <Input
+              disabled={!(value.adversaryKey?.trim() && value.adversaryVerify === true)}
+              hint="The agent that makes the verifier call, on its own model. Leave blank for the adversary itself. Needs Verify blocking findings."
+              label="Verifier agent key"
+              list="adversary-agent-keys"
+              onChange={(e) => onChange({ adversaryVerifierKey: e.target.value })}
+              placeholder="The adversary"
+              value={value.adversaryVerifierKey ?? ''}
             />
           </div>
         </fieldset>

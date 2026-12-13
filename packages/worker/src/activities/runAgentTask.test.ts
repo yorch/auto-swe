@@ -229,6 +229,42 @@ vi.mock('../lib/config/agentSpec.js', async (orig) => {
 });
 vi.mock('../lib/models.js', () => ({ resolveModel: vi.fn(() => 'model') }));
 vi.mock('../lib/config/mcpConnection.js', () => ({ resolveAgentMcpUrl: vi.fn(async () => null) }));
+const guards = vi.hoisted(() => ({
+  launcherOf: vi.fn(async () => ({ kind: 'user', userId: 'user-1' })),
+  mayPush: vi.fn(async (_args: { stage: string }) => {}),
+  // The plan resolves the agent's connection once (through the mocked resolver); the loops bind
+  // only what it returns.
+  planMcp: vi.fn(
+    async (args: {
+      agentCtx: unknown;
+      egressPolicy: string;
+      key: string;
+      tenant: unknown;
+      tracer: unknown;
+      withhold: boolean;
+    }) => {
+      const { resolveAgentMcpUrl } = await import('../lib/config/mcpConnection.js');
+      const target = args.withhold
+        ? null
+        : await resolveAgentMcpUrl(args.key, args.agentCtx as never, {
+            tenant: args.tenant as never,
+            tracer: args.tracer as never,
+          });
+      return {
+        egressPolicy: args.egressPolicy,
+        egressRestrictedForMcp: false,
+        mcp: target ? 'bound' : 'none',
+        target,
+      };
+    }
+  ),
+}));
+// The launcher's push permission and MCP reach are unit-tested in agentRunLauncherGuards.test.ts.
+vi.mock('../lib/agentRunLauncherGuards.js', () => ({
+  agentRunLauncherOf: guards.launcherOf,
+  assertAgentRunMayPush: guards.mayPush,
+  planAgentRunMcp: guards.planMcp,
+}));
 vi.mock('../agents/mcpTools.js', async (orig) => ({
   isMcpToolEnabled: (await orig<typeof import('../agents/mcpTools.js')>()).isMcpToolEnabled,
   loadMcpTools: vi.fn(),
@@ -1975,5 +2011,107 @@ describe('withholdMcp (the follow-up of an orchestration child)', () => {
         expect(m.claudeCodeRuntime.mock.calls[0]?.[0]).toMatchObject({ mcp: MCP });
       }
     });
+  });
+});
+
+describe("the launcher's push permission and MCP reach", () => {
+  const deliver = (d: 'none' | 'branch') =>
+    request({ payload: { agentRef: 'contentWriter', deliver: d } });
+
+  it('asks before the clone and again before the push, for the run’s own launcher', async () => {
+    guards.launcherOf.mockResolvedValueOnce({ kind: 'user', userId: 'launcher-9' });
+    const order: string[] = [];
+    guards.mayPush.mockImplementation(async (args: { stage: string }) => {
+      order.push(`check:${args.stage}`);
+    });
+    m.push.mockImplementationOnce(async () => {
+      order.push('push');
+    });
+    await runAgentTask({ request: deliver('branch') });
+    expect(order).toEqual(['check:start', 'check:push', 'push']);
+    // The first check runs before any container exists, the second after both.
+    const workspaces = vi.mocked(createWorkspace).mock.invocationCallOrder;
+    expect(guards.mayPush.mock.invocationCallOrder[0]).toBeLessThan(workspaces[0] as number);
+    expect(guards.mayPush.mock.invocationCallOrder[1]).toBeGreaterThan(workspaces[1] as number);
+    expect(guards.mayPush.mock.calls[0]?.[0]).toMatchObject({
+      launcher: { kind: 'user', userId: 'launcher-9' },
+      repo: expect.objectContaining({ id: expect.any(String) }),
+    });
+    guards.mayPush.mockImplementation(async () => {});
+  });
+
+  it('refuses PUSH_PERMISSION_REQUIRED before any container exists, and never pushes', async () => {
+    guards.mayPush.mockRejectedValueOnce(
+      ApplicationFailure.nonRetryable('no push', 'PUSH_PERMISSION_REQUIRED')
+    );
+    await expect(runAgentTask({ request: deliver('branch') })).rejects.toMatchObject({
+      type: 'PUSH_PERMISSION_REQUIRED',
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+    expect(m.push).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for deliver: none', async () => {
+    await runAgentTask({ request: deliver('none') });
+    expect(guards.mayPush).not.toHaveBeenCalled();
+  });
+
+  it('drops MCP on both loops and says so when the launcher cannot reach it', async () => {
+    m.toolKeys = ['mcp'];
+    vi.mocked(resolveAgentMcpUrl).mockResolvedValue({ url: 'https://mcp.example/mcp' } as never);
+    guards.planMcp.mockResolvedValueOnce({
+      egressPolicy: 'open',
+      egressRestrictedForMcp: false,
+      mcp: 'dropped_unreachable',
+      target: null,
+    });
+    const r = await runAgentTask({ request: deliver('none') });
+    expect(resolveAgentMcpUrl).not.toHaveBeenCalled();
+    expect(loadMcpTools).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ mcp: 'dropped_unreachable' });
+    expect(r).not.toHaveProperty('mcpEgress');
+  });
+
+  it.each([['mastra'], ['claude-code']])(
+    'binds only the planned connection on the %s loop, never one resolved later',
+    async (runtime) => {
+      m.runtime = runtime;
+      m.toolKeys = ['mcp'];
+      // The plan bound nothing (its check failed, say), so egress stayed open; a later resolution
+      // that would now return a target must not bind it into that workspace.
+      guards.planMcp.mockResolvedValueOnce({
+        egressPolicy: 'open',
+        egressRestrictedForMcp: false,
+        mcp: 'none',
+        target: null,
+      });
+      vi.mocked(resolveAgentMcpUrl).mockResolvedValue({ url: 'https://mcp.example/mcp' } as never);
+      await runAgentTask({ request: deliver('none') });
+      expect(resolveAgentMcpUrl).not.toHaveBeenCalled();
+      expect(loadMcpTools).not.toHaveBeenCalled();
+      if (runtime === 'claude-code') {
+        expect(m.claudeCodeRuntime.mock.calls[0]?.[0]).toMatchObject({ mcp: null });
+      }
+    }
+  );
+
+  it('runs the workspace under the narrowed egress and notes it when MCP binds', async () => {
+    egressPolicy.value = 'open';
+    guards.planMcp.mockResolvedValueOnce({
+      egressPolicy: 'restricted',
+      egressRestrictedForMcp: true,
+      mcp: 'bound',
+      target: null,
+    });
+    const r = await runAgentTask({ request: deliver('branch') });
+    expect(guards.planMcp.mock.calls.at(-1)?.[0]).toMatchObject({
+      egressPolicy: 'open',
+      tenant: expect.objectContaining({ launcher: { kind: 'user', userId: 'user-1' } }),
+    });
+    const calls = vi.mocked(createWorkspace).mock.calls;
+    expect(calls[0]?.[6]).toMatchObject({ egressPolicy: 'restricted' });
+    // The trusted container follows the narrowed policy: blocked, the git host only.
+    expect(calls[1]?.[6]).toMatchObject({ egressPolicy: 'blocked' });
+    expect(r).toMatchObject({ mcp: 'bound', mcpEgress: 'restricted' });
   });
 });

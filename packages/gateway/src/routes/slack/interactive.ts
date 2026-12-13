@@ -8,6 +8,10 @@ import { can, userActor } from '@auto-swe/shared/permissions';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { anyOfTeams } from '../../lib/launchAuthorization.js';
 import { buildWorkflowRunControlFilter } from '../../lib/runVisibility.js';
+import {
+  handleAgentRunLaunchAction,
+  SLACK_AGENT_RUN_ACTION_ID,
+} from '../../lib/slack/agentRunActions.js';
 import { handleAskMessageShortcut } from '../../lib/slack/channelEvents.js';
 import { handleHitlModalSubmission, handleHitlResolveAction } from '../../lib/slack/hitlActions.js';
 import { HITL_COMMENT_BLOCK, HITL_MODAL_CALLBACK_ID } from '../../lib/slack/hitlModal.js';
@@ -129,6 +133,7 @@ export async function registerInteractiveRoutes(fastify: FastifyInstance): Promi
       const actionId = payload.actions?.[0]?.action_id ?? '';
       const isHitlResolve = actionId === 'hitl_resolve' || actionId.startsWith('hitl_resolve:');
       const isRunPlanGenerate = actionId === SLACK_RUN_PLAN_ACTION_ID;
+      const isAgentRunLaunch = actionId === SLACK_AGENT_RUN_ACTION_ID;
       const isHitlModalSubmission =
         payload.type === 'view_submission' && payload.view?.callback_id === HITL_MODAL_CALLBACK_ID;
       const isRunShortcut =
@@ -192,6 +197,16 @@ export async function registerInteractiveRoutes(fastify: FastifyInstance): Promi
           await respondToInteraction(
             payload,
             ':lock: Link your Slack account in Settings first — generating a plan acts as you.',
+            { ephemeral: true }
+          );
+          return { data: { ignored: true, reason: 'slack_user_not_linked' } };
+        }
+        if (isAgentRunLaunch) {
+          // An agent run acts as the platform user the clicker links to; an unlinked or
+          // deactivated one is told how to link, privately, and nothing starts.
+          await respondToInteraction(
+            payload,
+            ':lock: Link your Slack account in Settings first — an agent run acts as you.',
             { ephemeral: true }
           );
           return { data: { ignored: true, reason: 'slack_user_not_linked' } };
@@ -263,6 +278,12 @@ export async function registerInteractiveRoutes(fastify: FastifyInstance): Promi
       // clicker. It never approves a plan or launches a run; that is the dashboard's.
       if (isRunPlanGenerate) {
         return handleRunPlanGenerateAction(fastify, request, user, payload, signingSecret);
+      }
+
+      // "Start agent run" button posted by the channel assistant: launches through the agent-run
+      // route as the clicker, the same path as `/auto-swe run <org/repo> <prompt>`.
+      if (isAgentRunLaunch) {
+        return handleAgentRunLaunchAction(fastify, request, user, payload, signingSecret);
       }
 
       // Handle known actions

@@ -13,6 +13,14 @@ const cfg = vi.hoisted(() => ({
   /** The platform PAT the launch preflight finds; null is "none configured". */
   githubToken: 'ghp_platform' as string | null,
   hostsOk: true,
+  /**
+   * The push-permission decision a delivering launch gets. Permitted unless a test is about the
+   * refusal; the decision itself is unit-tested in `repoAccessGate.test.ts`.
+   */
+  push: { allowed: true, reason: 'permitted' } as
+    | { allowed: true; reason: 'permitted' | 'waived' }
+    | { allowed: false; refusal: string; message: string },
+  pushCalls: [] as unknown[],
   /** The repository's owner and name; `your-org/your-repo` is the seeded placeholder. */
   repoIdentity: { organizationName: 'acme', repoName: 'api' },
   settings: {
@@ -44,6 +52,13 @@ vi.mock('@auto-swe/shared/lib/connectionCredential', async (orig) => ({
   ),
   resolveUserCredentialPolicy: vi.fn(async () => ({ enabled: false, hosts: [] })),
 }));
+vi.mock('@auto-swe/shared/lib/repoAccessGate', async (orig) => ({
+  ...(await orig<typeof import('@auto-swe/shared/lib/repoAccessGate')>()),
+  decidePushPermission: vi.fn(async (_prisma: unknown, input: unknown) => {
+    cfg.pushCalls.push(input);
+    return cfg.push;
+  }),
+}));
 vi.mock('@auto-swe/shared/lib/systemConfig', () => ({
   resolveGitHubConfig: vi.fn(async () => ({
     apiUrl: 'https://api.github.com',
@@ -69,6 +84,8 @@ import { agentRunRoutes } from './agentRuns.js';
 
 // The model settings are per test; nothing carries over between them.
 afterEach(() => {
+  cfg.push = { allowed: true, reason: 'permitted' };
+  cfg.pushCalls.length = 0;
   delete cfg.settings['models.selectableAllowlist'];
   delete cfg.settings['workspace.agentRunRuntime'];
 });
@@ -500,6 +517,39 @@ describe('POST /api/v1/agent-runs', () => {
     expect(mismatch.statusCode).toBe(422);
     expect(mismatch.json().error.code).toBe('IDEMPOTENCY_KEY_MISMATCH');
     expect(started).toHaveLength(1);
+  });
+
+  describe('push permission', () => {
+    it('asks for the launcher before a delivering run, and not for deliver: none', async () => {
+      await post({});
+      expect(cfg.pushCalls).toHaveLength(0);
+      const res = await post({ deliver: 'branch' });
+      expect(res.statusCode).toBe(201);
+      expect(cfg.pushCalls).toEqual([
+        expect.objectContaining({
+          actor: { kind: 'user', userId: USER },
+          repo: expect.objectContaining({ id: REPO }),
+        }),
+      ]);
+    });
+
+    it('refuses PUSH_PERMISSION_REQUIRED, starting nothing, when the launcher may not push', async () => {
+      cfg.push = {
+        allowed: false,
+        message: 'GitHub reports that the launcher does not have it',
+        refusal: 'insufficient-permission',
+      };
+      for (const deliver of ['branch', 'draft_pr']) {
+        const res = await post({ deliver });
+        expect(res.statusCode).toBe(403);
+        expect(res.json().error.code).toBe('PUSH_PERMISSION_REQUIRED');
+        expect(res.json().error.message).toContain('does not have it');
+      }
+      expect(started).toHaveLength(0);
+      expect(ledgers).toHaveLength(0);
+      // deliver: none still launches.
+      expect((await post({})).statusCode).toBe(201);
+    });
   });
 
   it('assigns a branch only when the run delivers', async () => {
@@ -1270,23 +1320,101 @@ describe('POST /api/v1/agent-runs/:id/rerun', () => {
     });
   });
 
-  it('refuses to re-run a child of an orchestration (the rebuilt payload would drop its scopes)', async () => {
+  it('asks the re-runner for push permission, refusing a delivering re-run without it', async () => {
+    cfg.push = { allowed: false, message: 'no', refusal: 'no-github-identity' };
+    const { app, started } = await build(prevRun);
+    const res = await app.inject({
+      headers: { authorization: 'Bearer t' },
+      method: 'POST',
+      url: `/api/v1/agent-runs/${PREV_RUN}/rerun`,
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('PUSH_PERMISSION_REQUIRED');
+    expect(cfg.pushCalls).toEqual([
+      expect.objectContaining({ actor: { kind: 'user', userId: 'user-2' } }),
+    ]);
+    expect(started).toHaveLength(0);
+    await app.close();
+  });
+
+  it('re-runs a child of an orchestration as a standalone run with its own request', async () => {
+    const orchestrationId = 'cccccccc-1111-4111-8111-cccccccccccc';
     const { app, started } = await build({
       ...prevRun,
-      payload: {
-        ...prevRun.payload,
-        orchestrationId: 'cccccccc-1111-4111-8111-cccccccccccc',
-        pathScopes: ['src/**'],
-      },
+      payload: { ...prevRun.payload, deliver: 'none', orchestrationId, pathScopes: ['src/**'] },
     });
     const res = await app.inject({
       headers: { authorization: 'Bearer t' },
       method: 'POST',
       url: `/api/v1/agent-runs/${PREV_RUN}/rerun`,
     });
-    expect(res.statusCode).toBe(409);
-    expect(res.json().error.code).toBe('ORCHESTRATION_CHILD_NO_RERUN');
-    expect(started).toHaveLength(0);
+    expect(res.statusCode).toBe(201);
+    const req = started[0]?.input.request as Record<string, unknown>;
+    // Its own request, launched by the person re-running it, attached to no orchestration.
+    expect(res.json().data.workRequestId).not.toBe(PREV_RUN);
+    expect(req.workRequestId).not.toBe(PREV_RUN);
+    expect(req.launchedById).toBe('user-2');
+    expect(req).not.toHaveProperty('parentWorkflowId');
+    expect(req.payload).toMatchObject({ rerunOfOrchestrationId: orchestrationId });
+    expect(req.payload).not.toHaveProperty('orchestrationId');
+    expect(req.payload).not.toHaveProperty('pathScopes');
+    expect(req).toMatchObject({ rerunOfRunId: PREV_WORKFLOW_RUN });
+    await app.close();
+  });
+
+  it('keeps the original run budget tier when its launcher re-runs it', async () => {
+    const { app, started } = await build({
+      ...prevRun,
+      payload: { ...prevRun.payload, deliver: 'none' },
+      requestedById: 'user-2',
+      requestPayload: JSON.stringify({ agent: 'contentWriter', budgetTier: 'EPIC' }),
+    });
+    const res = await app.inject({
+      headers: { authorization: 'Bearer t' },
+      method: 'POST',
+      url: `/api/v1/agent-runs/${PREV_RUN}/rerun`,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(started[0]?.input.request).toMatchObject({ budgetTier: 'EPIC' });
+    await app.close();
+  });
+
+  it('re-runs at STANDARD when someone other than the original launcher re-runs it', async () => {
+    const { app, started } = await build({
+      ...prevRun,
+      payload: { ...prevRun.payload, deliver: 'none' },
+      requestedById: 'user-1',
+      requestPayload: JSON.stringify({ agent: 'contentWriter', budgetTier: 'EPIC' }),
+    });
+    const res = await app.inject({
+      headers: { authorization: 'Bearer t' },
+      method: 'POST',
+      url: `/api/v1/agent-runs/${PREV_RUN}/rerun`,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(started[0]?.input.request).toMatchObject({ budgetTier: 'STANDARD' });
+    await app.close();
+  });
+
+  it('gives a re-run of a run started from Slack its own request, without the Slack binding', async () => {
+    const { app, started } = await build({
+      ...prevRun,
+      payload: { ...prevRun.payload, deliver: 'none' },
+      slackChannelId: 'C1',
+      slackStatusTs: '1700.0001',
+    });
+    const res = await app.inject({
+      headers: { authorization: 'Bearer t' },
+      method: 'POST',
+      url: `/api/v1/agent-runs/${PREV_RUN}/rerun`,
+    });
+    expect(res.statusCode).toBe(201);
+    const req = started[0]?.input.request as Record<string, unknown>;
+    // A new request, so the original's status message and thread stay the original's.
+    expect(req.workRequestId).not.toBe(PREV_RUN);
+    expect(res.json().data.workRequestId).not.toBe(PREV_RUN);
+    expect(req).toMatchObject({ rerunOfRunId: PREV_WORKFLOW_RUN });
+    expect(runLookups).toContainEqual({ workRequestId: PREV_RUN });
     await app.close();
   });
 

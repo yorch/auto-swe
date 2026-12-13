@@ -81,6 +81,23 @@ export const PROPOSE_RUN_TOOL_PROMPT_NOTE = [
 ].join('');
 
 /**
+ * The `launchAgentRun` tool, offered beside `proposeRun` (never for another person's message). It
+ * records an intent only; fixed code posts a confirmation with a button only the asker can press.
+ */
+export const LAUNCH_AGENT_RUN_TOOL_PROMPT_NOTE = [
+  '',
+  'You also have a `launchAgentRun` tool. Use it when the user asks for one library agent to ',
+  'do a task in a repository right away (e.g. "have the implementer fix the flaky test in ',
+  'payments-api and open a PR"). It does not start anything itself: fixed code posts a ',
+  'confirmation quoting THEIR OWN message as the task, with a "Start agent run" button only ',
+  'they can press, and the run acts as them. You cannot supply or change the task; pass only ',
+  '`agentKey` if they named an agent, `deliver` ("none", "branch" or "draft_pr", only when they ',
+  'asked for a branch or a pull request) and, if they named a repository, `repoHint`. Your own ',
+  'reply should be one short sentence. For a reviewed plan use `proposeRun`; for a general ',
+  'multi-step task use `delegateTask`.',
+].join('');
+
+/**
  * Gap H intent gate: appended ONLY for a follow-up continuation turn (a plain thread
  * reply, no re-`@mention`). Tells the agent to stay out of a conversation that isn't
  * directed at it, using the SKIP convention the ambient/reactive paths use so the

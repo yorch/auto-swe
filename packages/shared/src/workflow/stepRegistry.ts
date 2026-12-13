@@ -909,6 +909,10 @@ register({
 register({
   category: 'agent',
   configFields: [],
+  // A typical agent run, priced at the implementer's rate: a tool loop of a few dozen steps whose
+  // context is re-read each step. The step's agent, models, adversary rounds and budget tier are
+  // chosen at launch, so a spec-level estimate cannot see them; the run's tier budget is the cap.
+  costHint: { role: 'implementer', tokensIn: 300_000, tokensOut: 25_000 },
   description:
     'Run a library agent against a repository in a throwaway workspace and optionally publish what it wrote. System template only.',
   internal: true,

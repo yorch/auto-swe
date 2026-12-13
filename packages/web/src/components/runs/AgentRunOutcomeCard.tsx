@@ -90,6 +90,20 @@ export function roundGroundingText(
           ? 'no test command configured'
           : `tests not run (${t.reason === 'time' ? 'not enough time left' : (t.reason ?? 'unavailable')})`
     );
+    if (t.deps) {
+      parts.push(
+        t.deps.status === 'installed'
+          ? 'changed dependencies installed offline'
+          : t.deps.status === 'deps_missing'
+            ? 'dependencies missing (deps_missing): a failing run counts as MEDIUM'
+            : t.deps.status === 'install_failed'
+              ? `offline install failed (${t.deps.reason ?? 'install_failed'})`
+              : `changed dependencies not installed (${t.deps.reason ?? 'no offline install'})`
+      );
+    }
+    if (t.setup === 'per_round' && t.setupNote) {
+      parts.push(`set up afresh (${t.setupNote})`);
+    }
   }
   if (r.toolSteps !== undefined) {
     parts.push(plural(r.toolSteps, 'tool step'));
@@ -131,6 +145,16 @@ function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }
             </span>
           </OutcomeRow>
         )}
+        {adversary.verifier && (
+          <OutcomeRow label="Verifier">
+            <span className="break-all font-mono text-xs text-paper-200">
+              {adversary.verifier.agentKey}
+              {adversary.verifier.version !== undefined ? ` v${adversary.verifier.version}` : ''} on{' '}
+              {adversary.verifier.modelSpec}
+              {adversary.verifier.ran === false ? ' (no call made: nothing to verify)' : ''}
+            </span>
+          </OutcomeRow>
+        )}
         <OutcomeRow label="Reviews run">
           <span className="tabular text-paper-200">
             {adversary.roundsRun} of {adversary.roundsAllowed} allowed
@@ -159,6 +183,12 @@ function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }
       {adversary.sameFamily && (
         <p className="text-xs text-warning-400">
           The adversary and the worker are of the same model family, so this review is less
+          independent than one from a different family.
+        </p>
+      )}
+      {adversary.verifier?.sameFamily && (
+        <p className="text-xs text-warning-400">
+          The verifier and the worker are of the same model family, so the verification is less
           independent than one from a different family.
         </p>
       )}
@@ -329,6 +359,12 @@ export function AgentRunOutcomeCard({
           </Badge>
           {o.stoppedReason && <Badge tone="warning">{STOP_LABEL[o.stoppedReason]}</Badge>}
           {o.diffUnreadable && <Badge tone="warning">Diff could not be read</Badge>}
+          {o.mcp === 'dropped_unreachable' && (
+            <Badge tone="warning">MCP not bound: launcher cannot reach the connection</Badge>
+          )}
+          {o.mcpEgressRestricted && (
+            <Badge tone="neutral">Egress restricted because MCP was bound</Badge>
+          )}
         </div>
       </div>
 

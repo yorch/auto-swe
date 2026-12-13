@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import { prisma } from '@auto-swe/shared/db';
 import {
   ADVERSARY_MAX_FINDINGS,
@@ -36,6 +37,14 @@ import {
   reviewDiffWithAdversary,
   verifyWithAdversary,
 } from './agentRunAdversary.js';
+import {
+  ARCHIVE_MIN_TIME_MS,
+  archiveSetup,
+  offlineInstall,
+  restoreSetupArchive,
+  SETUP_MARKER,
+  type SetupArchive,
+} from './agentRunSetupArchive.js';
 import { gateCommandFor } from './gateCommand.js';
 import { restoreProtectedTests } from './protectedTests.js';
 import { createWorkspace, type Workspace } from './workspace.js';
@@ -287,6 +296,8 @@ export interface RoundResult {
 
 export interface ReviewSessionArgs {
   adversary: ResolvedAgent;
+  /** The agent that runs the verifier pass, when the version names one; else the adversary. */
+  verifier?: ResolvedAgent;
   grounding?: AdversaryGrounding;
   /** Reviews the plan allows; the trees are captured only when there can be more than one. */
   rounds: number;
@@ -334,6 +345,16 @@ export class AdversaryReviewSession {
   private lastReviewed: number | undefined;
   private readonly records: AgentRunAdversaryRound[] = [];
   private runId: string | undefined | null = null;
+  /**
+   * What setup installed at the base, archived on the first test copy when more than one review
+   * may run: `ready` for the later rounds to extract, or why each round sets up instead.
+   */
+  private setupArchive:
+    | { state: 'ready'; archive: SetupArchive }
+    | { state: 'unavailable'; note: string }
+    | undefined;
+  /** A failure on an extracted copy was confirmed by a fresh setup once; later ones are trusted. */
+  private archiveConfirmed = false;
 
   constructor(private readonly a: ReviewSessionArgs) {
     const prior = Math.max(1, (a.startRound ?? 2) - 1);
@@ -359,14 +380,17 @@ export class AdversaryReviewSession {
 
   /**
    * A fresh review copy: a checkout of the base commit with egress `blocked`, not `trusted` (the
-   * test copy runs the change's code, so it keeps the sandbox runtime). With `setup`, the
-   * repository's setup runs first, at the base, under `workspace.setupEgressPolicy`; the round's
-   * change is applied only after it, so nothing of the change runs during setup.
+   * test copy runs the change's code, so it keeps the sandbox runtime). `setup`: `run`, the
+   * repository's setup runs first, at the base, under `workspace.setupEgressPolicy`; `archive`, the
+   * same, and what it wrote is then archived for the later rounds ({@link archiveSetup}); `reuse`,
+   * no setup, the archive is extracted instead. The round's change is applied only after any of
+   * them, so nothing of the change runs during setup.
    */
   private async reviewCopy(
     patch: RoundPatch,
-    opts: { commit: boolean; setup: boolean }
+    opts: { commit: boolean; setup: 'none' | 'run' | 'archive' | 'reuse' }
   ): Promise<Workspace> {
+    const runsSetup = opts.setup === 'run' || opts.setup === 'archive';
     const ws = await createWorkspace(
       this.a.authedCloneUrl,
       this.a.branch,
@@ -378,10 +402,11 @@ export class AdversaryReviewSession {
         detectedStack: this.a.repo.detectedStack,
         egressPolicy: 'blocked',
         teamId: this.a.repo.teamId,
-        ...(opts.setup
+        ...(runsSetup
           ? {
               repoSetup: {
                 connectionId: this.a.repo.id,
+                ...(opts.setup === 'archive' ? { defer: true } : {}),
                 field: this.a.repo.setup ?? null,
                 recordBlockers: false,
               },
@@ -390,6 +415,15 @@ export class AdversaryReviewSession {
       }
     );
     try {
+      if (opts.setup === 'archive') {
+        // The marker first: everything setup writes after it is what the archive carries.
+        await ws.exec(`touch ${SETUP_MARKER}`);
+        await ws.runSetup?.();
+        await ws.finishSetup?.();
+        await this.archiveFrom(ws);
+      } else if (opts.setup === 'reuse' && this.setupArchive?.state === 'ready') {
+        await restoreSetupArchive(ws, this.setupArchive.archive, { timeLeftMs: this.timeLeft() });
+      }
       await applyRoundPatch(ws, this.a.baseSha, patch);
       if (opts.commit) {
         await ws.exec(
@@ -403,19 +437,123 @@ export class AdversaryReviewSession {
     }
   }
 
+  /** Archive what setup wrote in `ws`, once per session; a failure leaves per-round setup. */
+  private async archiveFrom(ws: Workspace): Promise<void> {
+    if (this.timeLeft() < ARCHIVE_MIN_TIME_MS + TEST_MIN_MS) {
+      // Too little time for a later round to use it: no archive, and each round sets up.
+      this.setupArchive = { note: 'archive_time', state: 'unavailable' };
+      this.a.tracer.addActivityEvent({
+        name: 'agent_run.adversary_setup_archive',
+        outputJson: { status: 'archive_time' },
+      });
+      return;
+    }
+    try {
+      const archived = await archiveSetup(ws, { timeLeftMs: this.timeLeft() });
+      this.setupArchive =
+        'tooLarge' in archived
+          ? { note: 'archive_too_large', state: 'unavailable' }
+          : { archive: archived, state: 'ready' };
+    } catch (err) {
+      throwIfActivityCancelled();
+      logWarn('agent run adversary setup archive unavailable; setting up each round', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      this.setupArchive = { note: 'archive_unavailable', state: 'unavailable' };
+    }
+    this.a.tracer.addActivityEvent({
+      name: 'agent_run.adversary_setup_archive',
+      outputJson:
+        this.setupArchive.state === 'ready'
+          ? { bytes: this.setupArchive.archive.bytes, status: 'ready' }
+          : { status: this.setupArchive.note },
+    });
+  }
+
+  /** The archive no longer stands for setup: drop it, and set up every later round. */
+  private async dropArchive(note: string): Promise<void> {
+    if (this.setupArchive?.state === 'ready') {
+      await rm(this.setupArchive.archive.dir, { force: true, recursive: true }).catch(
+        () => undefined
+      );
+    }
+    this.setupArchive = { note, state: 'unavailable' };
+  }
+
   /**
    * The repository's test command on a fresh review copy, set up at the base, whose test files
-   * are the base's: the command from trusted configuration (`gateCommandFor` with the connection's
-   * commands and the base's `.auto-swe/gates.yml`), the output redacted and cut to its head and
-   * tail. Setup time counts against the extra-work budget: a copy whose setup leaves too little time
-   * runs nothing. The copy runs the change's code, so it is destroyed as soon as the command returns.
+   * are the base's. With more than one review, setup runs once, on the first copy, and later copies
+   * extract its archive instead; a run that fails on an extracted copy is run again on a copy set up
+   * afresh (time allowing), and when that one passes the archive is dropped for the rest of the run.
    */
   private async runTests(
-    patch: RoundPatch
+    patch: RoundPatch,
+    round: number
+  ): Promise<{ tests: AgentRunAdversaryTests; output?: string }> {
+    const first = await this.runTestsOnce(patch, false, round);
+    if (
+      first.tests.setup !== 'reused' ||
+      first.tests.status !== 'failed' ||
+      first.tests.deps?.status === 'deps_missing' ||
+      this.archiveConfirmed ||
+      this.timeLeft() < TEST_MIN_MS
+    ) {
+      return first;
+    }
+    const again = await this.runTestsOnce(patch, true, round);
+    if (again.tests.status === 'passed') {
+      await this.dropArchive('archive_distrusted');
+      return { ...again, tests: { ...again.tests, setupNote: 'archive_distrusted' } };
+    }
+    if (again.tests.status === 'failed') {
+      // A fresh setup fails as the extracted copy did: the archive stands for setup, and a later
+      // round's failure on it is not run twice.
+      this.archiveConfirmed = true;
+      return again;
+    }
+    return first;
+  }
+
+  /**
+   * One test run: the command from trusted configuration (`gateCommandFor` with the connection's
+   * commands and the base's `.auto-swe/gates.yml`), a changed manifest installed offline first,
+   * the output redacted and cut to its head and tail. Setup time counts against the extra-work
+   * budget: a copy whose setup leaves too little time runs nothing. The copy runs the change's
+   * code, so it is destroyed as soon as the command returns.
+   */
+  private async runTestsOnce(
+    patch: RoundPatch,
+    freshSetup: boolean,
+    round: number
   ): Promise<{ tests: AgentRunAdversaryTests; output?: string }> {
     let ws: Workspace | undefined;
+    let setup: NonNullable<AgentRunAdversaryTests['setup']> = 'per_round';
     try {
-      ws = await this.reviewCopy(patch, { commit: true, setup: true });
+      if (!freshSetup && this.setupArchive?.state === 'ready') {
+        try {
+          ws = await this.reviewCopy(patch, { commit: true, setup: 'reuse' });
+          setup = 'reused';
+        } catch (err) {
+          throwIfActivityCancelled();
+          logWarn('agent run adversary setup archive not restored; setting up this round', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          await this.dropArchive('archive_unavailable');
+        }
+      }
+      ws ??= await this.reviewCopy(patch, {
+        commit: true,
+        // Archived only when a later round can still extract it.
+        setup:
+          !freshSetup && round < this.a.rounds && this.setupArchive === undefined
+            ? 'archive'
+            : 'run',
+      });
+      const setupNote =
+        setup === 'per_round' && this.setupArchive?.state === 'unavailable'
+          ? this.setupArchive.note
+          : undefined;
+      const labels = { setup, ...(setupNote ? { setupNote } : {}) };
       const head = (await ws.exec(`${HARDENED_GIT} rev-parse HEAD`)).trim();
       await restoreProtectedTests(ws, {
         baseBranch: this.a.baseBranch,
@@ -423,6 +561,16 @@ export class AdversaryReviewSession {
         branch: this.a.branch,
         headSha: head,
       });
+      // A changed manifest or lockfile, installed with the network already blocked. After the
+      // restore: a build file or package-manager plugin is the change's code, and runs here.
+      const deps = await offlineInstall(ws, {
+        baseSha: this.a.baseSha,
+        detectedStack: this.a.repo.detectedStack,
+        git: HARDENED_GIT,
+        timeLeftMs: this.timeLeft() - TEST_RUN_MIN_MS,
+      });
+      // Nothing the install left running may touch the tree while the tests run.
+      await ws.killStrays?.();
       const fileCommands = await resolveRepoGateCommands(workspaceConfigReader(ws));
       const row = await prisma.connection.findUnique({
         select: { gateCommands: true },
@@ -435,12 +583,14 @@ export class AdversaryReviewSession {
         fileCommands
       );
       if (!command) {
-        return { tests: { status: 'no_command' } };
+        return { tests: { status: 'no_command', ...labels } };
       }
       // Setup took its share of the budget; what is left bounds the command.
       const timeLeft = this.timeLeft();
       if (timeLeft < TEST_RUN_MIN_MS) {
-        return { tests: { command: command.slice(0, 500), reason: 'time', status: 'skipped' } };
+        return {
+          tests: { command: command.slice(0, 500), reason: 'time', status: 'skipped', ...labels },
+        };
       }
       const started = Date.now();
       const timeoutMs = Math.max(30_000, Math.min(TEST_MAX_MS, timeLeft - TEST_RUN_MIN_MS / 2));
@@ -448,8 +598,15 @@ export class AdversaryReviewSession {
       const durationMs = Date.now() - started;
       const passed = r.exitCode === 0 && !r.signal;
       const raw = `${r.stdout}\n${r.stderr}${r.signal ? `\nStopped by ${r.signal}` : ''}`;
+      // A reused copy holds what setup wrote with secrets its own workspace never saw: the
+      // archiving workspace's redaction scrubs those.
+      const archiveRedact =
+        setup === 'reused' && this.setupArchive?.state === 'ready'
+          ? this.setupArchive.archive.redact
+          : undefined;
+      const own = ws.redact ? ws.redact(raw) : raw;
       const output = capHeadTail(
-        maskCredentialShapes(redactCiLog(ws.redact ? ws.redact(raw) : raw)),
+        maskCredentialShapes(redactCiLog(archiveRedact ? archiveRedact(own) : own)),
         TEST_OUTPUT_CHARS
       );
       return {
@@ -458,6 +615,8 @@ export class AdversaryReviewSession {
           command: command.slice(0, 500),
           durationMs,
           status: passed ? 'passed' : 'failed',
+          ...labels,
+          ...(deps ? { deps } : {}),
         },
       };
     } catch (err) {
@@ -488,7 +647,7 @@ export class AdversaryReviewSession {
         this.readCopy = undefined;
       }
     }
-    this.readCopy = await this.reviewCopy(patch, { commit: false, setup: false });
+    this.readCopy = await this.reviewCopy(patch, { commit: false, setup: 'none' });
     return this.readCopy;
   }
 
@@ -530,16 +689,24 @@ export class AdversaryReviewSession {
       } else if (left < TEST_MIN_MS) {
         tests = { reason: 'time', status: 'skipped' };
       } else {
-        const ran = await this.runTests(patch);
+        const ran = await this.runTests(patch, round);
         tests = ran.tests;
         if (ran.tests.status === 'passed' || ran.tests.status === 'failed') {
-          const output = await screenTestOutput(ran.output ?? '');
+          const depsMissing = ran.tests.deps?.status === 'deps_missing';
+          const screened = await screenTestOutput(ran.output ?? '');
+          // The adversary is told the run lacked what the change added, so it can tell a missing
+          // package from broken code.
+          const output = depsMissing
+            ? `[platform note: the change touches a manifest or lockfile and its dependencies could not be installed offline from what setup cached, so a failure may come from a missing package]\n${screened}`
+            : screened;
           const findingId = `f${round}-t`;
           testsExtra = {
             command: ran.tests.command ?? '',
             output,
             status: ran.tests.status,
-            ...(ran.tests.status === 'failed' ? { findingId } : {}),
+            ...(ran.tests.status === 'failed'
+              ? { findingId, ...(depsMissing ? { severity: 'MEDIUM' as const } : {}) }
+              : {}),
           };
           if (ran.tests.status === 'failed') {
             testFinding = {
@@ -547,7 +714,13 @@ export class AdversaryReviewSession {
               detail: `The repository’s test command, run by the platform on a copy of this change set up at the base commit and with the base commit’s test files, failed${ran.tests.durationMs !== undefined ? ` after ${Math.round(ran.tests.durationMs / 1000)} s` : ''}.`,
               id: findingId,
               isNew: true,
-              severity: 'HIGH',
+              // A run that lacked the change's own dependencies says less about the change.
+              ...(depsMissing
+                ? {
+                    note: 'The change’s dependencies could not be installed offline (deps_missing), so this failure counts as MEDIUM.',
+                    severity: 'MEDIUM' as const,
+                  }
+                : { severity: 'HIGH' as const }),
               title: 'The repository’s tests fail with this change',
             };
           }
@@ -641,7 +814,7 @@ export class AdversaryReviewSession {
       } else {
         try {
           const v = await verifyWithAdversary({
-            adversary: this.a.adversary,
+            adversary: this.a.verifier ?? this.a.adversary,
             ctx: this.a.ctx,
             diff: args.diff,
             extras: testsExtra ? { tests: testsExtra } : undefined,
@@ -751,7 +924,12 @@ export class AdversaryReviewSession {
     // Every round is scored, kept tree or not: one whose tree could not be kept can still be the
     // best, and then the tree in the agent's container (the last) is delivered, never an earlier
     // round that scored worse.
-    const candidate = { findings, round, testsFailed: tests?.status === 'failed' };
+    const candidate = {
+      findings,
+      round,
+      // A failure counts however it is labelled: the change decides whether its install misses.
+      testsFailed: tests?.status === 'failed',
+    };
     const prior = this.best ? this.results.get(this.best.round) : undefined;
     if (
       !this.best ||
@@ -916,6 +1094,12 @@ export class AdversaryReviewSession {
   async destroy(): Promise<void> {
     await this.readCopy?.destroy().catch(() => undefined);
     this.readCopy = undefined;
+    if (this.setupArchive?.state === 'ready') {
+      await rm(this.setupArchive.archive.dir, { force: true, recursive: true }).catch(
+        () => undefined
+      );
+      this.setupArchive = undefined;
+    }
   }
 }
 

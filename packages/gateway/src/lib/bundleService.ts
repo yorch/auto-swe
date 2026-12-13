@@ -464,6 +464,7 @@ export async function exportBundle(
       ...(a.adversaryRunTests ? { adversaryRunTests: true } : {}),
       ...(a.adversaryTools ? { adversaryTools: true } : {}),
       ...(a.adversaryVerify ? { adversaryVerify: true } : {}),
+      ...(a.adversaryVerifierKey ? { adversaryVerifierKey: a.adversaryVerifierKey } : {}),
       description: a.description,
       inheritsModelFrom: a.inheritsModelFrom,
       isVerified: a.isVerified,
@@ -801,6 +802,7 @@ interface WrittenAgent {
     adversaryRunTests?: boolean;
     adversaryTools?: boolean;
     adversaryVerify?: boolean;
+    adversaryVerifierKey?: string | null;
   };
 }
 
@@ -821,10 +823,12 @@ async function assertBundlePairings(tx: InstallTx, written: WrittenAgent[]): Pro
         adversaryRounds: row.adversaryRounds ?? null,
         adversaryRunTests: row.adversaryRunTests,
         adversaryTools: row.adversaryTools,
+        adversaryVerifierKey: row.adversaryVerifierKey ?? null,
         adversaryVerify: row.adversaryVerify,
       },
       { key: entry.key, scope: 'GLOBAL' },
-      entry.adversaryKey !== undefined && entry.adversaryKey !== null
+      entry.adversaryKey !== undefined && entry.adversaryKey !== null,
+      entry.adversaryVerifierKey !== undefined && entry.adversaryVerifierKey !== null
     );
     if (issue) {
       errors.push(`agent '${entry.key}' [${issue.code}]: ${issue.message}`);
@@ -1005,6 +1009,9 @@ export async function installBundle(
           ...(a.adversaryRunTests !== undefined ? { adversaryRunTests: a.adversaryRunTests } : {}),
           ...(a.adversaryTools !== undefined ? { adversaryTools: a.adversaryTools } : {}),
           ...(a.adversaryVerify !== undefined ? { adversaryVerify: a.adversaryVerify } : {}),
+          ...(a.adversaryVerifierKey !== undefined
+            ? { adversaryVerifierKey: a.adversaryVerifierKey }
+            : {}),
           // DbNull (not undefined) so a re-install clears a stale toolKeys override
           // rather than leaving the prior value on the managed base-layer row.
           toolKeys: a.toolKeys ?? Prisma.DbNull,

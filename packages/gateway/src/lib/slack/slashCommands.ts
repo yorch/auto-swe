@@ -17,6 +17,7 @@ export function slashHelpText(): string {
     '• `/auto-swe workflows list` — list workflow templates visible to you',
     '• `/auto-swe workflows show <name>` — show one template (active version)',
     '• `/auto-swe run [description]` — open a work-request modal (workflow picker)',
+    '• `/auto-swe run <org/repo> <prompt>` — start an agent run as you (optional `--agent <key>`, `--deliver none|branch|draft_pr`, `--model <provider/model>` before the prompt)',
     '• `/auto-swe help` — this message',
   ].join('\n');
 }

@@ -32,6 +32,10 @@ import { BaseBranchSchema, isPlatformWorkBranch } from '@auto-swe/shared/lib/git
 import { modelFamily, sameFamilyWarning } from '@auto-swe/shared/lib/modelFamily';
 import { isAnthropicSpec } from '@auto-swe/shared/lib/modelSpec';
 import { isOrchestrationRefusalCode } from '@auto-swe/shared/lib/orchestration';
+import {
+  decidePushPermission,
+  PUSH_PERMISSION_REQUIRED,
+} from '@auto-swe/shared/lib/repoAccessGate';
 import { type CallbackRequest, CallbackRequestSchema } from '@auto-swe/shared/lib/runCallbacks';
 import { resolveWorkflowDefaults } from '@auto-swe/shared/lib/systemConfig';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
@@ -44,6 +48,7 @@ import {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { RouteCaller } from '../plugins/auth.js';
+import { planLaunchMcp } from './agentRunMcpPlan.js';
 import { egressPolicyForRerun, refuseWideningEgressPolicy } from './egressPolicyLaunch.js';
 import { sendError } from './httpErrors.js';
 import { workflowIdFromIdempotencyKey } from './idempotency.js';
@@ -255,6 +260,16 @@ export interface LaunchInput {
   caller: RouteCaller;
   /** Re-runs keep their request identity while allocating a fresh delivery branch. */
   workRequestId?: string;
+  /**
+   * The orchestration whose child this run re-runs, noted on the run. The run is standalone and
+   * belongs to no orchestration.
+   */
+  rerunOfOrchestrationId?: string;
+  /**
+   * A re-run of an orchestration's child gets its own work request (the child's belongs to the
+   * orchestration); this names the request it repeats, for provenance only.
+   */
+  rerunOfWorkRequestId?: string;
 }
 
 /** The settings both the early refusal and the launch read for an agent run's team. */
@@ -660,6 +675,28 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
       if (refusal) {
         return refuse(refusal.status ?? 403, refusal.code, refusal.message);
       }
+      // A delivering run needs its launcher's push permission on GitHub (unless an admin waived
+      // it). Every launch path reaches this: the REST route, a re-run, an orchestration child and
+      // the Slack entry point. The worker asks again before the push.
+      if (input.deliver !== 'none') {
+        const push = await decidePushPermission(fastify.prisma, {
+          // A service principal holds no GitHub identity: `agentRun.principalsMayDeliver` decides.
+          actor: user
+            ? { kind: 'user', userId: user.sub }
+            : service
+              ? { kind: 'principal' }
+              : { kind: 'none' },
+          repo,
+          settingsCtx: { orgId: repo.team.orgId, teamId: repo.teamId },
+        });
+        if (!push.allowed) {
+          request.log.info(
+            { connectionId: repo.id, refusal: push.refusal },
+            'agent run delivery refused: the launcher may not push'
+          );
+          return refuse(403, PUSH_PERMISSION_REQUIRED, push.message);
+        }
+      }
     }
     const orgId = target.orgId;
 
@@ -922,6 +959,9 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
             ...(orch.pathScopes.length > 0 ? { pathScopes: orch.pathScopes } : {}),
           }
         : {}),
+      ...(input.rerunOfOrchestrationId
+        ? { rerunOfOrchestrationId: input.rerunOfOrchestrationId }
+        : {}),
     });
     const attemptId = crypto.randomUUID();
     const workRequestId = input.workRequestId ?? attemptId;
@@ -947,6 +987,7 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
     if (!callback.ok) {
       return sendCallbackRefusal(reply, callback);
     }
+    const repeated = input.workRequestId ?? input.rerunOfWorkRequestId;
     const repoWorkRequest: RepoWorkRequest = {
       budgetTier: input.budgetTier,
       ...(repo ? { connectionId: repo.id } : {}),
@@ -966,8 +1007,8 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
       ...runProvenance({
         actor: user,
         // A re-run names the work request it repeats; the run it repeats is that request's latest.
-        rerunOfRunId: input.workRequestId
-          ? await latestRunIdForWorkRequest(fastify.prisma, input.workRequestId, fastify.log)
+        rerunOfRunId: repeated
+          ? await latestRunIdForWorkRequest(fastify.prisma, repeated, fastify.log)
           : undefined,
         serviceId: service?.servicePrincipalId,
         trigger: service ? 'service-token' : 'agent-run',
@@ -1109,6 +1150,17 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
         .status(201)
         .send(orch.respond({ ...(clamped ? { clamped } : {}), temporalWorkflowId, workRequestId }));
     }
+    // The agent's MCP binding for this launcher, and the egress it implies (the worker decides).
+    const configuredEgress = egressPolicy ?? networkPolicies['workspace.egressPolicy'];
+    const mcpPlan = repo
+      ? await planLaunchMcp(fastify, {
+          agent: { key, scope: resolvedVersion.scope, version: resolvedVersion.version },
+          caller,
+          egressPolicy: configuredEgress,
+          orgId,
+          repo,
+        })
+      : { egressPolicy: configuredEgress };
     return reply.status(201).send({
       data: {
         // Where the outcome will be reported: origin and path, never the query.
@@ -1116,7 +1168,9 @@ export function createAgentRunLauncher(fastify: FastifyInstance) {
         effective: {
           adversary: models.plan.adversary,
           deliver: payload.deliver,
-          egressPolicy: egressPolicy ?? networkPolicies['workspace.egressPolicy'],
+          egressPolicy: mcpPlan.egressPolicy,
+          ...(mcpPlan.mcp ? { mcp: mcpPlan.mcp } : {}),
+          ...(mcpPlan.mcpEgress ? { mcpEgress: mcpPlan.mcpEgress } : {}),
           maxSteps: Math.min(payload.maxSteps ?? ceilings.maxSteps, ceilings.maxSteps),
           maxWallClockSeconds: Math.min(
             payload.maxWallClockSeconds ?? ceilings.maxWallClockSeconds,

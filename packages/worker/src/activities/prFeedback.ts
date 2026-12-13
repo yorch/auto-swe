@@ -1665,7 +1665,7 @@ async function runAgentPrFeedbackTaskImpl(input: {
     ? await prisma.workflowRun.findFirst({
         include: {
           template: { select: { name: true, origin: true, teamId: true } },
-          workRequest: { select: { description: true, payload: true } },
+          workRequest: { select: { description: true, payload: true, requestedByServiceId: true } },
         },
         where: { workflowId: prRow.workflow.temporalWorkflowId },
       })
@@ -1785,7 +1785,15 @@ async function runAgentPrFeedbackTaskImpl(input: {
     where: { id: repoId },
   });
   const { runAgentTaskCore } = await import('./runAgentTask.js');
+  // The follow-up pushes the original run's work on its branch, so it is judged as the person (or
+  // service principal) that run acted for: their push permission, their MCP reach.
+  const { agentRunLauncherOf } = await import('../lib/agentRunLauncherGuards.js');
+  const launcher = await agentRunLauncherOf({
+    launchedById: originalRun?.launchedById,
+    requestedByServiceId: originalRun?.workRequest?.requestedByServiceId,
+  });
   const core = await runAgentTaskCore({
+    launcher,
     ...(typeof input.knowledgeBases === 'boolean' ? { knowledgeBases: input.knowledgeBases } : {}),
     agentVersions: baseCtx.agentVersions,
     allowWorkflowChanges: false,

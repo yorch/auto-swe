@@ -15,7 +15,12 @@
  * view-only does not count for a team).
  */
 import { prisma } from '@auto-swe/shared/db';
-import { isRepoTeam, templateMayUseConnection } from '@auto-swe/shared/lib/repoMembership';
+import {
+  type ConnectionReacher,
+  isRepoTeam,
+  reacherMayUseConnection,
+  templateMayUseConnection,
+} from '@auto-swe/shared/lib/repoMembership';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { logWarn } from './activityLog.js';
 import type { ResolveCtx } from './config/types.js';
@@ -128,11 +133,24 @@ export async function assertRunMayUseConnection(connectionId: string, step: stri
   }
 }
 
-/** What an Agent's MCP connection is checked against: the run's team, else its template's team. */
-export type AgentConnectionTenant = Pick<ResolveCtx, 'teamId' | 'workflowTemplateId'>;
+/**
+ * What an Agent's MCP connection is checked against: the run's team, else its template's team;
+ * and, for an agent run, the person (or service principal's team) the run acts for.
+ */
+export type AgentConnectionTenant = Pick<ResolveCtx, 'teamId' | 'workflowTemplateId'> & {
+  /**
+   * Set by an agent run: its launcher must also reach the connection (a member of its owning team
+   * or of a team it is shared with). The prompt is the launcher's, so the connection's credential
+   * and reach must be theirs to use, not only the repository's team's.
+   */
+  launcher?: ConnectionReacher;
+};
 
-/** How {@link agentMayUseConnection} answered: `check_failed` is a lookup error, not a verdict. */
-export type AgentConnectionAccess = 'allowed' | 'refused' | 'check_failed';
+/**
+ * How {@link agentMayUseConnection} answered: `check_failed` is a lookup error, not a verdict;
+ * `launcher_unreachable` is the run's team allowed but its launcher not.
+ */
+export type AgentConnectionAccess = 'allowed' | 'refused' | 'launcher_unreachable' | 'check_failed';
 
 /**
  * Whether this run's tenant may use the `mcp` connection an Agent binds (`Agent.mcpConnectionId`).
@@ -174,7 +192,16 @@ export async function agentMayUseConnection(
       });
       teamId = template?.teamId;
     }
-    return teamId && isRepoTeam(connection, teamId) ? 'allowed' : 'refused';
+    if (!(teamId && isRepoTeam(connection, teamId))) {
+      return 'refused';
+    }
+    if (
+      tenant?.launcher &&
+      !(await reacherMayUseConnection(prisma, connectionId, tenant.launcher))
+    ) {
+      return 'launcher_unreachable';
+    }
+    return 'allowed';
   } catch {
     return 'check_failed';
   }

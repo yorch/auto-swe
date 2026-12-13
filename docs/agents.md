@@ -194,7 +194,8 @@ CHANNEL / WORKFLOW_TEMPLATE override still wins and resolves its latest active v
   [§3.7](#37-runtimes-mastra-and-the-harnesses).
 - **Adversary pairing:** an optional `adversaryKey` (the agent that reviews this agent's agent-run output)
   and `adversaryRounds` (1 to 5 reviews; null with a key means 2), with three grounding switches that
-  need a key: `adversaryRunTests`, `adversaryTools` and `adversaryVerify`. They are not inherited along
+  need a key: `adversaryRunTests`, `adversaryTools` and `adversaryVerify`, and an optional `adversaryVerifierKey` (the
+  agent that verifies, which needs `adversaryVerify`). They are not inherited along
   `inheritsModelFrom`, and a restore carries them. Changing any of them takes a platform ADMIN, on a team's routes
   too (`platform.agents.runtime.set`). See [agent-runs.md §5](./agent-runs.md#5-worker-and-adversary-models).
 - **Reasoning:** an optional `reasoning` (`off`, `low`, `medium` or `high`; null = no opinion) sets

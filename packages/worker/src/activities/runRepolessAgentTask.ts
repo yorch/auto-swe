@@ -5,6 +5,7 @@ import { BrowserToolset, createMastraBrowserTools } from '../agents/browserTools
 import { buildKnowledgeTools } from '../agents/knowledgeTools.js';
 import { loadMcpTools } from '../agents/mcpTools.js';
 import { persistActivityTrace, startTraceFlushing } from '../lib/activityContext.js';
+import type { AgentRunLauncher } from '../lib/agentRunLauncherGuards.js';
 import { AgentTracer, redactString } from '../lib/agentTracer.js';
 import { boundToolKeys } from '../lib/boundToolKeys.js';
 import { resolveAgent } from '../lib/config/agentResolver.js';
@@ -79,6 +80,8 @@ export interface RepolessAgentInput {
    * orchestration child, so it is required.
    */
   runId: string;
+  /** Who the run acts for: the agent's MCP connection binds only when they can reach it. */
+  launcher: AgentRunLauncher;
 }
 
 export async function runRepolessAgent(input: RepolessAgentInput): Promise<RunAgentTaskResult> {
@@ -179,7 +182,10 @@ export async function runRepolessAgent(input: RepolessAgentInput): Promise<RunAg
     // results are screened, exactly as on the repository path.
     const deadline = AbortSignal.timeout(Math.max(1000, effective.maxWallClockSeconds * 1000));
     const mcpTarget = await withMcpApproval(
-      await resolveAgentMcpUrl(key, agentCtx, { tenant: settingsCtx, tracer }),
+      await resolveAgentMcpUrl(key, agentCtx, {
+        tenant: { ...settingsCtx, launcher: input.launcher },
+        tracer,
+      }),
       { expectOrchestrated: true, runId: input.runId, signal: deadline, tracer }
     );
     let mcpTools: AgentTools | undefined;

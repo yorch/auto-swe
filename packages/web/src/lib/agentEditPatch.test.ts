@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentRow } from '@/hooks/useAgentLibrary';
-import { buildAgentUpdate } from './agentEditPatch';
+import { buildAgentUpdate, normaliseAdversaryCreate } from './agentEditPatch';
 
 const BASE: AgentRow = {
   createdAt: '2026-01-01T00:00:00.000Z',
@@ -65,6 +65,25 @@ describe('buildAgentUpdate', () => {
     });
   });
 
+  it('sends the verifier agent only with the verifier pass on, and clears it with it', () => {
+    const verified: AgentRow = {
+      ...BASE,
+      adversaryKey: 'adversarialReviewer',
+      adversaryVerifierKey: 'reviewer',
+      adversaryVerify: true,
+    };
+    expect(
+      buildAgentUpdate(verified, { ...verified, adversaryVerifierKey: ' securityReviewer ' })
+    ).toEqual({ adversaryVerifierKey: 'securityReviewer' });
+    expect(buildAgentUpdate(verified, { ...verified, adversaryVerify: false })).toEqual({
+      adversaryVerifierKey: null,
+      adversaryVerify: false,
+    });
+    expect(buildAgentUpdate(verified, { ...verified, adversaryVerifierKey: '' })).toEqual({
+      adversaryVerifierKey: null,
+    });
+  });
+
   it('sends the harness profile only when it changed, and clears it with an empty list', () => {
     const bound: AgentRow = { ...BASE, harnessProfiles: ['review-kit'], runtime: 'claude-code' };
     expect(buildAgentUpdate(bound, { ...bound, name: 'R2' })).toEqual({ name: 'R2' });
@@ -117,6 +136,41 @@ describe('buildAgentUpdate', () => {
       ],
       systemPrompt: 'You review code carefully.',
       toolKeys: ['bash'],
+    });
+  });
+});
+
+describe('normaliseAdversaryCreate', () => {
+  it('trims the verifier key and drops it without an adversary key or the verifier switch', () => {
+    expect(
+      normaliseAdversaryCreate({
+        adversaryKey: ' reviewer ',
+        adversaryVerifierKey: ' securityReviewer ',
+        adversaryVerify: true,
+        name: 'n',
+      })
+    ).toEqual({
+      adversaryKey: 'reviewer',
+      adversaryVerifierKey: 'securityReviewer',
+      adversaryVerify: true,
+      name: 'n',
+    });
+    expect(
+      normaliseAdversaryCreate({
+        adversaryKey: 'reviewer',
+        adversaryVerifierKey: 'securityReviewer',
+        adversaryVerify: false,
+      })
+    ).not.toHaveProperty('adversaryVerifierKey');
+    expect(
+      normaliseAdversaryCreate({
+        adversaryKey: '  ',
+        adversaryVerifierKey: 'securityReviewer',
+        adversaryVerify: true,
+      })
+    ).toEqual({ adversaryKey: '', adversaryVerify: true });
+    expect(normaliseAdversaryCreate({ adversaryVerifierKey: '  ', name: 'n' })).toEqual({
+      name: 'n',
     });
   });
 });

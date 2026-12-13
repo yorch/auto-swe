@@ -2,9 +2,21 @@ import type { AdversaryFinding } from '@auto-swe/shared/lib/agentRun';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
+  archive: {
+    bytes: 10,
+    dir: '/nonexistent/adversary-setup',
+    file: '/nonexistent/adversary-setup/setup.tar',
+  } as unknown,
+  archived: vi.fn(),
+  archiveFails: false,
   artifacts: [] as unknown[],
-  copies: [] as Array<{ destroy: ReturnType<typeof vi.fn>; scripts: string[] }>,
+  copies: [] as Array<{
+    destroy: ReturnType<typeof vi.fn>;
+    runSetup: ReturnType<typeof vi.fn>;
+    scripts: string[];
+  }>,
   copyOptions: [] as Array<Record<string, unknown>>,
+  deps: undefined as unknown,
   gateCommand: 'npm test' as string | undefined,
   /** Called when a copy is created (after its setup). */
   onCopy: undefined as (() => void) | undefined,
@@ -15,6 +27,9 @@ const m = vi.hoisted(() => ({
   reviews: [] as unknown[],
   screenMatches: [] as string[],
   testExit: 1,
+  /** Exit statuses the test runs return in order, before falling back on `testExit`. */
+  testExits: [] as number[],
+  unpacked: vi.fn(),
   verify: vi.fn(),
 }));
 
@@ -59,6 +74,21 @@ vi.mock('../lib/ciLogGuard.js', () => ({
   redactCiLog: (s: string) => s,
 }));
 vi.mock('./gateCommand.js', () => ({ gateCommandFor: vi.fn(() => m.gateCommand) }));
+vi.mock('./agentRunSetupArchive.js', () => ({
+  ARCHIVE_MIN_TIME_MS: 2 * 60_000,
+  archiveSetup: vi.fn(async (ws: unknown) => {
+    m.archived(ws);
+    if (m.archiveFails) {
+      throw new Error('tar failed');
+    }
+    return m.archive;
+  }),
+  offlineInstall: vi.fn(async () => m.deps),
+  restoreSetupArchive: vi.fn(async (ws: unknown, archive: unknown) => {
+    m.unpacked(ws, archive);
+  }),
+  SETUP_MARKER: '/workspace/.adversary-setup-marker',
+}));
 vi.mock('./protectedTests.js', () => ({ restoreProtectedTests: m.restored }));
 vi.mock('./workspace.js', () => ({
   createWorkspace: vi.fn(async (...args: unknown[]) => {
@@ -73,9 +103,16 @@ vi.mock('./workspace.js', () => ({
       }),
       execCapture: vi.fn(async (s: string) => {
         scripts.push(s);
-        return { exitCode: m.testExit, stderr: '', stdout: 'FAIL src/a.test.ts' };
+        const exitCode = m.testExits.shift() ?? m.testExit;
+        return { exitCode, stderr: '', stdout: exitCode ? 'FAIL src/a.test.ts' : 'ok' };
       }),
       execStdin: vi.fn(async () => ''),
+      finishSetup: vi.fn(async () => {}),
+      killStrays: vi.fn(async () => {
+        scripts.push('KILL_STRAYS');
+      }),
+      redact: (t: string) => t,
+      runSetup: vi.fn(async () => null),
       scripts,
     };
     m.copies.push(copy);
@@ -166,6 +203,16 @@ beforeEach(() => {
   m.reviewArgs = [];
   m.screenMatches = [];
   m.testExit = 1;
+  m.testExits = [];
+  m.archive = {
+    bytes: 10,
+    dir: '/nonexistent/adversary-setup',
+    file: '/nonexistent/adversary-setup/setup.tar',
+  };
+  m.archiveFails = false;
+  m.archived.mockReset();
+  m.deps = undefined;
+  m.unpacked.mockReset();
   m.verify.mockReset();
 });
 
@@ -262,7 +309,11 @@ describe('AdversaryReviewSession', () => {
       egressPolicy: 'blocked',
       repoSetup: { connectionId: 'repo-1', field: 'setup-field', recordBlockers: false },
     });
-    expect(m.copyOptions[0]?.repoSetup).not.toHaveProperty('defer');
+    // More than one review: setup is deferred behind the marker and archived for later rounds.
+    expect(m.copyOptions[0]?.repoSetup).toMatchObject({ defer: true });
+    expect(m.copies[0]?.scripts[0]).toBe('touch /workspace/.adversary-setup-marker');
+    expect(m.copies[0]?.runSetup).toHaveBeenCalled();
+    expect(m.archived).toHaveBeenCalledWith(m.copies[0]);
     expect(r.testOutput).toMatchObject({ command: 'npm test', findingId: 'f1-t' });
     expect(r.testOutput?.output).toContain('FAIL src/a.test.ts');
     expect(m.copies[0]?.destroy).toHaveBeenCalled();
@@ -288,7 +339,7 @@ describe('AdversaryReviewSession', () => {
     m.gateCommand = undefined;
     m.reviews.push(verdict([]));
     const r = await s.review({ agentWs, diff: 'd', round: 2, text: 't' });
-    expect(r.record.tests).toEqual({ status: 'no_command' });
+    expect(r.record.tests).toMatchObject({ status: 'no_command' });
     // No run this round settles nothing: the carried test finding stays until ruled on.
     expect(r.blocking.map((x) => x.id)).toEqual(['f1-t']);
 
@@ -489,5 +540,201 @@ describe('AdversaryReviewSession', () => {
     await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
     s.treeChanged();
     expect(await s.chooseDelivery(agentWs)).toBeUndefined();
+  });
+
+  describe('setup reuse and offline install', () => {
+    const tests = { runTests: true, tools: false, verify: false };
+
+    it('sets up once, then extracts the archive into a fresh copy with no setup', async () => {
+      m.testExit = 0;
+      const s = session({ grounding: tests });
+      m.reviews.push(verdict([]), verdict([]));
+      const r1 = await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      const r2 = await s.review({ agentWs, diff: 'd', round: 2, text: 't' });
+      expect(r1.record.tests).toMatchObject({ setup: 'per_round', status: 'passed' });
+      expect(r2.record.tests).toMatchObject({ setup: 'reused', status: 'passed' });
+      expect(m.copyOptions[1]).not.toHaveProperty('repoSetup');
+      expect(m.copyOptions[1]).toMatchObject({ egressPolicy: 'blocked' });
+      expect(m.unpacked).toHaveBeenCalledWith(m.copies[1], m.archive);
+      expect(m.archived).toHaveBeenCalledTimes(1);
+    });
+
+    it('sets up each round, labelled, when the archive is too large or fails', async () => {
+      m.testExit = 0;
+      m.archive = { tooLarge: true };
+      const s = session({ grounding: tests });
+      m.reviews.push(verdict([]), verdict([]));
+      await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      const r2 = await s.review({ agentWs, diff: 'd', round: 2, text: 't' });
+      expect(r2.record.tests).toMatchObject({
+        setup: 'per_round',
+        setupNote: 'archive_too_large',
+      });
+      expect(m.copyOptions[1]).toMatchObject({ repoSetup: { field: 'setup-field' } });
+      expect(m.copyOptions[1]?.repoSetup).not.toHaveProperty('defer');
+
+      m.archiveFails = true;
+      const s2 = session({ grounding: tests });
+      m.reviews.push(verdict([]), verdict([]));
+      await s2.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      const r = await s2.review({ agentWs, diff: 'd', round: 2, text: 't' });
+      expect(r.record.tests).toMatchObject({ setupNote: 'archive_unavailable' });
+    });
+
+    it('never archives with a single review', async () => {
+      m.testExit = 0;
+      const s = session({ grounding: tests, rounds: 1 });
+      m.reviews.push(verdict([]));
+      await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      expect(m.copyOptions[0]?.repoSetup).not.toHaveProperty('defer');
+      expect(m.archived).not.toHaveBeenCalled();
+    });
+
+    it('confirms a failure on an extracted copy with a fresh setup, and drops an archive that disagrees', async () => {
+      const s = session({ grounding: tests });
+      m.testExits = [0, 1, 0, 0];
+      m.reviews.push(verdict([]), verdict([]), verdict([]));
+      await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      const r2 = await s.review({ agentWs, diff: 'd', round: 2, text: 't' });
+      // Round 2: the extracted copy failed, the copy set up afresh passed.
+      expect(m.copies).toHaveLength(3);
+      expect(m.copyOptions[2]).toMatchObject({ repoSetup: { field: 'setup-field' } });
+      expect(r2.record.tests).toMatchObject({
+        setup: 'per_round',
+        setupNote: 'archive_distrusted',
+        status: 'passed',
+      });
+      expect(r2.blocking).toEqual([]);
+      const r3 = await s.review({ agentWs, diff: 'd', round: 3, text: 't' });
+      expect(r3.record.tests).toMatchObject({
+        setup: 'per_round',
+        setupNote: 'archive_distrusted',
+      });
+      expect(m.unpacked).toHaveBeenCalledTimes(1);
+    });
+
+    it('installs after the protected tests are restored, and stops strays before the tests', async () => {
+      const order: string[] = [];
+      m.restored.mockImplementationOnce(async () => {
+        order.push('restore');
+      });
+      const { offlineInstall } = await import('./agentRunSetupArchive.js');
+      vi.mocked(offlineInstall).mockImplementationOnce(async () => {
+        order.push('install');
+        return { manager: 'npm', status: 'installed' };
+      });
+      m.testExit = 0;
+      const s = session({ grounding: tests, rounds: 1 });
+      m.reviews.push(verdict([]));
+      await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      expect(order).toEqual(['restore', 'install']);
+      const scripts = m.copies[0]?.scripts ?? [];
+      expect(scripts.indexOf('KILL_STRAYS')).toBeGreaterThanOrEqual(0);
+      expect(scripts.indexOf('KILL_STRAYS')).toBeLessThan(scripts.indexOf('npm test'));
+    });
+
+    it('scrubs a reused copy’s test output with the setup workspace’s secrets', async () => {
+      m.archive = {
+        bytes: 10,
+        dir: '/nonexistent/adversary-setup',
+        file: '/nonexistent/adversary-setup/setup.tar',
+        redact: (t: string) => t.replaceAll('npm-token-123', '[redacted]'),
+      };
+      m.testExit = 0;
+      const s = session({ grounding: tests });
+      m.reviews.push(verdict([]), verdict([]));
+      await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      const copyCount = m.copies.length;
+      // The extracted copy prints the token setup was given.
+      const { createWorkspace } = await import('./workspace.js');
+      vi.mocked(createWorkspace).mockImplementationOnce(async () => {
+        const scripts: string[] = [];
+        const copy = {
+          destroy: vi.fn(async () => {}),
+          exec: vi.fn(async (x: string) => (x.includes('rev-parse HEAD') ? 'base-sha\n' : '')),
+          execCapture: vi.fn(async () => ({
+            exitCode: 0,
+            stderr: '',
+            stdout: 'ok: auth npm-token-123',
+          })),
+          execStdin: vi.fn(async () => ''),
+          runSetup: vi.fn(async () => null),
+          scripts,
+        };
+        m.copies.push(copy);
+        return copy as never;
+      });
+      await s.review({ agentWs, diff: 'd', round: 2, text: 't' });
+      expect(m.copies.length).toBe(copyCount + 1);
+      const extras = m.reviewArgs[1]?.extras as { tests?: { output: string } };
+      expect(extras.tests?.output).toContain('ok: auth [redacted]');
+    });
+
+    it('trusts the archive once a fresh setup confirmed a failure on it', async () => {
+      const s = session({ grounding: tests, rounds: 4 });
+      // Round 1 archives; round 2 fails extracted and fresh (confirmed); round 3 fails extracted.
+      m.testExits = [0, 1, 1, 1];
+      m.reviews.push(verdict([]), verdict([]), verdict([]));
+      await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      await s.review({ agentWs, diff: 'd', round: 2, text: 't' });
+      expect(m.copies).toHaveLength(3);
+      const r3 = await s.review({ agentWs, diff: 'd', round: 3, text: 't' });
+      expect(m.copies).toHaveLength(4);
+      expect(r3.record.tests).toMatchObject({ setup: 'reused', status: 'failed' });
+    });
+
+    it('archives only when a later round could use it, and only with time to spare', async () => {
+      m.testExit = 0;
+      // The last allowed round never archives.
+      const s = session({ grounding: tests, rounds: 2, startRound: 2 });
+      m.reviews.push(verdict([]));
+      await s.review({ agentWs, diff: 'd', round: 2, text: 't' });
+      expect(m.archived).not.toHaveBeenCalled();
+      // Too little time left: no archive, labelled.
+      const t = tracer();
+      const s2 = session({ grounding: tests, timeLeftMs: () => 6 * 60_000 }, t);
+      m.reviews.push(verdict([]), verdict([]));
+      await s2.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      expect(m.archived).not.toHaveBeenCalled();
+      expect(
+        t.events.find((e) => e.name === 'agent_run.adversary_setup_archive')?.outputJson
+      ).toEqual({ status: 'archive_time' });
+    });
+
+    it('scores a failing run as failing even when its dependencies were missing', async () => {
+      const s = session({ grounding: tests, rounds: 2 });
+      m.patches = ['round-1', 'round-2', 'round-2', 'round-1'];
+      m.testExits = [0, 1];
+      m.reviews.push(verdict([]), verdict([]));
+      await s.review({ agentWs, diff: 'd', round: 1, text: 'one' });
+      m.deps = { manager: 'npm', status: 'deps_missing' };
+      await s.review({ agentWs, diff: 'd', round: 2, text: 'two' });
+      expect((await s.chooseDelivery(agentWs))?.round).toBe(1);
+    });
+
+    it('makes a failure without the change’s dependencies a MEDIUM finding with a note', async () => {
+      m.deps = { manager: 'yarn', status: 'deps_missing' };
+      const s = session({ grounding: tests, rounds: 1 });
+      m.reviews.push(verdict([]));
+      const r = await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
+      expect(r.record.tests).toMatchObject({ deps: { status: 'deps_missing' }, status: 'failed' });
+      expect(r.blocking).toEqual([]);
+      const finding = r.findings.find((x) => x.id === 'f1-t');
+      expect(finding).toMatchObject({ severity: 'MEDIUM' });
+      expect(finding?.note).toContain('deps_missing');
+      const extras = m.reviewArgs[0]?.extras as { tests?: { output: string; severity?: string } };
+      expect(extras.tests?.severity).toBe('MEDIUM');
+      expect(extras.tests?.output).toContain('could not be installed offline');
+      expect(r.testOutput).toBeUndefined();
+    });
+  });
+
+  it('runs the verifier pass on the named verifier agent', async () => {
+    const verifier = { key: 'securityReviewer', model: { spec: 'google/v' } } as never;
+    const s = session({ grounding: { runTests: false, tools: false, verify: true }, verifier });
+    m.reviews.push(verdict([f('HIGH')]));
+    m.verify.mockResolvedValueOnce({ confirmed: new Map([['f1-1', true]]), costUsd: 0 });
+    await s.review({ agentWs, diff: 'd', round: 1, text: 't' });
+    expect(m.verify).toHaveBeenCalledWith(expect.objectContaining({ adversary: verifier }));
   });
 });

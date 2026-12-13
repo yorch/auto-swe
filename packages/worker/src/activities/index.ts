@@ -38,6 +38,9 @@ export {
   recordCampaignPass,
   startCampaignAttempt,
 } from './campaignReconciler.js';
+// Channel assistant — the fixed-code half of the `launchAgentRun` tool
+export type { LaunchAgentRunIntent, ProposeChannelAgentRunInput } from './channelAgentRun.js';
+export { proposeChannelAgentRun } from './channelAgentRun.js';
 // Channel assistant (Phase 3) — ambient digest
 export { runChannelAmbientDigest } from './channelAmbient.js';
 // Channel assistant (Phase 0) — channel-resident Slack assistant

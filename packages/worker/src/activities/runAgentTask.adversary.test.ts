@@ -9,6 +9,8 @@ const m = vi.hoisted(() => ({
   /** The worker Agent version's pairing. */
   adversaryKey: null as string | null,
   adversaryRounds: null as number | null,
+  /** The worker version's verifier agent (with `adversaryVerify` on when set). */
+  adversaryVerifierKey: null as string | null,
   agentWs: {
     containerId: 'agent-ws',
     destroy: vi.fn(async () => {}),
@@ -207,6 +209,8 @@ const { defaultResolveAgent } = vi.hoisted(() => ({
   defaultResolveAgent: async (key: string) => ({
     adversaryKey: key === 'contentWriter' ? m.adversaryKey : null,
     adversaryRounds: key === 'contentWriter' ? m.adversaryRounds : null,
+    adversaryVerifierKey: key === 'contentWriter' ? m.adversaryVerifierKey : null,
+    adversaryVerify: key === 'contentWriter' && m.adversaryVerifierKey !== null,
     id: key === 'contentWriter' ? 'row-3' : `row-${key}`,
     key,
     mcpConnectionId: m.mcpConnectionId,
@@ -250,6 +254,42 @@ vi.mock('../lib/config/agentSpec.js', async (orig) => {
 });
 vi.mock('../lib/models.js', () => ({ resolveModel: vi.fn(() => 'model') }));
 vi.mock('../lib/config/mcpConnection.js', () => ({ resolveAgentMcpUrl: vi.fn(async () => null) }));
+const guards = vi.hoisted(() => ({
+  launcherOf: vi.fn(async () => ({ kind: 'user', userId: 'user-1' })),
+  mayPush: vi.fn(async (_args: { stage: string }) => {}),
+  // The plan resolves the agent's connection once (through the mocked resolver); the loops bind
+  // only what it returns.
+  planMcp: vi.fn(
+    async (args: {
+      agentCtx: unknown;
+      egressPolicy: string;
+      key: string;
+      tenant: unknown;
+      tracer: unknown;
+      withhold: boolean;
+    }) => {
+      const { resolveAgentMcpUrl } = await import('../lib/config/mcpConnection.js');
+      const target = args.withhold
+        ? null
+        : await resolveAgentMcpUrl(args.key, args.agentCtx as never, {
+            tenant: args.tenant as never,
+            tracer: args.tracer as never,
+          });
+      return {
+        egressPolicy: args.egressPolicy,
+        egressRestrictedForMcp: false,
+        mcp: target ? 'bound' : 'none',
+        target,
+      };
+    }
+  ),
+}));
+// The launcher's push permission and MCP reach are unit-tested in agentRunLauncherGuards.test.ts.
+vi.mock('../lib/agentRunLauncherGuards.js', () => ({
+  agentRunLauncherOf: guards.launcherOf,
+  assertAgentRunMayPush: guards.mayPush,
+  planAgentRunMcp: guards.planMcp,
+}));
 vi.mock('../agents/mcpTools.js', async (orig) => ({
   isMcpToolEnabled: (await orig<typeof import('../agents/mcpTools.js')>()).isMcpToolEnabled,
   loadMcpTools: vi.fn(),
@@ -441,6 +481,7 @@ function workerCalls(): Array<[{ modelSpec: string }, string]> {
 beforeEach(() => {
   m.adversaryKey = null;
   m.adversaryRounds = null;
+  m.adversaryVerifierKey = null;
   m.screened = new Set();
   m.verdicts = [];
   workerTurns = [];
@@ -505,6 +546,7 @@ describe('agent runs with no adversary', () => {
       deliver: 'none',
       effective: { maxSteps: 10, maxWallClockSeconds: 600 },
       key: 'contentWriter',
+      launcher: { kind: 'user', userId: 'user-1' },
       prompt: 'address the review',
       repo: { id: 'repo-1', installation: null, teamId: 'team-1' } as never,
     });
@@ -573,6 +615,52 @@ describe('the adversary loop', () => {
       counts: { CRITICAL: 0, HIGH: 0, LOW: 1, MEDIUM: 0 },
       modelSpec: 'anthropic/adv-default',
       round: 1,
+    });
+  });
+
+  it('resolves the version’s verifier agent on its own model, priced, and names it on the outcome', async () => {
+    m.adversaryVerifierKey = 'reviewer';
+    m.verdicts = [verdict(true, [LOW])];
+    const r = await runAgentTask({
+      request: withAdversary({ adversary: { model: 'anthropic/opus-adv' } }),
+    });
+    // The launch's adversary model is the adversary's alone: the verifier keeps its own.
+    expect(r.adversary).toMatchObject({
+      grounding: { runTests: false, tools: false, verify: true },
+      modelSpec: 'anthropic/opus-adv',
+      verifier: {
+        agentKey: 'reviewer',
+        modelSpec: 'anthropic/adv-default',
+        sameFamily: true,
+        version: 3,
+      },
+    });
+    expect(vi.mocked(resolveAgent).mock.calls.some(([key]) => key === 'reviewer')).toBe(true);
+    expect(assertPricedMock).toHaveBeenCalledWith('anthropic/adv-default');
+  });
+
+  it('says the verifier made no call when no round had a blocking finding for it', async () => {
+    m.adversaryVerifierKey = 'reviewer';
+    m.verdicts = [verdict(true, [LOW])];
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(r.adversary?.verifier).toMatchObject({ agentKey: 'reviewer', ran: false });
+    const body = (await import('./agentRunAdversary.js')).adversaryPrSection(r.adversary as never);
+    expect(body).toContain('made no call');
+    expect(body).not.toContain('Blocking findings were verified by');
+  });
+
+  it('reuses the adversary’s resolution for a verifier that is the adversary’s own key', async () => {
+    m.adversaryVerifierKey = 'adversarialReviewer';
+    m.verdicts = [verdict(true, [LOW])];
+    const r = await runAgentTask({
+      request: withAdversary({ adversary: { model: 'anthropic/opus-adv' } }),
+    });
+    expect(
+      vi.mocked(resolveAgent).mock.calls.filter(([key]) => key === 'adversarialReviewer')
+    ).toHaveLength(1);
+    expect(r.adversary?.verifier).toMatchObject({
+      agentKey: 'adversarialReviewer',
+      modelSpec: 'anthropic/opus-adv',
     });
   });
 
@@ -1445,6 +1533,28 @@ describe('planning a follow-up’s models', () => {
     ).toBeUndefined();
   });
 
+  it('plans a verifier only with the verifier pass on, and refuses one that cannot be launched', () => {
+    const base = {
+      adversaryKey: 'adversarialReviewer',
+      adversaryRounds: 1,
+      adversaryVerifierKey: 'reviewer',
+      key: 'contentWriter',
+    };
+    expect(planAdversary({ ...base, adversaryVerify: true }, undefined)).toMatchObject({
+      grounding: { verify: true },
+      verifierKey: 'reviewer',
+    });
+    expect(planAdversary({ ...base, adversaryVerify: false }, undefined)).not.toHaveProperty(
+      'verifierKey'
+    );
+    expect(() =>
+      planAdversary(
+        { ...base, adversaryVerifierKey: 'securityReview', adversaryVerify: true },
+        undefined
+      )
+    ).toThrow(/cannot be used as a verifier/);
+  });
+
   it('never refuses a follow-up’s rounds', () => {
     const resolved = {
       adversaryKey: 'adversarialReviewer',
@@ -1746,6 +1856,25 @@ describe('a follow-up resolves the Agent rows its original run recorded', () => 
     expect(r.adversary).toMatchObject({ modelSpec: 'anthropic/adv-new', status: 'approved' });
     expect(r.adversary).not.toHaveProperty('versionFallbacks');
     expect(eventsNamed('agent_run.version_fallback')).toEqual([]);
+  });
+
+  it('reproduces the verifier’s recorded row, and records a verifier row that no longer resolves', async () => {
+    m.adversaryKey = 'adversarialReviewer';
+    m.adversaryRounds = 1;
+    m.adversaryVerifierKey = 'reviewer';
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: {},
+      sourceResolutions: { reviewer: { id: 'ver-old', scope: 'GLOBAL', version: 4 } },
+    });
+    const r = await runAgentTask({ request: fix() });
+    expect(ctxOf('reviewer')[0]).toMatchObject({ agentRowIds: { reviewer: 'ver-old' } });
+    // The recorded row did not resolve (the mock answers by key): the fallback is the verifier's.
+    expect(r.adversary?.versionFallbacks).toEqual([
+      { key: 'reviewer', requested: 4, resolved: 3, side: 'verifier' },
+    ]);
+    expect(r.adversary?.verifier).toMatchObject({ agentKey: 'reviewer' });
   });
 
   it('falls back to the current resolution for a recorded row that no longer resolves, and records it', async () => {

@@ -223,6 +223,24 @@ describe('runAgentPrFeedbackTask — a scoped writer’s follow-up', () => {
     expect(args.withholdMcp).toBe(true);
   });
 
+  it('acts for the person the original run acted for, and for nobody when it had none', async () => {
+    base();
+    m.findRun.mockResolvedValue({
+      launchedById: 'user-original',
+      template: { name: 'Agent Run', origin: 'system:agent-run', teamId: null },
+      workRequest: { description: 'the original task', payload: { agentRef: 'impl' } },
+    });
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    expect(vi.mocked(runAgentTaskCore).mock.calls.at(-1)?.[0]).toMatchObject({
+      launcher: { kind: 'user', userId: 'user-original' },
+    });
+    base();
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    expect(vi.mocked(runAgentTaskCore).mock.calls.at(-1)?.[0]).toMatchObject({
+      launcher: { kind: 'none' },
+    });
+  });
+
   it('does not withhold MCP from a plain agent run’s follow-up', async () => {
     base();
     originalWith({ pathScopes: ['docs/**'] });

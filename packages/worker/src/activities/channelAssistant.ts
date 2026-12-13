@@ -22,6 +22,7 @@ import {
   DELEGATE_TOOL_PROMPT_NOTE,
   FOLLOWUP_INTENT_PROMPT_NOTE,
   GENERATE_WORKFLOW_TOOL_PROMPT_NOTE,
+  LAUNCH_AGENT_RUN_TOOL_PROMPT_NOTE,
   PROPOSE_RUN_TOOL_PROMPT_NOTE,
   REFINE_WORKFLOW_TOOL_PROMPT_NOTE,
 } from '../lib/channelTurnPrompts.js';
@@ -51,6 +52,7 @@ import {
   findUnpricedModelRefusal,
   isSpendRefusal,
 } from '../lib/usdCapGuard.js';
+import type { LaunchAgentRunIntent } from './channelAgentRun.js';
 import { SKIP_SENTINEL } from './channelConstants.js';
 import type { ProposeRunIntent } from './channelRunPlan.js';
 import { runAgent } from './runAgent.js';
@@ -313,6 +315,65 @@ function buildProposeRunTool(onPropose: (intent: ProposeRunIntent) => void) {
     },
     id: 'proposeRun',
     inputSchema: ProposeRunInputSchema,
+    outputSchema: ProposeRunOutputSchema,
+  });
+}
+
+export type { LaunchAgentRunIntent } from './channelAgentRun.js';
+
+/**
+ * Schema for the `launchAgentRun` tool's input. Like `proposeRun` it has no field for the task, so a
+ * model cannot write one: the task is the invoking person's own message, taken by fixed code after
+ * the turn. A model chooses only an agent, a delivery mode and a repository hint (honoured only when
+ * that person's own message names the repository).
+ */
+export const LaunchAgentRunInputSchema = z
+  .object({
+    agentKey: z
+      .string()
+      .regex(/^[A-Za-z0-9_.-]{1,100}(@[1-9][0-9]{0,5})?$/)
+      .optional()
+      .describe('The library agent the user named (e.g. "implementer"). Leave unset if none.'),
+    deliver: z
+      .enum(['none', 'branch', 'draft_pr'])
+      .optional()
+      .describe(
+        "'draft_pr' only when they asked for a pull request, 'branch' only when they asked for a " +
+          'branch; otherwise leave unset (the run shows its change and publishes nothing).'
+      ),
+    repoHint: z
+      .string()
+      .max(200)
+      .optional()
+      .describe(
+        'The repository the user named in their message, if any (e.g. "payments-api"). ' +
+          'Leave unset if they named none.'
+      ),
+  })
+  .strict();
+
+/**
+ * Build the `launchAgentRun` Mastra tool. Like `proposeRun` it only RECORDS an intent. After the
+ * turn fixed code resolves the repository, checks the person, and posts a confirmation with a
+ * "Start agent run" button only the person who asked can use; the click launches the run through
+ * the gateway's agent-run route, as that person. The tool takes no task text and starts nothing.
+ */
+function buildLaunchAgentRunTool(onLaunch: (intent: LaunchAgentRunIntent) => void) {
+  return createTool({
+    description:
+      "Offer to start an agent run (one library agent working on the user's request in a " +
+      'repository, optionally pushing a branch or opening a draft pull request). Use when the ' +
+      'user asks for an agent to do a task in a repository now. You do not write the task: it is ' +
+      'taken from their own message, and they confirm with a button.',
+    execute: async ({ agentKey, deliver, repoHint }) => {
+      onLaunch({ agentKey, deliver, repoHint });
+      return {
+        note: 'Launch proposal queued — a confirmation with a button follows in this thread.',
+        queued: true,
+      };
+    },
+    id: 'launchAgentRun',
+    inputSchema: LaunchAgentRunInputSchema,
     outputSchema: ProposeRunOutputSchema,
   });
 }
@@ -933,6 +994,8 @@ export async function runChannelAssistantTurn(input: ChannelAssistantTurnInput):
   refine?: RefineWorkflowIntent;
   /** A plan the assistant offered to generate; the workflow has fixed code build the proposal. */
   proposeRun?: ProposeRunIntent;
+  /** An agent run the assistant offered to start; the workflow has fixed code build the proposal. */
+  launchAgentRun?: LaunchAgentRunIntent;
   /** Gap H: set when a follow-up turn decided the message wasn't addressed to it
    *  (SKIP) — the workflow then delivers nothing. */
   suppressed?: boolean;
@@ -951,6 +1014,8 @@ async function runChannelAssistantTurnImpl(input: ChannelAssistantTurnInput): Pr
   refine?: RefineWorkflowIntent;
   /** A plan the assistant offered to generate; the workflow has fixed code build the proposal. */
   proposeRun?: ProposeRunIntent;
+  /** An agent run the assistant offered to start; the workflow has fixed code build the proposal. */
+  launchAgentRun?: LaunchAgentRunIntent;
   /** Gap H: set when a follow-up turn decided the message wasn't addressed to it
    *  (SKIP) — the workflow then delivers nothing. */
   suppressed?: boolean;
@@ -1071,6 +1136,15 @@ async function runChannelAssistantTurnImpl(input: ChannelAssistantTurnInput): Pr
         proposeRun = intent;
       });
 
+  // `launchAgentRun` offers an agent run on the invoker's own request, under the same rule: never
+  // for another person's message, because the run's task is only ever the invoker's own words.
+  let launchAgentRun: LaunchAgentRunIntent | undefined;
+  const launchAgentRunTool = input.askedAboutMessage
+    ? undefined
+    : buildLaunchAgentRunTool((intent) => {
+        launchAgentRun = intent;
+      });
+
   // Give the agent a `postCard` tool so it can answer with a structured Slack card. The tool
   // validates the spec itself (a refusal goes back to the model to fix) and records an accepted
   // card here; the workflow delivers it as the reply's blocks after the turn.
@@ -1091,7 +1165,7 @@ async function runChannelAssistantTurnImpl(input: ChannelAssistantTurnInput): Pr
   // base note advertises delegate + generate + refine tools; a follow-up
   // continuation turn (Gap H) also appends the SKIP-aware intent note so the
   // agent stays out of conversations that aren't addressed to it.
-  const baseToolNote = `${DELEGATE_TOOL_PROMPT_NOTE}${GENERATE_WORKFLOW_TOOL_PROMPT_NOTE}${REFINE_WORKFLOW_TOOL_PROMPT_NOTE}${proposeRunTool ? PROPOSE_RUN_TOOL_PROMPT_NOTE : ''}${cardToolPromptNote(slackCardPrompt({ linkHosts: cardLinkHosts }))}`;
+  const baseToolNote = `${DELEGATE_TOOL_PROMPT_NOTE}${GENERATE_WORKFLOW_TOOL_PROMPT_NOTE}${REFINE_WORKFLOW_TOOL_PROMPT_NOTE}${proposeRunTool ? PROPOSE_RUN_TOOL_PROMPT_NOTE : ''}${launchAgentRunTool ? LAUNCH_AGENT_RUN_TOOL_PROMPT_NOTE : ''}${cardToolPromptNote(slackCardPrompt({ linkHosts: cardLinkHosts }))}`;
   const promptNote = input.followup
     ? `${baseToolNote}${FOLLOWUP_INTENT_PROMPT_NOTE}`
     : baseToolNote;
@@ -1119,6 +1193,7 @@ async function runChannelAssistantTurnImpl(input: ChannelAssistantTurnInput): Pr
           generateWorkflow: generateWorkflowTool,
           postCard: postCardTool,
           ...(proposeRunTool ? { proposeRun: proposeRunTool } : {}),
+          ...(launchAgentRunTool ? { launchAgentRun: launchAgentRunTool } : {}),
           refineWorkflow: refineWorkflowTool,
         } as AgentTools,
       }
@@ -1148,6 +1223,7 @@ async function runChannelAssistantTurnImpl(input: ChannelAssistantTurnInput): Pr
     !generate &&
     !refine &&
     !proposeRun &&
+    !launchAgentRun &&
     !card &&
     SKIP_SENTINEL.test(reply)
   ) {
@@ -1178,32 +1254,40 @@ async function runChannelAssistantTurnImpl(input: ChannelAssistantTurnInput): Pr
   // The action intents are mutually exclusive — the workflow handles each with an
   // early return, so a co-fired lower-precedence intent would be silently dropped.
   // Resolve to one by precedence: generate (new) > refine (change existing) >
-  // proposeRun (a plan the person confirms) > delegate (a task that starts at once),
-  // keeping the most specific authoring intent and, between the two that run work,
-  // the one that waits for a human.
-  if (generate && (refine || delegate || proposeRun)) {
+  // proposeRun (a plan the person confirms) > launchAgentRun (an agent run the person
+  // confirms) > delegate (a task that starts at once), keeping the most specific
+  // authoring intent and, between those that run work, the ones that wait for a human.
+  if (generate && (refine || delegate || proposeRun || launchAgentRun)) {
     console.warn(
       `[channelAssistant] generateWorkflow co-fired with another intent for ${input.channelId}; preferring generateWorkflow`
     );
     refine = undefined;
     delegate = undefined;
     proposeRun = undefined;
-  } else if (refine && (delegate || proposeRun)) {
+    launchAgentRun = undefined;
+  } else if (refine && (delegate || proposeRun || launchAgentRun)) {
     console.warn(
       `[channelAssistant] refineWorkflow co-fired with another intent for ${input.channelId}; preferring refineWorkflow`
     );
     delegate = undefined;
     proposeRun = undefined;
-  } else if (proposeRun && delegate) {
+    launchAgentRun = undefined;
+  } else if (proposeRun && (delegate || launchAgentRun)) {
     console.warn(
-      `[channelAssistant] proposeRun co-fired with delegateTask for ${input.channelId}; preferring proposeRun`
+      `[channelAssistant] proposeRun co-fired with another intent for ${input.channelId}; preferring proposeRun`
+    );
+    delegate = undefined;
+    launchAgentRun = undefined;
+  } else if (launchAgentRun && delegate) {
+    console.warn(
+      `[channelAssistant] launchAgentRun co-fired with delegateTask for ${input.channelId}; preferring launchAgentRun`
     );
     delegate = undefined;
   }
 
   // The workflow answers an action intent with its own text, so a card posted alongside one would
   // be dropped silently; say so here instead and send no card.
-  if (card && (generate || refine || delegate || proposeRun)) {
+  if (card && (generate || refine || delegate || proposeRun || launchAgentRun)) {
     console.warn(
       `[channelAssistant] postCard co-fired with an action intent for ${input.channelId}; dropping the card`
     );
@@ -1211,12 +1295,21 @@ async function runChannelAssistantTurnImpl(input: ChannelAssistantTurnInput): Pr
   }
 
   const ackFallback =
-    delegate || generate || refine || proposeRun
+    delegate || generate || refine || proposeRun || launchAgentRun
       ? "On it — I'll follow up in this thread when it's done."
       : card
         ? card.text
         : "I wasn't able to come up with a response. Could you rephrase?";
-  return { card, delegate, generate, proposeRun, refine, reply: reply || ackFallback };
+  return {
+    card,
+    delegate,
+    generate,
+    // Absent unless the tool fired, so a turn without one returns exactly what it always did.
+    ...(launchAgentRun ? { launchAgentRun } : {}),
+    proposeRun,
+    refine,
+    reply: reply || ackFallback,
+  };
 }
 
 /**

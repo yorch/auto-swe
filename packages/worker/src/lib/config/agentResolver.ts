@@ -88,6 +88,11 @@ export interface ResolvedAgent {
   adversaryTools?: boolean;
   adversaryVerify?: boolean;
   /**
+   * The agent the verifier pass runs instead of the adversary (`Agent.adversaryVerifierKey`), read
+   * from the resolved version like the pairing; null = the adversary verifies.
+   */
+  adversaryVerifierKey?: string | null;
+  /**
    * The rows the model chain walked past this agent (`inheritsModelFrom`), nearest parent first:
    * each one's key, id, scope and version. Recorded beside the agent's own row for follow-ups
    * (`WorkflowRun.agentResolutions`). Empty or absent when the agent carries its own model.
@@ -749,6 +754,7 @@ async function resolveAgentUncached(key: string, ctx?: ResolveCtx): Promise<Reso
     adversaryRounds: agent.adversaryRounds ?? null,
     adversaryRunTests: agent.adversaryRunTests === true,
     adversaryTools: agent.adversaryTools === true,
+    adversaryVerifierKey: agent.adversaryVerifierKey ?? null,
     adversaryVerify: agent.adversaryVerify === true,
     credentialPinId,
     harnessProfiles: agent.harnessProfiles,

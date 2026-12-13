@@ -64,9 +64,11 @@ verdict rejects the run.
 
 Where agents run with an [adversary](./agent-runs.md#measuring-a-pairing), the quality report also
 carries an `adversary` section, one row per worker agent key, adversary model and worker model:
-`findings`, `ruled`, `fixed`, `withdrawn`, `verifiedTrue`, `verifiedFalse`, `humanActedOn` and
+`findings`, `ruled`, `fixed`, `withdrawn`, `verifiedTrue`, `verifiedFalse`, `humanActedOn`, `humanActedOnFile` and
 `delivered`, and the rates `resolutionRate` (fixed over ruled), `withdrawnRate` (withdrawn over ruled),
-`unconfirmedRate` (not confirmed over verified) and `humanActedOnRate` (over findings). The rows come
+`unconfirmedRate` (not confirmed over verified), `humanActedOnRate` (a person raised a line within five lines
+of the finding, over findings) and `humanActedOnFileRate` (the same file only, where the finding or the thread
+names no line and no line matched, over findings; the two rates are disjoint). The rows come
 from `adversary_finding_daily_rollups` for rolled-up days and from `adversary_findings` for live days,
 under the same attribution predicate as the review verdicts.
 
