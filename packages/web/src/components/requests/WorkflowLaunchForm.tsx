@@ -45,6 +45,7 @@ import {
 import { ApiError } from '@/lib/api';
 import { connectionLabel } from '@/lib/connectionDisplay';
 import { errMsg } from '@/lib/errors';
+import { budgetTierLabel, DEFAULT_BUDGET_TIER } from '@/lib/govLabels';
 import { preflightRefusal } from '@/lib/launchPreflight';
 import {
   pickSampleField,
@@ -331,11 +332,24 @@ export function WorkflowLaunchForm({
                 label: 'Workflow',
                 value: `${template.name} · active version ${template.activeVersion}`,
               },
-              ...Object.entries(payload).map(([key, value]) => ({
-                label: fieldLabel(key),
-                multiline: true,
-                value: displayValue(key, value),
-              })),
+              ...Object.entries(payload).flatMap(([key, value]) => {
+                if (value === '' || value == null) {
+                  // An unchosen budget runs on the tier the gateway defaults to; any other
+                  // optional field left empty is not part of the request, so it has no row.
+                  return key === 'budget'
+                    ? [
+                        {
+                          label: fieldLabel(key),
+                          multiline: true,
+                          value: `${budgetTierLabel(DEFAULT_BUDGET_TIER)} (default)`,
+                        },
+                      ]
+                    : [];
+                }
+                return [
+                  { label: fieldLabel(key), multiline: true, value: displayValue(key, value) },
+                ];
+              }),
               {
                 label: 'Network access',
                 value: NETWORK_ACCESS_OPTIONS.find((option) => option.value === networkAccess)

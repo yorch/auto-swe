@@ -428,7 +428,7 @@ function SettingDescription({ text }: { text: string }) {
           <summary
             className={cn(
               'w-fit cursor-pointer rounded-md text-xs text-paper-500 hover:text-paper-300',
-              FOCUS_RING,
+              FOCUS_RING
             )}
           >
             <span className="group-open:hidden">More</span>

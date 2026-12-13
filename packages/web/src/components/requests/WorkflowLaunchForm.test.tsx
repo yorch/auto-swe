@@ -142,6 +142,32 @@ describe('workflow launch', () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toMatchObject({ payload: { delivery: 'draft_pr' } });
   });
+  it('shows the default budget tier, not a blank row, when none was chosen', async () => {
+    gateway();
+    render(
+      withQuery(
+        <WorkflowLaunchForm
+          onLaunched={vi.fn()}
+          template={{
+            ...template,
+            inputSchema: {
+              properties: {
+                budget: { enum: ['STANDARD', 'LARGE', 'EPIC'], type: 'string' },
+                note: { type: 'string' },
+              },
+              type: 'object',
+            },
+            workspaceProvider: 'api_only',
+          }}
+        />
+      )
+    );
+    fireEvent.change(screen.getByLabelText(/Task name/), { target: { value: 'Task' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review workflow' }));
+    expect(await screen.findByText('Standard (default)')).toBeTruthy();
+    // The untouched optional text field has no row at all.
+    expect(screen.queryByText('Note')).toBeNull();
+  });
   it('omits the review process summary when the picker already shows it', async () => {
     gateway();
     render(
