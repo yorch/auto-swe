@@ -788,10 +788,23 @@ A person's token may carry scopes too (`PERSONAL_TOKEN_SCOPES`: `read` and the f
 scopes), chosen when it is created. A token with none keeps its owner's full access. A token with any
 is admitted only where one of them applies (`lib/patScopes.ts`): a `runs:*` scope on a route whose
 `config.serviceScopes` it covers, and `read` on a `GET` that `lib/assistantPolicy.ts` marks `read`, so
-token and secret listings, event streams, bulk exports and OAuth redirects stay closed to it. Any other
-route answers `403 INSUFFICIENT_SCOPE`, naming the scope that would admit the call, or
-`403 SCOPED_TOKEN_NOT_ALLOWED` when no scope would; a route stays closed to scoped tokens until it opts
-in. An admitted call is still the owner's: `request.user` is the person, and the route's capability
+token and secret listings, event streams, bulk exports and OAuth redirects stay closed to it.
+
+`read` covers only what a regular member could read, so an administrator's `read` token does not reach
+the administrator's reads (`readScopeAdmits`). The signal is the route's own capability declaration: a
+route whose `requireAuth({ capability })` is platform-scoped (the catalog in
+`shared/permissions/catalog/platform.ts`) is refused, and a handler-checked route is admitted only when
+at least one capability it checks is below platform scope. A route that declares no capability carries
+no such signal, so it is refused to `read` until `READ_SCOPE_MEMBER_ROUTES` lists it as a reviewed
+member read; a new route is therefore closed to `read` whether or not it is an administrator's. Inside
+an admitted route a scoped token never exercises a platform-scoped capability either: `can()` refuses
+it and `heldScope()` returns nothing (`lib/authz.ts`), so a route that serves a team, an organization
+or the whole platform by query answers a scoped token for its team and organization only.
+`patScopes.test.ts` walks the registered routes and fails if `read` admits a platform-gated one.
+
+Any other route answers `403 INSUFFICIENT_SCOPE`, naming the scope that would admit the call, or
+`403 SCOPED_TOKEN_NOT_ALLOWED` when no scope would (its message says when the call is a read beyond
+the `read` scope); a route stays closed to scoped tokens until it opts in. An admitted call is still the owner's: `request.user` is the person, and the route's capability
 check and the handler's own checks apply to them as before, so a scope narrows and never widens. No
 scope admits the token routes, so a scoped token cannot list, issue or revoke tokens, and it cannot
 reach the session-token bridge (which reads only a session cookie) or the MCP endpoint (which accepts
@@ -1705,6 +1718,13 @@ Current constraints of the system as built. Deliberate product boundaries are in
   configuration needs a token with full access. A launch made with a scoped token is still the
   owner's launch, so the run, and an orchestration's sub-agent runs, act with the owner's access.
   Scopes are fixed when the token is created; changing them means issuing a new token.
+- **The `read` scope excludes administrator routes, not an administrator's reach.** It refuses a
+  route gated by a platform capability, but on a member route the owner's standing still decides
+  what comes back: a platform administrator's `read` token reads any team's runs, members or
+  security feed through the team routes, because a platform administrator holds most team
+  capabilities on every team and the visibility filters let an administrator see every run. A route without a
+  capability that checks for an administrator inside its handler is closed to `read` only because
+  `READ_SCOPE_MEMBER_ROUTES` does not list it; that list is reviewed by hand, not derived.
 
 - **Service containers have a fixed size and it is not configurable.** A service sidecar (a database
   or cache started next to the workspace) gets 512 MiB of memory and 1 CPU on both backends, and on

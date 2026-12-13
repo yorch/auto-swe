@@ -142,6 +142,12 @@ declare module 'fastify' {
      */
     principal?: ServicePrincipalCaller;
     /**
+     * Set when the caller presented a person's token that carries scopes: those scopes. Absent on
+     * a full-access token and every other credential. A scoped token never exercises a
+     * platform-scoped capability (`lib/authz.ts`).
+     */
+    patScopes?: readonly string[];
+    /**
      * How `requireAuth` admitted this request, for the audit log's `context.via`. Absent on a
      * route that never ran `requireAuth`, and on a request authenticated some other way (a signed
      * transcript link).
@@ -1673,6 +1679,7 @@ export function requireAuth(options: RBACOptions = {}) {
             }
             if (resolved.scopes.length > 0) {
               const verdict = admitScopedPat(resolved.scopes, {
+                gate: options,
                 method: request.method,
                 serviceScopes: request.routeOptions.config?.serviceScopes,
                 url: request.routeOptions.url,
@@ -1686,6 +1693,9 @@ export function requireAuth(options: RBACOptions = {}) {
                   },
                 });
               }
+            }
+            if (resolved.scopes.length > 0) {
+              request.patScopes = resolved.scopes;
             }
             payload = resolved.user;
             method = 'pat';

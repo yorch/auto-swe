@@ -624,6 +624,35 @@ describe("requireAuth — a person's scoped token", () => {
     expect(errorCode(post.reply)).toBe('INSUFFICIENT_SCOPE');
   });
 
+  it("read refuses an administrator's read, even to an administrator's token", async () => {
+    for (const [url, capability] of [
+      ['/api/v1/platform/audit-log', 'platform.audit.read'],
+      ['/api/v1/platform/security-events', 'platform.audit.read'],
+      ['/api/v1/users', 'platform.users.manage'],
+    ] as const) {
+      const { reply, request } = await call(
+        personToken(['read'], 'ADMIN'),
+        { method: 'GET', url },
+        { capability }
+      );
+      expect(reply.statusCode, url).toBe(403);
+      expect(errorCode(reply)).toBe('SCOPED_TOKEN_NOT_ALLOWED');
+      expect(JSON.stringify(reply.body)).toContain('regular member');
+      expect(request.user).toBeUndefined();
+    }
+  });
+
+  it('read admits a GET without a capability only when it was reviewed as a member read', async () => {
+    const listed = await call(personToken(['read']), { method: 'GET', url: '/api/v1/campaigns' });
+    expect(listed.request.patScopes).toEqual(['read']);
+    // An assistant-readable GET with no capability that the reviewed list does not name.
+    const unlisted = await call(personToken(['read']), {
+      method: 'GET',
+      url: '/api/v1/lessons/stats',
+    });
+    expect(unlisted.reply.statusCode).toBe(403);
+  });
+
   it('read refuses a GET the assistant may not read: a stream, or an unlisted route', async () => {
     for (const url of ['/api/v1/human-steps/stream', '/api/v1/not-a-listed-route']) {
       const { reply } = await call(personToken(['read']), { method: 'GET', url });

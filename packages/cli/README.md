@@ -29,7 +29,7 @@ do:
 
 | Scope         | Admits                                                                              |
 | ------------- | ----------------------------------------------------------------------------------- |
-| `read`        | Plain reads (`GET`) such as `workflows list` and `runs show`; never token or secret listings, event streams or exports |
+| `read`        | Plain reads (`GET`) a team member can make, such as `workflows list` and `runs show`; never administration reads (audit log, users, security events, platform settings), token or secret listings, event streams or exports, even on an administrator's token |
 | `runs:launch` | Launching a workflow template (`workflows run`, which also needs `read` to find the template by name) |
 | `runs:agent`  | Agent runs and orchestrations (`agent run`, `orchestrate`)                          |
 | `runs:read`   | Reading runs, their activity and transcripts                                        |
