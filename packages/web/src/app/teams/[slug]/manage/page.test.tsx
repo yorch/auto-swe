@@ -66,20 +66,29 @@ function renderPage(
 }
 
 describe('team Manage page', () => {
-  it('answers the not-found page for a team member', () => {
+  it('tells a team member the page needs the lead role and whom to ask, not that it is missing', () => {
     renderPage(member, 'MEMBER');
-    expect(screen.getByText('Page not found')).toBeTruthy();
+    expect(screen.queryByText('Page not found')).toBeNull();
     expect(screen.queryByText('manage panel')).toBeNull();
+    expect(screen.getByText("You don't have access to this page")).toBeTruthy();
+    const hint = screen.getByText(/Managing this team needs/).textContent;
+    expect(hint).toContain('a lead or admin of Payments or a platform admin');
+    expect(hint).toContain('Your role here is Team member.');
+    expect(hint).toContain('Ask a lead or admin of Payments or a platform admin');
+    expect(screen.getByRole('link', { name: 'Back to Payments' }).getAttribute('href')).toBe(
+      '/teams/payments'
+    );
   });
 
-  it('answers the not-found page for someone the server describes nothing for', () => {
+  it('says what the page needs to someone the server describes nothing for on a team they see', () => {
     renderPage(NO_PERMISSIONS, null);
-    expect(screen.getByText('Page not found')).toBeTruthy();
+    expect(screen.getByText("You don't have access to this page")).toBeTruthy();
+    expect(screen.queryByText(/Your role here/)).toBeNull();
   });
 
-  it('answers the not-found page for an organization admin who holds no lead capability here', () => {
+  it('says what the page needs to an organization admin who holds no lead capability here', () => {
     renderPage(permissionsFor({ orgs: [orgAdminOnly] }), null);
-    expect(screen.getByText('Page not found')).toBeTruthy();
+    expect(screen.getByText("You don't have access to this page")).toBeTruthy();
   });
 
   it('renders the panel for a team lead', () => {

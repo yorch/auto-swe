@@ -1,6 +1,6 @@
 'use client';
 
-import NotFound from '@/app/not-found';
+import { TeamAccessNeeded } from '@/components/teams/space/TeamAccessNeeded';
 import { TeamGovernancePanel } from '@/components/teams/space/TeamGovernancePanel';
 import { useTeamSpace } from '@/components/teams/space/TeamSpaceContext';
 import { QueryBoundary } from '@/components/ui/QueryBoundary';
@@ -31,7 +31,15 @@ export default function TeamGovernancePage() {
     );
   }
   if (!policy.allowed && !events.allowed) {
-    return <NotFound />;
+    // The layout already answered not-found for a team the person cannot see; here they can see
+    // it, so say what the tab needs rather than deny the team exists.
+    return (
+      <TeamAccessNeeded
+        capability="team.autonomy-policy.read"
+        team={team}
+        what="Reading this team's governance"
+      />
+    );
   }
   return <TeamGovernancePanel team={team} />;
 }
