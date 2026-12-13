@@ -3146,10 +3146,15 @@ administrator's MCP client read every team's runs, work requests, repositories, 
 requests, epics, schedules, orchestrations and reports, and could launch or cancel on any team. Now
 those tools return only what the administrator's own team and organization memberships reach, and
 `get_run` on another team's run answers as for a run that does not exist. Nothing is
-stored differently; grants, consents and tokens are unchanged.
+stored differently; grants, consents and tokens are unchanged. An orchestration launched through MCP,
+including one already running at the upgrade, acts on its later spawns without the administrator's
+standing too, so one that spawns on a team its administrator does not belong to has those spawns
+refused. An orchestration an administrator launched with a scoped personal access token before the
+upgrade keeps their full standing until it ends.
 
 **Actions.** An administrator whose MCP client reads or acts on teams they do not belong to joins
-those teams, or uses the dashboard or the REST API for that work.
+those teams, or uses the dashboard or the REST API for that work. To remove the standing of a running
+orchestration an administrator launched with a scoped personal access token, end it.
 
 **Verify.** With an administrator's MCP client, `list_teams` returns only the teams the administrator
 belongs to, and `get_run` on a run of another team answers `Run not found.`

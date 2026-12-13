@@ -460,6 +460,20 @@ describe('orchestration routes', () => {
         expect(res.statusCode).toBe(404);
       });
 
+      it('treats an MCP launch from before the flag existed as withheld', async () => {
+        // `mcpLaunched` predates `launchedWithoutPlatformAdmin`; an MCP launch never had standing.
+        state.orch = orchRow({
+          workRequest: {
+            activeWorkflows: [{ costUsdAccrued: 0.5 }],
+            payload: { mcpLaunched: true, pinned: PINS },
+          },
+        });
+        await call('POST', `/${ORCH}/children`, token(), { intent, turnKey: 'k' });
+        expect(launcher.launch.mock.calls[0]?.[2].caller).toMatchObject({
+          user: { role: 'USER', sub: USER_ID },
+        });
+      });
+
       it('leaves an orchestration a session or unscoped token launched with the current role', async () => {
         // No flag: a session launch, or one from before the flag existed.
         state.orch = orchRow();

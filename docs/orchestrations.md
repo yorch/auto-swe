@@ -683,7 +683,10 @@ signed); then expiry. A refusal at any of these is `401`.
   [permissions.md](./permissions.md#asking)) records `launchedWithoutPlatformAdmin` in the root work
   request's payload, and the token then acts with the launcher's current role less `ADMIN`: an
   administrator who launched through MCP and later leaves the repository's team can no longer spawn on
-  it, exactly as a member could not. A session or unscoped token launch records nothing and keeps the
+  it, exactly as a member could not. An MCP launch's `mcpLaunched` marker counts the same, so an
+  orchestration an MCP client started before the flag existed is held to it too. A repository attached
+  later from the dashboard is spawned on with that same reduced role, so an administrator who attaches
+  another team's repository to an MCP-launched orchestration sees its children there refused. A session or unscoped token launch records nothing and keeps the
   launcher's current role. A deactivated person, or a principal that is disabled, whose team or organisation is
   inactive, or that no longer holds a live `runs:agent` token with an expiry, ends the orchestration's
   authority to act.
@@ -872,10 +875,11 @@ the user, so a client polls and tries again after a slot frees.
 
 ## Limitations
 
-- **An orchestration launched before `launchedWithoutPlatformAdmin` was recorded acts with its launcher's
-  full current role.** Its payload carries no flag, so its orchestration token reads as a session launch
-  would, even if an administrator launched it through MCP or with a scoped token. It stops when the
-  orchestration ends; ending such orchestrations of administrators removes the standing at once.
+- **An orchestration launched with a scoped personal access token before `launchedWithoutPlatformAdmin`
+  was recorded acts with its launcher's full current role.** Its payload carries no marker, so its
+  orchestration token reads as a session launch would. (An MCP launch from then carries `mcpLaunched` and
+  is held to the reduced role.) It stops when the orchestration ends; ending such orchestrations of
+  administrators removes the standing at once.
 
 - **Starting a workflow is not enough to drive an orchestration.** The orchestration activities (begin, turn,
   apply, refresh, status, cancel-children) refuse, non-retryably, unless the workflow that scheduled them

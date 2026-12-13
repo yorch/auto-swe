@@ -447,8 +447,6 @@ There is no setting for `mcp:admin`. The scope is granted by consent alone (see 
   `mcp:admin` token of an administrator: it reads the agent library, the agent versions, the skills and
   every organization's budget report (month-to-date spend, caps, projections, and the five costliest
   runs with their costs), but no team's runs, pull requests or other data.
-- An orchestration an administrator launched through MCP before launches recorded
-  `launchedWithoutPlatformAdmin` still acts with the administrator's full current role until it ends.
 - Consent is a tier (read, admin read or write), not per repository or per tool: a token reads everything its user can read as a member of their own teams, and admin read adds the admin-tier reads, each still checked by its route's role.
 - `list_repositories` filters out the connections that are not git repositories after the route has
   counted them, so its `total` can exceed the rows a client can ever page through.

@@ -25,14 +25,18 @@ export interface OrchestrationWorkflowInput {
 
 /**
  * Whether an orchestration's root work-request payload records that a credential without
- * platform-admin standing launched it (`launchedWithoutPlatformAdmin`, written at launch). Its
- * orchestration token then acts with the launcher's role less `ADMIN`. A payload from before the
- * flag existed carries nothing, and reads as `false`.
+ * platform-admin standing launched it. Its orchestration token then acts with the launcher's role
+ * less `ADMIN`. Two markers count: `launchedWithoutPlatformAdmin`, written at launch for an MCP
+ * token outside the admin tier or a scoped personal access token, and `mcpLaunched`, written on
+ * every MCP launch since before the flag existed (an MCP launch never runs at the admin tier), so an
+ * orchestration an MCP client started before the flag also loses the standing. A payload with
+ * neither reads as `false`, as does a missing root work request (the row is deleted only together
+ * with its orchestration, so that is not a way around the flag).
  */
 export function launchedWithoutPlatformAdmin(payload: unknown): boolean {
-  return (
-    typeof payload === 'object' &&
-    payload !== null &&
-    (payload as { launchedWithoutPlatformAdmin?: unknown }).launchedWithoutPlatformAdmin === true
-  );
+  if (typeof payload !== 'object' || payload === null) {
+    return false;
+  }
+  const p = payload as { launchedWithoutPlatformAdmin?: unknown; mcpLaunched?: unknown };
+  return p.launchedWithoutPlatformAdmin === true || p.mcpLaunched === true;
 }
