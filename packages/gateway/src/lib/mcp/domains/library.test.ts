@@ -100,6 +100,7 @@ describe('the library tools', () => {
     expect(out).toEqual({
       agents: [
         {
+          adversary: null,
           channelId: null,
           createdAt: '2026-10-01T10:00:00.000Z',
           id: AGENT,
@@ -118,6 +119,25 @@ describe('the library tools', () => {
       ],
     });
     forbidden(json);
+  });
+
+  it('exposes an agent pairing, defaulting its rounds', async () => {
+    const { callTool } = await setup({
+      ...routes,
+      [agentsPath]: {
+        body: {
+          data: [
+            { ...agentRow, adversaryKey: 'reviewer', adversaryRounds: 3 },
+            { ...agentRow, adversaryKey: 'reviewer' },
+          ],
+        },
+      },
+    });
+    const { out } = await callTool('list_agent_library');
+    expect((out as { agents: { adversary: unknown }[] }).agents.map((a) => a.adversary)).toEqual([
+      { key: 'reviewer', rounds: 3 },
+      { key: 'reviewer', rounds: 2 },
+    ]);
   });
 
   it('degrades hostile agent fields instead of failing the call', async () => {

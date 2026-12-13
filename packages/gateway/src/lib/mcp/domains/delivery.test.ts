@@ -31,6 +31,7 @@ const limits = {
     enabled: true,
     maxSteps: { ceiling: 50, max: 200, min: 1 },
     maxWallClockSeconds: { ceiling: 1800, max: 7200, min: 60 },
+    selectableModels: ['anthropic/claude-opus-5-5', 'openai/gpt-6.1-sol'],
   },
 };
 

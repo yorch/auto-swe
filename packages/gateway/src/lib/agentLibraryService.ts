@@ -1,10 +1,6 @@
 import type { PrismaClient } from '@auto-swe/shared';
 import { lockAgentLineage } from '@auto-swe/shared/lib/agentLineageLock';
-import {
-  ADVERSARY_MAX_ROUNDS,
-  ADVERSARY_MIN_ROUNDS,
-  isLaunchableAgentKey,
-} from '@auto-swe/shared/lib/agentRun';
+import { type AdversaryPairingError, adversaryPairingError } from '@auto-swe/shared/lib/agentRun';
 import { unpackFiles } from '@auto-swe/shared/lib/harnessProfile';
 import {
   isAnthropicSpec,
@@ -103,24 +99,14 @@ export interface AgentBaseInput {
 
 export { runtimeModelError };
 
-const ADVERSARY_KEY_GRAMMAR = /^[A-Za-z0-9_.-]{1,100}$/;
-
-export interface AdversarySaveError {
-  code:
-    | 'ADVERSARY_KEY_INVALID'
-    | 'ADVERSARY_NOT_FOUND'
-    | 'ADVERSARY_NOT_LAUNCHABLE'
-    | 'ADVERSARY_ROUNDS_INVALID'
-    | 'ADVERSARY_ROUNDS_WITHOUT_KEY';
-  message: string;
-}
+export type AdversarySaveError = AdversaryPairingError;
 
 /**
  * Why a version may not be saved with this adversary pairing, or `null`. Rounds need a key; the key
  * must be well formed, launchable, and name an active agent a run of this version could resolve
  * (a GLOBAL one, or one at the version's own scope). `keyChanged` limits the existence check to a
  * write that sets the key: a pairing a version already carries is not re-litigated when someone
- * edits another field.
+ * edits another field. Bundle install applies the same function to each agent it writes.
  */
 export async function adversarySaveError(
   prisma: AgentReader,
@@ -128,36 +114,13 @@ export async function adversarySaveError(
   scopeKey: AgentScopeKey,
   keyChanged: boolean
 ): Promise<AdversarySaveError | null> {
+  const local = adversaryPairingError(merged, keyChanged);
+  if (local) {
+    return local;
+  }
   const key = merged.adversaryKey ?? null;
-  const rounds = merged.adversaryRounds ?? null;
-  if (
-    rounds !== null &&
-    (!Number.isInteger(rounds) || rounds < ADVERSARY_MIN_ROUNDS || rounds > ADVERSARY_MAX_ROUNDS)
-  ) {
-    return {
-      code: 'ADVERSARY_ROUNDS_INVALID',
-      message: `adversaryRounds must be a whole number from ${ADVERSARY_MIN_ROUNDS} to ${ADVERSARY_MAX_ROUNDS}.`,
-    };
-  }
-  if (key === null) {
-    return rounds === null
-      ? null
-      : {
-          code: 'ADVERSARY_ROUNDS_WITHOUT_KEY',
-          message: 'adversaryRounds needs an adversaryKey: set both, or clear both.',
-        };
-  }
-  if (!ADVERSARY_KEY_GRAMMAR.test(key)) {
-    return { code: 'ADVERSARY_KEY_INVALID', message: `'${key}' is not a valid agent key.` };
-  }
-  if (!keyChanged) {
+  if (key === null || !keyChanged) {
     return null;
-  }
-  if (!isLaunchableAgentKey(key)) {
-    return {
-      code: 'ADVERSARY_NOT_LAUNCHABLE',
-      message: `Agent '${key}' is not launchable, so it cannot be an adversary.`,
-    };
   }
   const scoped = scopeWhere(scopeKey);
   const found = await prisma.agent.findFirst({

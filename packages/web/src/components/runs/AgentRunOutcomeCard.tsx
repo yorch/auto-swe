@@ -100,8 +100,25 @@ function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }
         <OutcomeRow label="Reviews run">
           <span className="tabular text-paper-200">
             {adversary.roundsRun} of {adversary.roundsAllowed} allowed
+            {adversary.chunks ? ` (the last one in ${adversary.chunks} parts)` : ''}
           </span>
         </OutcomeRow>
+        {adversary.modelFallbacks?.map((f) => (
+          <OutcomeRow key={f.side} label="Model fallback">
+            <span className="break-all text-xs text-paper-200">
+              The {f.side} model <span className="font-mono">{f.requested}</span> is no longer
+              allowed; the agent’s default ran instead.
+            </span>
+          </OutcomeRow>
+        ))}
+        {adversary.versionFallbacks?.map((f) => (
+          <OutcomeRow key={f.side} label="Version fallback">
+            <span className="text-xs text-paper-200">
+              Version {f.requested} of the {f.side} agent <span className="font-mono">{f.key}</span>
+              , which the original run used, no longer resolves; version {f.resolved} ran instead.
+            </span>
+          </OutcomeRow>
+        ))}
       </dl>
       {adversary.summary && (
         <p className="whitespace-pre-wrap break-words text-sm text-paper-300">

@@ -141,8 +141,11 @@ For a verified stored review, fix policy launches the original agent through the
 template with `deliver: none`, without a PR automation. The follow-up checks the completed review,
 reapplies the exact reviewed diff on its recorded base, and supplies stored, screened findings to
 the same agent with its original launch parameters. Agent enablement, concurrency, tool permissions,
-budget and runtime ceilings still apply. The review run and attempt deduplicate the ledger and
-workflow; transient skips and launch failures use the run's **Retry fix** action.
+budget and runtime ceilings still apply. The fix resolves the worker and adversary agent versions the source run used and runs
+the original launch's adversary loop on its worker and adversary models, each re-checked against `models.selectableAllowlist` and falling back
+to the agent's default when no longer allowed ([agent-runs.md](./agent-runs.md#follow-ups)). The
+review run and attempt deduplicate the ledger and workflow; transient skips and launch failures use
+the run's **Retry fix** action.
 
 ## API
 

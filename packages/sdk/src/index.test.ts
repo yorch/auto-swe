@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import {
-  BUNDLE_SCHEMA_VERSION,
+  BASE_BUNDLE_SCHEMA_VERSION,
   computeContentHash,
   verifyBundleSignature,
 } from '@auto-swe/shared/bundle';
@@ -97,7 +97,7 @@ describe('signBundle — the signature covers bundle identity', () => {
         ...relabelled.metadata,
         contentHash: computeContentHash({
           ...relabelled,
-          bundleSchemaVersion: BUNDLE_SCHEMA_VERSION,
+          bundleSchemaVersion: BASE_BUNDLE_SCHEMA_VERSION,
         }),
       },
     };
@@ -155,6 +155,30 @@ describe('validateBundle', () => {
         defineBundle({ dependencies: [{ connectionType: 'mcp' }], name: 'b', version: '1' })
       ).ok
     ).toBe(true);
+  });
+
+  it('writes v4 for an adversary pairing and applies the agent library rules to it', () => {
+    const bundle = (adversary: { adversaryKey?: string | null; adversaryRounds?: number | null }) =>
+      defineBundle({
+        agents: [defineAgent({ key: 'coder', name: 'Coder', ...adversary })],
+        name: 'b',
+        version: '1',
+      });
+    const ok = bundle({ adversaryKey: 'reviewer', adversaryRounds: 2 });
+    expect(ok.bundleSchemaVersion).toBe(4);
+    expect(validateBundle(ok).ok).toBe(true);
+    expect(bundle({}).bundleSchemaVersion).toBe(3);
+    for (const [adversary, code] of [
+      [{ adversaryKey: 'reviewer', adversaryRounds: 6 }, 'ADVERSARY_ROUNDS_INVALID'],
+      [{ adversaryRounds: 2 }, 'ADVERSARY_ROUNDS_WITHOUT_KEY'],
+      [{ adversaryKey: 'evalJudge' }, 'ADVERSARY_NOT_LAUNCHABLE'],
+    ] as const) {
+      const res = validateBundle(bundle(adversary));
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.errors[0]).toContain(code);
+      }
+    }
   });
 
   it('rejects a malformed manifest', () => {

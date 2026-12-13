@@ -285,3 +285,104 @@ describe('runAgentPrFeedbackTask — prompt and CI logs', () => {
     expect(m.prompts[0]).toContain('<ci-logs>');
   });
 });
+
+describe('runAgentPrFeedbackTask — the original run’s models and adversary', () => {
+  const originalWith = (payload: Record<string, unknown>) =>
+    m.findRun.mockResolvedValue({
+      template: { name: 'Agent Run', origin: 'system:agent-run', teamId: null },
+      workRequest: { description: 'the original task', payload: { agentRef: 'impl', ...payload } },
+    });
+  const coreArgs = () =>
+    vi.mocked(runAgentTaskCore).mock.calls.at(-1)?.[0] as unknown as Record<string, unknown>;
+
+  it('keeps the original worker model and adversary request while they are allowed', async () => {
+    base();
+    m.settings['models.selectableAllowlist'] = ['openai/gpt-cheap', 'anthropic/opus-adv'];
+    originalWith({
+      adversary: { model: 'anthropic/opus-adv', rounds: 1 },
+      model: 'openai/gpt-cheap',
+    });
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    expect(coreArgs()).toMatchObject({
+      adversary: {
+        followUp: { adversaryModelFellBack: false },
+        request: { model: 'anthropic/opus-adv', rounds: 1 },
+      },
+      modelOverride: 'openai/gpt-cheap',
+    });
+    expect(coreArgs()).not.toHaveProperty('modelFallbacks');
+  });
+
+  it('falls back to the agent’s defaults for models no longer allowed', async () => {
+    base();
+    m.settings['models.selectableAllowlist'] = [];
+    originalWith({ adversary: { model: 'anthropic/opus-adv' }, model: 'openai/gpt-cheap' });
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    expect(coreArgs()).not.toHaveProperty('modelOverride');
+    expect(coreArgs()).toMatchObject({
+      adversary: { followUp: { adversaryModelFellBack: true }, request: {} },
+      modelFallbacks: [
+        { requested: 'openai/gpt-cheap', side: 'worker' },
+        { requested: 'anthropic/opus-adv', side: 'adversary' },
+      ],
+    });
+  });
+
+  it('asks for the version’s own pairing when the original named no adversary', async () => {
+    base();
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    expect(coreArgs().adversary).toEqual({ followUp: { adversaryModelFellBack: false } });
+  });
+
+  it('returns the follow-up’s adversary outcome', async () => {
+    base();
+    const adversary = {
+      agentKey: 'adversarialReviewer',
+      findings: [],
+      modelSpec: 'anthropic/adv',
+      roundsAllowed: 2,
+      roundsRun: 1,
+      status: 'approved',
+      workerModelSpec: 'anthropic/x',
+    };
+    m.core.mockResolvedValue({
+      adversary,
+      baseSha: 'a'.repeat(40),
+      diff: 'diff',
+      filesChanged: [],
+      headSha: 'c'.repeat(40),
+      text: 'did it',
+    } as never);
+    const r = await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    expect(r.adversary).toEqual(adversary);
+  });
+});
+
+describe('runAgentPrFeedbackTask — the original run’s agent version', () => {
+  it('passes the original run’s run-start pin for the agent', async () => {
+    base();
+    m.findRun.mockResolvedValue({
+      agentVersions: { impl: 4, other: 9 },
+      template: { name: 'Agent Run', origin: 'system:agent-run', teamId: null },
+      workRequest: { description: 'the original task', payload: { agentRef: 'impl' } },
+    });
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    const args = vi.mocked(runAgentTaskCore).mock.calls.at(-1)?.[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(args.originalVersion).toBe(4);
+    // The adversary resolves at the original run's pin for its own key.
+    expect(args.originalPins).toEqual({ impl: 4, other: 9 });
+  });
+
+  it('passes no original version when the original run pinned none', async () => {
+    base();
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    const args = vi.mocked(runAgentTaskCore).mock.calls.at(-1)?.[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(args).not.toHaveProperty('originalVersion');
+  });
+});

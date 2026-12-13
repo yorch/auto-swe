@@ -2,14 +2,15 @@ import { resolveSettings } from '@auto-swe/shared/config';
 import { prisma } from '@auto-swe/shared/db';
 import {
   type AdversaryFinding,
-  AGENT_RUN_MAX_GATED_DIFF_CHARS,
   AGENT_RUN_MAX_OUTPUT_DIFF_CHARS,
   AGENT_RUN_MAX_TEXT_CHARS,
   AGENT_RUN_TEMPLATE_NAME,
   AGENT_RUN_TEMPLATE_ORIGIN,
   type AgentRunAdversaryOutcome,
   type AgentRunAdversaryRequest,
+  type AgentRunModelFallback,
   AgentRunPayloadSchema,
+  type AgentRunVersionFallback,
   clampToCeiling,
   isLaunchableAgentKey,
   isSelectableModel,
@@ -63,6 +64,7 @@ import {
   resolveProfileForRuntime,
 } from '../lib/config/harnessProfile.js';
 import { resolveAgentMcpUrl } from '../lib/config/mcpConnection.js';
+import { ConfigMissingError } from '../lib/config/resolver.js';
 import type { ModelBackedAgentKey, ResolveCtx } from '../lib/config/types.js';
 import { assertBudgetAvailable } from '../lib/costTracking.js';
 import { resolveRunEgressPolicy } from '../lib/egressWiring.js';
@@ -96,15 +98,19 @@ import { storedFixInput } from '../lib/storedAgentChange.js';
 import { applyStoredPatch } from '../lib/storedPatch.js';
 import { assertModelPricedForUsdCap } from '../lib/usdCapGuard.js';
 import {
+  AdversaryChunkError,
   AdversaryPauseStateSchema,
   type AdversaryPlan,
+  adversaryDiffTooLarge,
   adversaryPrSection,
   bindResolvedModel,
+  type FollowUpAdversary,
   findingsForPauseState,
   outcomeFindings,
   outcomeSummary,
   planAdversary,
-  reviewWithAdversary,
+  planFollowUpModels,
+  reviewDiffWithAdversary,
   revisionPrompt,
 } from './agentRunAdversary.js';
 import {
@@ -201,6 +207,20 @@ export interface AgentTaskCoreInput extends PauseOptions {
   key: string;
   /** The version the run pinned, when one was. */
   version?: number;
+  /**
+   * A follow-up's original run's version of `key` (its `key@version` ref, else its run-start
+   * pin). Resolved in place of `version`, so the follow-up plans its adversary from the version
+   * the original ran; when that version no longer resolves, `version` (or the current one) runs
+   * instead and the fallback is recorded (`agent_run.version_fallback`, the outcome's
+   * `versionFallbacks`).
+   */
+  originalVersion?: number;
+  /**
+   * A follow-up's original run's run-start agent pins (`WorkflowRun.agentVersions`). The
+   * adversary resolves at its pin there, falling back to this run's own pin when that version no
+   * longer resolves (recorded as for the worker). Unset: the adversary resolves at this run's pins.
+   */
+  originalPins?: Record<string, number>;
   /** The run's agent/skill pinning, carried into the resolve context. */
   agentVersions?: ResolveCtx['agentVersions'];
   skillRevisions?: ResolveCtx['skillRevisions'];
@@ -239,12 +259,18 @@ export interface AgentTaskCoreInput extends PauseOptions {
    */
   modelOverride?: string;
   /**
-   * Present only for an agent-run launch: the run may have an adversary, which is planned from
-   * the resolved Agent version's pairing and this request (its model already checked against
-   * the allowlist). A follow-up (PR feedback, a stored review fix) never sets it, so it runs no
-   * adversary.
+   * Present for an agent-run launch and its follow-ups (a stored review fix, a PR-feedback run):
+   * the run may have an adversary, which is planned from the resolved Agent version's pairing
+   * and this request (its model already checked against the allowlist). A follow-up passes the
+   * original launch's request with `followUp`, so a model that fell back keeps its adversary and
+   * its rounds are never refused. Unset: no adversary.
    */
-  adversary?: { request?: AgentRunAdversaryRequest };
+  adversary?: { request?: AgentRunAdversaryRequest; followUp?: FollowUpAdversary };
+  /**
+   * A follow-up's stored model overrides that are no longer allowed and fell back to the agent's
+   * defaults: recorded as an `agent_run.model_fallback` event and on the adversary outcome.
+   */
+  modelFallbacks?: AgentRunModelFallback[];
   /**
    * Runs inside the core's try after a pushed commit, before the trace persists — the caller's
    * publish step (the agent run's draft pull request). Never called for `deliver: 'none'` or
@@ -318,20 +344,43 @@ export async function runAgentTaskCore(
     ['workspace.agentRunAllowWorkflowChanges', 'workspace.maxToolOutputChars'],
     settingsCtx
   );
-  const agentCtx: ResolveCtx = {
+  const ctxPinning = (pin: number | undefined): ResolveCtx => ({
     agentVersions: {
       ...(baseCtx.agentVersions ?? {}),
-      ...(version !== undefined ? { [key]: version } : {}),
+      ...(pin !== undefined ? { [key]: pin } : {}),
     },
     orgId: baseCtx.orgId,
     skillRevisions: baseCtx.skillRevisions,
-  };
+  });
   // The run after a pause: a state that is not this run's is refused before a clone.
   const resume = input.resumeInput ? readResumeInput(input.resumeInput) : undefined;
   if (resume) {
     checkSurfaceState(resume.resume, { agentKey: key, branch, kind: 'runAgentTask' });
   }
-  const versionResolved = await resolveAgent(key, agentCtx);
+  // A follow-up resolves the version its original run used; one that no longer resolves falls
+  // back to this run's own pin rather than failing the follow-up.
+  let agentCtx = ctxPinning(input.originalVersion ?? version);
+  let versionResolved: ResolvedAgent;
+  const versionFallbacks: AgentRunVersionFallback[] = [];
+  try {
+    versionResolved = await resolveAgent(key, agentCtx);
+  } catch (err) {
+    if (
+      input.originalVersion === undefined ||
+      input.originalVersion === version ||
+      !(err instanceof ConfigMissingError)
+    ) {
+      throw err;
+    }
+    agentCtx = ctxPinning(version);
+    versionResolved = await resolveAgent(key, agentCtx);
+    versionFallbacks.push({
+      key,
+      requested: input.originalVersion,
+      resolved: versionResolved.version,
+      side: 'worker',
+    });
+  }
   // The launch's worker model replaces the version's own before anything reads it: the price
   // check, the harness bind and every step's pricing see the override.
   const resolved = input.modelOverride
@@ -344,9 +393,15 @@ export async function runAgentTaskCore(
   // same GLOBAL + ORGANIZATION scope as the worker, its model overridden and priced, all before
   // a clone.
   const adversaryPlan = input.adversary
-    ? planAdversary(versionResolved, input.adversary.request)
+    ? planAdversary(versionResolved, input.adversary.request, input.adversary.followUp)
     : undefined;
-  const adversary = adversaryPlan ? await resolveAdversary(adversaryPlan, agentCtx) : undefined;
+  const adversary = adversaryPlan
+    ? await resolveAdversary(adversaryPlan, agentCtx, {
+        key,
+        originalPins: input.originalPins,
+        versionFallbacks,
+      })
+    : undefined;
   // The Agent resolves without the owning team (agentCtx); the loop's setting is an enum with
   // nothing of the team's to expose, so it reads with the repository's owning team and the
   // run's pinned settings.
@@ -454,6 +509,26 @@ export async function runAgentTaskCore(
         outputJson: { reason: 'orchestration_followup' },
       });
     }
+    for (const fallback of versionFallbacks) {
+      logWarn('follow-up agent version no longer resolves; using the current version', {
+        ...fallback,
+      });
+      tracer.addActivityEvent({ name: 'agent_run.version_fallback', outputJson: fallback });
+    }
+    for (const fallback of input.modelFallbacks ?? []) {
+      logWarn('follow-up model override no longer allowed; using the agent default', {
+        requested: fallback.requested,
+        side: fallback.side,
+      });
+      tracer.addActivityEvent({
+        name: 'agent_run.model_fallback',
+        outputJson: {
+          modelSpec: fallback.side === 'worker' ? resolved.model.spec : adversary?.model.spec,
+          requested: fallback.requested,
+          side: fallback.side,
+        },
+      });
+    }
     // The paused run's tree goes back into the agent's container before its first turn;
     // delivery still judges it from a fresh container, as for any run.
     if (resume) {
@@ -512,6 +587,8 @@ export async function runAgentTaskCore(
     let lastVerdict: { findings: AdversaryFinding[]; summary: string } | undefined = pending
       ? { findings: pending, summary: '' }
       : undefined;
+    // Parts the last review's diff was split into.
+    let lastChunks = 1;
     // Reviews made so far: those before a resumed round, then one per review here.
     let roundsRun = round - 1;
     const outcomeOf = (
@@ -527,6 +604,9 @@ export async function runAgentTaskCore(
       status,
       ...(lastVerdict?.summary ? { summary: outcomeSummary(lastVerdict.summary) } : {}),
       workerModelSpec: resolved.model.spec,
+      ...(lastChunks > 1 ? { chunks: lastChunks } : {}),
+      ...(input.modelFallbacks?.length ? { modelFallbacks: input.modelFallbacks } : {}),
+      ...(versionFallbacks.length ? { versionFallbacks } : {}),
     });
     let result: AgentLoopResult;
     // The round loop: the worker works, the adversary reviews, and an unapproved change goes
@@ -589,13 +669,14 @@ export async function runAgentTaskCore(
         outcome = shortOf('no_output');
         break;
       }
-      if (reviewDiff.length > AGENT_RUN_MAX_GATED_DIFF_CHARS) {
+      // Over the code-review bound the diff is reviewed in parts; past its hard cap, not at all.
+      if (adversaryDiffTooLarge(reviewDiff)) {
         outcome = shortOf('diff_too_large');
         break;
       }
-      let review: Awaited<ReturnType<typeof reviewWithAdversary>>;
+      let review: Awaited<ReturnType<typeof reviewDiffWithAdversary>>;
       try {
-        review = await reviewWithAdversary({
+        review = await reviewDiffWithAdversary({
           adversary,
           ctx: settingsCtx,
           diff: reviewDiff,
@@ -611,6 +692,10 @@ export async function runAgentTaskCore(
           throw err;
         }
         throwIfActivityCancelled();
+        // The parts reviewed before one failed were still paid for.
+        if (err instanceof AdversaryChunkError) {
+          costUsd = addCost(costUsd, err.costUsd);
+        }
         const error = err instanceof Error ? err.message : String(err);
         logWarn('agent run adversary review failed; delivering without it', { error, round });
         tracer.addActivityEvent({
@@ -623,6 +708,7 @@ export async function runAgentTaskCore(
       }
       costUsd = addCost(costUsd, review.costUsd);
       lastVerdict = review.verdict;
+      lastChunks = review.chunks ?? 1;
       roundsRun = round;
       if (review.approved) {
         outcome = outcomeOf('approved');
@@ -860,12 +946,19 @@ async function runAgentTaskImpl({
     settingsCtx
   );
   // A launch's worker and adversary models, re-checked against the allowlist as it is now (a
-  // re-run re-validates what it stored), before any container exists.
+  // re-run re-validates what it stored), before any container exists. A stored review fix is a
+  // follow-up of a launch admitted earlier: a model no longer allowed falls back to the agent's
+  // default for that side instead of failing it.
   const allowlist = settings['models.selectableAllowlist'];
-  for (const [spec, what] of [
-    [payload.model, 'worker'],
-    [payload.adversary?.model, 'adversary'],
-  ] as const) {
+  const followUpModels = payload.reviewFixOfRunId
+    ? planFollowUpModels(payload, allowlist)
+    : undefined;
+  for (const [spec, what] of followUpModels
+    ? []
+    : ([
+        [payload.model, 'worker'],
+        [payload.adversary?.model, 'adversary'],
+      ] as const)) {
     if (spec !== undefined && !isSelectableModel(spec, Array.isArray(allowlist) ? allowlist : [])) {
       throw refuse(
         `The ${what} model '${spec}' is not on the models.selectableAllowlist setting for this repository's team`,
@@ -934,8 +1027,11 @@ async function runAgentTaskImpl({
   if (payload.reviewFixOfRunId && payload.deliver !== 'none') {
     throw refuse('Stored fixes must use deliver:none', 'REVIEW_FIX_INVALID');
   }
-  const initialChange = payload.reviewFixOfRunId
+  const storedFix = payload.reviewFixOfRunId
     ? await storedFixInput(payload.reviewFixOfRunId, repoId, payload.agentRef)
+    : undefined;
+  const initialChange = storedFix
+    ? { baseSha: storedFix.baseSha, diff: storedFix.diff }
     : undefined;
   let pr: { prNumber: number; prUrl: string } | undefined;
   const repoRef = toRepoRef(repo);
@@ -956,13 +1052,27 @@ async function runAgentTaskImpl({
     ...(payload.pathScopes ? { pathScopes: payload.pathScopes } : {}),
     initialChange,
     key,
+    // A stored fix resolves the version its source run used (section 5, follow-ups).
+    ...(storedFix?.sourceVersion !== undefined ? { originalVersion: storedFix.sourceVersion } : {}),
+    ...(storedFix ? { originalPins: storedFix.sourcePins } : {}),
     knowledgeBases,
-    ...(payload.model ? { modelOverride: payload.model } : {}),
-    // A stored review fix answers a review already, so it runs no adversary (its payload is a
-    // copy of the source run's and may name one).
-    ...(payload.reviewFixOfRunId
-      ? {}
-      : { adversary: payload.adversary ? { request: payload.adversary } : {} }),
+    // A stored review fix runs the adversary its source run was launched with (its payload is a
+    // copy of the source run's), on the models still allowed.
+    ...(followUpModels
+      ? {
+          adversary: {
+            followUp: followUpModels.followUp,
+            ...(followUpModels.adversaryRequest
+              ? { request: followUpModels.adversaryRequest }
+              : {}),
+          },
+          ...(followUpModels.modelOverride ? { modelOverride: followUpModels.modelOverride } : {}),
+          ...(followUpModels.fallbacks.length ? { modelFallbacks: followUpModels.fallbacks } : {}),
+        }
+      : {
+          ...(payload.model ? { modelOverride: payload.model } : {}),
+          adversary: payload.adversary ? { request: payload.adversary } : {},
+        }),
     prompt: request.description,
     repo,
     resumeInput,
@@ -1085,9 +1195,44 @@ function bindHarness(
 /**
  * The adversary's Agent, resolved at the worker's GLOBAL + ORGANIZATION scope, its model the
  * launch's override when one was given, and priced under a USD cap before any container exists.
+ * A follow-up resolves it at the version its original run pinned (`originalPins`); when that
+ * version no longer resolves, at this run's own pin, recording the fallback. An adversary that is
+ * the worker's own key keeps the worker's version, as it did in the original run.
  */
-async function resolveAdversary(plan: AdversaryPlan, agentCtx: ResolveCtx): Promise<ResolvedAgent> {
-  const base = await resolveAgent(plan.agentKey, agentCtx);
+async function resolveAdversary(
+  plan: AdversaryPlan,
+  agentCtx: ResolveCtx,
+  followUp: {
+    key: string;
+    originalPins?: Record<string, number>;
+    versionFallbacks: AgentRunVersionFallback[];
+  }
+): Promise<ResolvedAgent> {
+  const originalPin =
+    plan.agentKey === followUp.key ? undefined : followUp.originalPins?.[plan.agentKey];
+  const ownPin = agentCtx.agentVersions?.[plan.agentKey];
+  let base: ResolvedAgent;
+  if (originalPin === undefined || originalPin === ownPin) {
+    base = await resolveAgent(plan.agentKey, agentCtx);
+  } else {
+    try {
+      base = await resolveAgent(plan.agentKey, {
+        ...agentCtx,
+        agentVersions: { ...(agentCtx.agentVersions ?? {}), [plan.agentKey]: originalPin },
+      });
+    } catch (err) {
+      if (!(err instanceof ConfigMissingError)) {
+        throw err;
+      }
+      base = await resolveAgent(plan.agentKey, agentCtx);
+      followUp.versionFallbacks.push({
+        key: plan.agentKey,
+        requested: originalPin,
+        resolved: base.version,
+        side: 'adversary',
+      });
+    }
+  }
   const adversary = plan.modelOverride
     ? await withModelOverride(base, plan.modelOverride, agentCtx)
     : base;

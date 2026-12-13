@@ -1,5 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { AGENT_REF_RE, AGENT_RUN_MAX_PROMPT_CHARS } from '@auto-swe/shared/lib/agentRun';
+import {
+  AGENT_REF_RE,
+  AGENT_RUN_MAX_PROMPT_CHARS,
+  AgentRunAdversaryRequestSchema,
+  ModelSpecSchema,
+} from '@auto-swe/shared/lib/agentRun';
 import { BaseBranchSchema } from '@auto-swe/shared/lib/gitRef';
 import { type AuthInfo, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
@@ -493,13 +498,15 @@ export function registerWriteTools(server: McpServer, deps: McpToolDeps, caller:
     {
       annotations: { ...WRITE, title: 'Start an agent run' },
       description:
-        'Delegate a task to one platform agent on a repository. The run acts as YOU, under your identity and using your saved GitHub credentials; it may push and open a draft pull request with your token. Nothing is merged or approved. Use a new idempotency key per distinct request and reuse it only to retry that request. Follow with wait_for_run using the workRequestId.',
+        "Delegate a task to one platform agent on a repository. Optionally choose the worker `model` and an `adversary` ({model?, rounds?}); each must be on the platform allowlist (see get_agent_run_limits selectableModels), and rounds can only lower the agent's own pairing (see list_agents). The run acts as YOU, under your identity and using your saved GitHub credentials; it may push and open a draft pull request with your token. Nothing is merged or approved. Use a new idempotency key per distinct request and reuse it only to retry that request. Follow with wait_for_run using the workRequestId.",
       inputSchema: z
         .object({
+          adversary: AgentRunAdversaryRequestSchema.optional(),
           agent: z.string().min(1).max(130).regex(AGENT_REF_RE),
           baseBranch: BaseBranchSchema.optional(),
           deliver: z.enum(['none', 'draft_pr', 'branch']),
           idempotencyKey: z.string().regex(/^[A-Za-z0-9._:~-]{8,128}$/),
+          model: ModelSpecSchema.optional(),
           prompt: z.string().min(1).max(AGENT_RUN_MAX_PROMPT_CHARS),
           repoId: z.string().uuid(),
         })

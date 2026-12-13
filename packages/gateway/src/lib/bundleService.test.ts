@@ -374,6 +374,46 @@ describe('exportBundle', () => {
     expect(m.entities.agents[1]).not.toHaveProperty('reasoning');
     expect(m.metadata.contentHash).toBe(computeContentHash(m));
   });
+
+  it('carries an agent’s adversary pairing only when set, and writes v4 only then', async () => {
+    const row = (key: string, adversaryKey: string | null, adversaryRounds: number | null) => ({
+      adversaryKey,
+      adversaryRounds,
+      description: null,
+      inheritsModelFrom: null,
+      isVerified: false,
+      key,
+      modelSpec: 'anthropic/claude-opus-5-5',
+      name: key,
+      origin: 'x',
+      reasoning: null,
+      runtime: null,
+      skillRefs: [],
+      systemPrompt: null,
+      toolKeys: null,
+    });
+    const exportOf = async (rows: ReturnType<typeof row>[]) => {
+      const prisma = {
+        agent: { findMany: vi.fn().mockResolvedValue(rows) },
+        scannerPattern: { findMany: vi.fn().mockResolvedValue([]) },
+        skill: { findMany: vi.fn().mockResolvedValue([]) },
+        workflowTemplate: { findMany: vi.fn().mockResolvedValue([]) },
+      } as unknown as Parameters<typeof exportBundle>[0];
+      return (await exportBundle(prisma, { name: 'x', version: '1.0.0' })).manifest;
+    };
+
+    const paired = await exportOf([row('a', 'b', 2), row('b', null, null)]);
+    expect(paired.bundleSchemaVersion).toBe(4);
+    expect(paired.entities.agents[0]).toMatchObject({ adversaryKey: 'b', adversaryRounds: 2 });
+    expect(paired.entities.agents[1]).not.toHaveProperty('adversaryKey');
+    expect(paired.entities.agents[1]).not.toHaveProperty('adversaryRounds');
+    expect(paired.metadata.contentHash).toBe(computeContentHash(paired));
+
+    // No pairing anywhere: v3, so the bundle hashes as an export before v4 existed.
+    const plain = await exportOf([row('b', null, null)]);
+    expect(plain.bundleSchemaVersion).toBe(3);
+    expect(plain.entities.agents[0]).not.toHaveProperty('adversaryKey');
+  });
 });
 
 describe('installBundle', () => {
@@ -997,6 +1037,111 @@ describe('installBundle', () => {
         installBundle(asArg(), agentManifest({ runtime: 'codex' }), { allowUnverified: true })
       ).rejects.toBeTruthy();
       expect(prisma.agent.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('adversary pairing', () => {
+    const pairManifest = (agents: Record<string, unknown>[]) =>
+      manifestFor({
+        ...EMPTY,
+        agents: agents.map((a, i) => ({ key: `test.a${i}`, name: `A${i}`, ...a })),
+      } as unknown as BundleEntities);
+    /** Rows echo what they were written with; `active` is the set of active GLOBAL keys. */
+    const withAgents = (active: string[], head: Record<string, unknown> | null = null) => {
+      prisma.agent.create.mockImplementation(async ({ data }: { data: object }) => ({
+        id: 'a1',
+        ...data,
+      }));
+      prisma.agent.update.mockImplementation(async ({ data }: { data: object }) => ({
+        ...head,
+        ...data,
+      }));
+      prisma.agent.findFirst.mockImplementation(
+        async ({ where }: { where: { isActive?: boolean; key: string } }) =>
+          where.isActive ? (active.includes(where.key) ? { id: 'x' } : null) : head
+      );
+    };
+
+    it('writes the pairing the bundle names when the key is an installed agent', async () => {
+      withAgents(['reviewer']);
+      await installBundle(
+        asArg(),
+        pairManifest([{ adversaryKey: 'reviewer', adversaryRounds: 3 }]),
+        {
+          allowUnverified: true,
+        }
+      );
+      expect(prisma.agent.create.mock.calls[0]?.[0].data).toMatchObject({
+        adversaryKey: 'reviewer',
+        adversaryRounds: 3,
+      });
+    });
+
+    it('accepts a key that names another agent in the same bundle', async () => {
+      // The real lookup finds the row the install just wrote; the mock stands in for it.
+      withAgents(['test.a1']);
+      await expect(
+        installBundle(asArg(), pairManifest([{ adversaryKey: 'test.a1' }, {}]), {
+          allowUnverified: true,
+        })
+      ).resolves.toBeTruthy();
+    });
+
+    it('refuses the whole install when the key names no active agent', async () => {
+      withAgents([]);
+      await expect(
+        installBundle(asArg(), pairManifest([{ adversaryKey: 'ghost' }]), {
+          allowUnverified: true,
+        })
+      ).rejects.toThrow(/invalid adversary pairing\(s\):[\s\S]*test\.a0.*ADVERSARY_NOT_FOUND/);
+      expect(prisma.installedBundle.upsert).not.toHaveBeenCalled();
+    });
+
+    it('refuses rounds out of range, rounds without a key and an internal key before any write', async () => {
+      for (const agent of [
+        { adversaryKey: 'reviewer', adversaryRounds: 9 },
+        { adversaryRounds: 2 },
+        { adversaryKey: 'evalJudge' },
+      ]) {
+        await expect(
+          installBundle(asArg(), pairManifest([agent]), { allowUnverified: true })
+        ).rejects.toThrow(/invalid agent\(s\):[\s\S]*ADVERSARY_/);
+      }
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('leaves an installed pairing alone when absent, and clears it on null', async () => {
+      const head = { adversaryKey: 'gone', adversaryRounds: 2, id: 'mine', origin: 'bundle:test' };
+      // The installed key no longer resolves; a bundle that does not set it does not re-litigate it.
+      withAgents([], head);
+      await installBundle(asArg(), pairManifest([{}]), { allowUnverified: true });
+      const kept = prisma.agent.update.mock.calls[0]?.[0].data;
+      expect(kept).not.toHaveProperty('adversaryKey');
+      expect(kept).not.toHaveProperty('adversaryRounds');
+
+      await installBundle(asArg(), pairManifest([{ adversaryKey: null, adversaryRounds: null }]), {
+        allowUnverified: true,
+      });
+      expect(prisma.agent.update.mock.calls[1]?.[0].data).toMatchObject({
+        adversaryKey: null,
+        adversaryRounds: null,
+      });
+    });
+
+    it('refuses a pairing field on a bundle that declares v3', async () => {
+      const m = pairManifest([{ adversaryKey: 'reviewer' }]);
+      const v3 = {
+        ...m,
+        bundleSchemaVersion: 3,
+        metadata: {
+          ...m.metadata,
+          contentHash: computeContentHash({ ...m, bundleSchemaVersion: 3 }),
+        },
+      };
+      await expect(installBundle(asArg(), v3, { allowUnverified: true })).rejects.toThrow(
+        /need schema 4/
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 

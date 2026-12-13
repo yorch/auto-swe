@@ -80,6 +80,7 @@ const restLimits = z.object({
     enabled: z.boolean(),
     maxSteps: bound,
     maxWallClockSeconds: bound,
+    selectableModels: z.array(z.string().max(200)).optional().default([]),
   }),
 });
 const limitsOutput = restLimits.shape.data;
@@ -149,7 +150,7 @@ export const deliveryDomain: McpDomain = {
       'get_agent_run_limits',
       {
         description:
-          'Get the ceilings an agent run launches under (step count, wall-clock seconds, concurrency) and whether agent runs are enabled, for a repository or platform-wide. Numbers only.',
+          'Get the ceilings an agent run launches under (step count, wall-clock seconds, concurrency) and whether agent runs are enabled, for a repository or platform-wide. Numbers only, plus selectableModels: the model specs a launch may choose for the worker or its adversary.',
         input: {
           repoId: z.string().uuid().optional().describe('Resolve the ceilings at this repository'),
         },

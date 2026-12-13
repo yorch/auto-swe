@@ -7,6 +7,7 @@ const { fetchBundleJsonMock } = vi.hoisted(() => ({ fetchBundleJsonMock: vi.fn()
 vi.mock('../lib/bundleFetch.js', () => ({ fetchBundleJson: fetchBundleJsonMock }));
 
 import {
+  BASE_BUNDLE_SCHEMA_VERSION,
   BUNDLE_SCHEMA_VERSION,
   type BundleEntities,
   computeContentHash,
@@ -82,7 +83,8 @@ describe('bundleRoutes', () => {
     });
     expect(res.statusCode).toBe(200);
     const m = JSON.parse(res.payload).data;
-    expect(m.bundleSchemaVersion).toBe(BUNDLE_SCHEMA_VERSION);
+    // No agent carries an adversary pairing, so the export is written as v3.
+    expect(m.bundleSchemaVersion).toBe(BASE_BUNDLE_SCHEMA_VERSION);
     expect(m.metadata.name).toBe('swe');
     expect(JSON.parse(res.payload).warnings).toEqual([]);
     await app.close();
@@ -406,9 +408,9 @@ describe('bundleRoutes', () => {
   });
 });
 
-function bundleWithAgent() {
+function bundleWithAgent(agentOver: Record<string, unknown> = {}) {
   const entities = {
-    agents: [{ key: 'reviewer', name: 'Reviewer' }],
+    agents: [{ key: 'reviewer', name: 'Reviewer', ...agentOver }],
     scannerPatterns: [],
     skills: [],
     templates: [],
@@ -452,6 +454,23 @@ describe('bundle preview', () => {
     ]);
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.installedBundle.upsert).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('warns that an adversary key no agent here or in the bundle has will be refused', async () => {
+    const app = await buildApp();
+    const prisma = (app as unknown as { prisma: Record<string, Record<string, unknown>> }).prisma;
+    prisma.agent.findFirst = vi.fn().mockResolvedValue(null);
+    const res = await app.inject({
+      body: { bundle: bundleWithAgent({ adversaryKey: 'ghost' }) },
+      headers: AUTH,
+      method: 'POST',
+      url: '/api/v1/platform/bundles/preview',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.payload).data.warnings).toEqual([
+      expect.stringMatching(/^agent 'reviewer': adversary 'ghost' is not in the bundle/),
+    ]);
     await app.close();
   });
 

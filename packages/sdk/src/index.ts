@@ -156,7 +156,8 @@ export function validateBundle(manifest: unknown): ValidateBundleResult {
   if (patternErrors.length > 0) {
     return { errors: patternErrors, ok: false };
   }
-  // Same agent gate as install: a runtime the agent library would refuse.
+  // Same agent gate as install: a runtime or adversary pairing the agent library would refuse.
+  // (Whether the adversary key names an installed agent is known only to the target deployment.)
   const agentErrors = validateBundleAgents(bundle);
   if (agentErrors.length > 0) {
     return { errors: agentErrors, ok: false };

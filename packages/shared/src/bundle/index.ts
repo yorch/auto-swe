@@ -6,7 +6,11 @@ import {
   verify as cryptoVerify,
 } from 'node:crypto';
 import { z } from 'zod';
-import { isReservedTemplateName, isReservedTemplateOrigin } from '../lib/agentRun.js';
+import {
+  adversaryPairingError,
+  isReservedTemplateName,
+  isReservedTemplateOrigin,
+} from '../lib/agentRun.js';
 import { validRef } from '../lib/gitRefName.js';
 import { ProfileNameSchema } from '../lib/harnessProfile/manifest.js';
 import { inputSchemaProblems } from '../lib/inputSchema.js';
@@ -55,18 +59,27 @@ import { formatValidationIssue, validateSpec } from '../workflow/validateSpec.js
  *   key). The hash rule is unchanged; the entries are part of `entities`, so they are signed. The
  *   plugin's bytes never travel: install reads the commit and refuses a content hash that differs.
  *
+ * - **v4** — adds `adversaryKey` / `adversaryRounds` on an agent: the adversary pairing of a
+ *   multi-model agent run. The hash rule is unchanged. A producer writes v4 only when some agent
+ *   carries one of the two fields ({@link bundleSchemaVersionFor}), so a bundle without a pairing
+ *   is still written as v3 and hashes exactly as it did before v4 existed.
+ *
  * **v1 bundles are rejected, not silently re-interpreted.** {@link parseBundle}
  * throws {@link BundleSchemaVersionError} for any schema version it does not accept, so a
  * v1 bundle can never verify under the v2 rules (its hash would simply mismatch,
  * but failing early gives an actionable error instead of "content hash mismatch").
- * Publishers must re-emit and re-sign with a current toolchain. **v2 bundles are still
- * accepted** (they carry no plugins and hash exactly as they were signed); every bundle this
- * build writes is v3.
+ * Publishers must re-emit and re-sign with a current toolchain. **v2 and v3 bundles are still
+ * accepted** (they hash exactly as they were signed); a field a later version added is refused in
+ * a manifest that declares an earlier one. This build writes v3, or v4 when an agent carries an
+ * adversary pairing field.
  */
-export const BUNDLE_SCHEMA_VERSION = 3 as const;
+export const BUNDLE_SCHEMA_VERSION = 4 as const;
+
+/** The version a bundle with no v4-only field is written as (plugins need v3). */
+export const BASE_BUNDLE_SCHEMA_VERSION = 3 as const;
 
 /** The schema versions {@link parseBundle} accepts. */
-export const ACCEPTED_BUNDLE_SCHEMA_VERSIONS: readonly number[] = [2, 3];
+export const ACCEPTED_BUNDLE_SCHEMA_VERSIONS: readonly number[] = [2, 3, 4];
 
 export { SCANNER_PATTERN_TYPES } from '../lib/scannerPatternTypes.js';
 
@@ -88,6 +101,15 @@ export const BundleAgentSkillSchema = z.object({
 });
 
 export const BundleAgentSchema = z.object({
+  /**
+   * The adversary pairing (schema v4): the agent key whose model reviews this agent's runs, and how
+   * many critique rounds it gets. Absent leaves an installed agent's value as it is; `null` clears
+   * it. Export writes each only when set. Install refuses a pairing the agent library would refuse
+   * on save (`adversaryPairingError`, and a key that names no active GLOBAL agent once the bundle's
+   * own agents are written).
+   */
+  adversaryKey: z.string().nullable().optional(),
+  adversaryRounds: z.number().nullable().optional(),
   description: z.string().nullable().optional(),
   inheritsModelFrom: z.string().nullable().optional(),
   isVerified: z.boolean().optional(),
@@ -260,7 +282,7 @@ export const BundleMetadataSchema = z.object({
 });
 
 export const BundleManifestSchema = z.object({
-  bundleSchemaVersion: z.union([z.literal(2), z.literal(3)]),
+  bundleSchemaVersion: z.union([z.literal(2), z.literal(3), z.literal(4)]),
   dependencies: z.array(BundleDependencySchema).default([]),
   entities: BundleEntitiesSchema,
   metadata: BundleMetadataSchema,
@@ -370,6 +392,22 @@ export interface BuildBundleManifestInput {
   source?: string;
 }
 
+/** Whether an agent entry carries a v4-only field (either half of the adversary pairing). */
+function hasAdversaryField(a: BundleAgent): boolean {
+  return a.adversaryKey !== undefined || a.adversaryRounds !== undefined;
+}
+
+/**
+ * The lowest schema version that can carry `entities`: v4 when an agent carries an adversary
+ * pairing field, else {@link BASE_BUNDLE_SCHEMA_VERSION}. Writing the lowest keeps a bundle that
+ * uses no v4 field byte-for-byte (and hash-for-hash) what an earlier build wrote.
+ */
+export function bundleSchemaVersionFor(entities: BundleEntities): 3 | 4 {
+  return entities.agents.some(hasAdversaryField)
+    ? BUNDLE_SCHEMA_VERSION
+    : BASE_BUNDLE_SCHEMA_VERSION;
+}
+
 /**
  * Assemble a hash-consistent {@link BundleManifest}. The ONE place the v2
  * ordering is expressed — metadata is built first, hashed, and only then does
@@ -384,6 +422,7 @@ export interface BuildBundleManifestInput {
  * JSON round-trip (`stableStringify` drops undefined keys for the same reason).
  */
 export function buildBundleManifest(input: BuildBundleManifestInput): BundleManifest {
+  const bundleSchemaVersion = bundleSchemaVersionFor(input.entities);
   // An empty plugin list is absent, so a bundle of no plugins has one spelling (and one hash).
   const { plugins, ...rest } = input.entities;
   const entities: BundleEntities = plugins && plugins.length > 0 ? { ...rest, plugins } : rest;
@@ -396,13 +435,13 @@ export function buildBundleManifest(input: BuildBundleManifestInput): BundleMani
     version: input.version,
   };
   return {
-    bundleSchemaVersion: BUNDLE_SCHEMA_VERSION,
+    bundleSchemaVersion,
     dependencies,
     entities,
     metadata: {
       ...metadata,
       contentHash: computeContentHash({
-        bundleSchemaVersion: BUNDLE_SCHEMA_VERSION,
+        bundleSchemaVersion,
         dependencies,
         entities,
         metadata,
@@ -420,7 +459,7 @@ export function parseBundle(input: unknown): BundleManifest {
   const declared = (input as { bundleSchemaVersion?: unknown } | null)?.bundleSchemaVersion;
   if (typeof declared === 'number' && !ACCEPTED_BUNDLE_SCHEMA_VERSIONS.includes(declared)) {
     throw new BundleSchemaVersionError(
-      `unsupported bundleSchemaVersion ${declared} (this deployment accepts ${ACCEPTED_BUNDLE_SCHEMA_VERSIONS.join(' and ')}). ` +
+      `unsupported bundleSchemaVersion ${declared} (this deployment accepts ${ACCEPTED_BUNDLE_SCHEMA_VERSIONS.join(', ')}). ` +
         'Schema v1 signed only entities+dependencies, leaving metadata.name/version unsigned; ' +
         'such bundles are not accepted. Re-export and re-sign the bundle with a current toolchain.'
     );
@@ -431,6 +470,16 @@ export function parseBundle(input: unknown): BundleManifest {
       `bundleSchemaVersion ${manifest.bundleSchemaVersion} cannot carry plugins; plugin references need schema 3. ` +
         'Re-export and re-sign the bundle with a current toolchain.'
     );
+  }
+  if (manifest.bundleSchemaVersion < 4) {
+    const paired = manifest.entities.agents.filter(hasAdversaryField).map((a) => `'${a.key}'`);
+    if (paired.length > 0) {
+      throw new BundleSchemaVersionError(
+        `bundleSchemaVersion ${manifest.bundleSchemaVersion} cannot carry an adversary pairing ` +
+          `(agent ${paired.join(', ')}); adversaryKey and adversaryRounds need schema 4. ` +
+          'Re-export and re-sign the bundle with a current toolchain.'
+      );
+    }
   }
   return manifest;
 }
@@ -505,9 +554,14 @@ export function validateBundleScannerPatterns(manifest: BundleManifest): string[
 }
 
 /**
- * Check every agent's model spec is `<provider>/<model-id>`, and its runtime
+ * Check every agent's model spec is `<provider>/<model-id>`, its runtime
  * against that model with the rule the agent library applies on save
- * (`runtimeModelError`): a bundle must not install a version the API would refuse. Pure and synchronous, so the SDK shares it.
+ * (`runtimeModelError`), and its adversary pairing with the agent library's
+ * database-free rules (`adversaryPairingError`): rounds 1 to 5 and only with a
+ * key, a well-formed, launchable key. A bundle must not install a version the
+ * API would refuse. Whether the key names an active agent needs the target
+ * deployment, so install checks that after it writes the bundle's agents. Pure
+ * and synchronous, so the SDK shares it.
  *
  * Returns one message per offending agent; empty means all are acceptable.
  */
@@ -525,6 +579,10 @@ export function validateBundleAgents(manifest: BundleManifest): string[] {
     const issue = runtimeModelError(a.runtime, a.modelSpec);
     if (issue) {
       errors.push(`agent '${a.key}': ${issue}`);
+    }
+    const pairing = adversaryPairingError(a, true);
+    if (pairing) {
+      errors.push(`agent '${a.key}' [${pairing.code}]: ${pairing.message}`);
     }
   }
   return errors;

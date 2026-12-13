@@ -19,7 +19,10 @@ import {
 } from '@auto-swe/shared/automation';
 import { resolveSetting } from '@auto-swe/shared/config';
 import { prisma } from '@auto-swe/shared/db';
-import { AGENT_RUN_TEMPLATE_ORIGIN } from '@auto-swe/shared/lib/agentRun';
+import {
+  AGENT_RUN_TEMPLATE_ORIGIN,
+  type AgentRunAdversaryOutcome,
+} from '@auto-swe/shared/lib/agentRun';
 import { linkedGithubAccountIds } from '@auto-swe/shared/lib/githubAccountId';
 import { permissionMeets } from '@auto-swe/shared/lib/githubPermission';
 import { isFindingComment } from '@auto-swe/shared/lib/prEvaluation';
@@ -56,6 +59,7 @@ import { requireRepoId } from '../lib/requireRepoId.js';
 import { readReviewFeedback, reviewFeedbackSubject } from '../lib/reviewFeedback.js';
 import { getScmProvider, toRepoRef } from '../lib/scm/index.js';
 import type { ReviewThread } from '../lib/scm/types.js';
+import { AdversaryOutcomeRecordSchema, adversaryPrSection } from './agentRunAdversary.js';
 import { neutralizeCommentText } from './ciTriage.js';
 import { fastForwardPullRequestBranch, type PushToPullRequestResult } from './pushToPullRequest.js';
 import { runAgent } from './runAgent.js';
@@ -1417,6 +1421,12 @@ async function respondToPrFeedbackImpl(input: RespondInput): Promise<RespondResu
     } else if (input.push && !input.push.pushed) {
       lines.push('', `Nothing was pushed: ${neutralizeCommentText(input.push.reason, 300)}.`);
     }
+    // The agent follow-up's adversary verdict, from this run's own step record; every render of
+    // the summary carries it, so a CI update does not drop it.
+    const adversary = await followUpAdversary(wid);
+    if (adversary) {
+      lines.push('', adversaryPrSection(adversary));
+    }
     if (input.ci) {
       const detail =
         input.ci.verdict === 'unknown'
@@ -1496,6 +1506,31 @@ async function respondToPrFeedbackImpl(input: RespondInput): Promise<RespondResu
   }
 }
 
+/**
+ * The adversary outcome of this run's latest completed agent follow-up (`runAgentPrFeedbackTask`),
+ * read from its step record; undefined when there is none or it cannot be read.
+ */
+async function followUpAdversary(wid: string): Promise<AgentRunAdversaryOutcome | undefined> {
+  try {
+    const run = await prisma.workflowRun.findUnique({
+      select: {
+        steps: {
+          orderBy: { endedAt: 'desc' },
+          select: { outputs: true },
+          take: 1,
+          where: { status: 'PASSED', stepName: 'runAgentPrFeedbackTask' },
+        },
+      },
+      where: { workflowId: wid },
+    });
+    const outputs = run?.steps?.[0]?.outputs as { adversary?: unknown } | null | undefined;
+    const parsed = AdversaryOutcomeRecordSchema.safeParse(outputs?.adversary);
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // ── Fixing the feedback on the work branch ─────────────────────────────────
 
 export interface ExecutePrFeedbackInput {
@@ -1540,6 +1575,8 @@ export async function executePrFeedbackImplementation(
 export interface RunAgentPrFeedbackTaskResult {
   codeResult: CodeResult;
   text: string;
+  /** The adversary's review of the follow-up, when it had an adversary. */
+  adversary?: AgentRunAdversaryOutcome;
 }
 
 /**
@@ -1653,6 +1690,9 @@ async function runAgentPrFeedbackTaskImpl(input: {
   const { parseAgentRef } = await import('../lib/config/agentRef.js');
   const { isLaunchableAgentKey, clampToCeiling } = await import('@auto-swe/shared/lib/agentRun');
   const { key, version } = parseAgentRef(gather.agentRef);
+  // The version the original run used: its `key@version` ref, else its run-start pin.
+  const { originalAgentVersion, pinsOf } = await import('../lib/storedAgentChange.js');
+  const originalVersion = originalAgentVersion(gather.agentRef, originalRun?.agentVersions);
   if (!isLaunchableAgentKey(key)) {
     throw ApplicationFailure.nonRetryable(
       `Agent '${key}' cannot be launched`,
@@ -1671,9 +1711,14 @@ async function runAgentPrFeedbackTaskImpl(input: {
       'workspace.agentRunMaxWallClockSeconds',
       'workspace.agentRunMaxConcurrentGlobal',
       'workspace.agentRunMaxConcurrentPerTeam',
+      'models.selectableAllowlist',
     ],
     settingsCtx
   );
+  // The original launch's worker and adversary models, re-checked against the allowlist as it
+  // is now: one no longer allowed falls back to the agent's default for that side.
+  const { planFollowUpModels } = await import('./agentRunAdversary.js');
+  const models = planFollowUpModels(originalPayload, settings['models.selectableAllowlist']);
   if (
     settings['workspace.agentRunMaxConcurrentGlobal'] === 0 ||
     settings['workspace.agentRunMaxConcurrentPerTeam'] === 0
@@ -1743,6 +1788,15 @@ async function runAgentPrFeedbackTaskImpl(input: {
     version,
     // The follow-up of an orchestration child has no approval guard, so it binds no MCP tool.
     ...(originalPayload.orchestrationId ? { withholdMcp: true } : {}),
+    // The original run's agent version, adversary and worker model, on the models still allowed.
+    ...(originalVersion !== undefined ? { originalVersion } : {}),
+    adversary: {
+      followUp: models.followUp,
+      ...(models.adversaryRequest ? { request: models.adversaryRequest } : {}),
+    },
+    originalPins: pinsOf(originalRun?.agentVersions),
+    ...(models.modelOverride ? { modelOverride: models.modelOverride } : {}),
+    ...(models.fallbacks.length ? { modelFallbacks: models.fallbacks } : {}),
   });
   const codeResult: CodeResult = {
     baseBranch: payload.baseBranch,
@@ -1762,5 +1816,9 @@ async function runAgentPrFeedbackTaskImpl(input: {
       total: 0,
     },
   };
-  return { codeResult, text: core.text };
+  return {
+    codeResult,
+    text: core.text,
+    ...(core.adversary ? { adversary: core.adversary } : {}),
+  };
 }

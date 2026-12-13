@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   findFire: vi.fn(async () => null as unknown),
   findRepo: vi.fn(async () => null as unknown),
   findRunInput: vi.fn(async () => null as unknown),
+  findRunSteps: vi.fn(async (_args?: unknown) => null as unknown),
   listReviewThreads: vi.fn(async () => [] as unknown[]),
   modelCalled: vi.fn(),
   postedComments: [] as string[],
@@ -24,6 +25,7 @@ vi.mock('@auto-swe/shared/db', () => ({
     automationFire: { count: m.countFire, findFirst: m.findFire },
     connection: { findUniqueOrThrow: m.findRepo },
     runInput: { findUnique: m.findRunInput },
+    workflowRun: { findUnique: m.findRunSteps },
     workflowTemplate: { findFirst: m.findBuiltIn },
   },
 }));
@@ -282,5 +284,76 @@ describe('respondToPrFeedback — verdict and replies', () => {
         where: expect.objectContaining({ outcome: 'SUPPRESSED_IN_FLIGHT', scopeKey: 'pr-9' }),
       })
     );
+  });
+});
+
+describe('respondToPrFeedback — the agent follow-up’s adversary verdict', () => {
+  const outcome = {
+    agentKey: 'adversarialReviewer',
+    chunks: 2,
+    findings: [{ detail: 'd', path: 'src/a.ts', severity: 'HIGH', title: 'No check @team' }],
+    modelFallbacks: [{ requested: 'openai/gone', side: 'adversary' }],
+    modelSpec: 'anthropic/adv',
+    roundsAllowed: 2,
+    roundsRun: 2,
+    status: 'not_approved',
+    workerModelSpec: 'anthropic/x',
+  };
+
+  it('adds the verdict of this run’s latest agent follow-up to the summary comment', async () => {
+    base();
+    m.findRunSteps.mockResolvedValue({ steps: [{ outputs: { adversary: outcome, text: 'x' } }] });
+    await respondToPrFeedback({
+      diff: 'diff',
+      fixerText: 'done',
+      gather: gather(),
+      push: { commitSha: 'c'.repeat(40), pushed: true } as never,
+      request: request(),
+    });
+    const body = m.postedComments[0] ?? '';
+    expect(body).toContain('### Adversarial review');
+    expect(body).toContain('**Not approved** after 2 of 2 reviews by `anthropic/adv`.');
+    expect(body).toContain('The diff was reviewed in 2 parts.');
+    expect(body).toContain('The original adversary model `openai/gone` is no longer allowed');
+    expect(body).toContain('No check @\u200bteam');
+    expect(m.findRunSteps).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: {
+          steps: expect.objectContaining({
+            where: { status: 'PASSED', stepName: 'runAgentPrFeedbackTask' },
+          }),
+        },
+        where: { workflowId: WID },
+      })
+    );
+  });
+
+  it('keeps the verdict when a CI update re-renders the summary', async () => {
+    base();
+    m.findRunSteps.mockResolvedValue({ steps: [{ outputs: { adversary: outcome } }] });
+    await respondToPrFeedback({
+      ci: { verdict: 'success' },
+      gather: gather(),
+      previous: { summary: 'fixed the thing', threads: [] },
+      request: request(),
+    });
+    expect(m.postedComments[0]).toContain('### Adversarial review');
+  });
+
+  it('adds nothing when the follow-up had no adversary, or its record cannot be read', async () => {
+    base();
+    m.findRunSteps.mockResolvedValue({ steps: [{ outputs: { adversary: { status: 'odd' } } }] });
+    await respondToPrFeedback({ diff: 'd', gather: gather(), request: request() });
+    m.findRunSteps.mockRejectedValue(new Error('db down'));
+    const r = await respondToPrFeedback({ diff: 'd', gather: gather(), request: request() });
+    expect(r.commented).toBe(true);
+    expect(m.postedComments.join('\n')).not.toContain('Adversarial review');
+  });
+
+  it('adds nothing on a skip', async () => {
+    base();
+    m.findRunSteps.mockResolvedValue({ steps: [{ outputs: { adversary: outcome } }] });
+    await respondToPrFeedback({ gather: gather(), request: request(), skipReason: 'x' });
+    expect(m.postedComments[0]).not.toContain('Adversarial review');
   });
 });
