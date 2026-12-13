@@ -1844,6 +1844,14 @@ export interface EvalDatasetSummary {
   description: string | null;
   caseCount: number;
   createdAt: string;
+  /**
+   * The team the dataset belongs to (a TEAM dataset); null for a platform-wide one. Its harness
+   * runs are charged to this team's spend and held to its monthly cap, and attributed to it for
+   * governance.
+   */
+  teamId: string | null;
+  /** The team's name, for display; null with no team. */
+  teamName: string | null;
 }
 
 export interface EvalDatasetDetail extends EvalDatasetSummary {
@@ -1857,8 +1865,6 @@ export interface EvalDatasetDetail extends EvalDatasetSummary {
   cases: EvalCaseDto[];
   /** The repository whose setup secrets the cases' workspace setup reads; null reads none. */
   setupSecretsRepository: { id: string; name: string } | null;
-  /** The owning team of a TEAM dataset; null otherwise. */
-  teamId: string | null;
   /** The owning organization of an ORG dataset; null otherwise. */
   orgId: string | null;
 }

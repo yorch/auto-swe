@@ -113,13 +113,32 @@ const CreateDatasetBody = z.object({
   cases: z.array(CaseInput).max(10_000).optional(),
   description: z.string().max(2000).nullable().optional(),
   name: z.string().min(1).max(200),
-  scope: z.enum(['GLOBAL', 'ORGANIZATION', 'TEAM', 'WORKFLOW_TEMPLATE']).default('GLOBAL'),
+  /** Omitted: `TEAM` when a team is named, else `GLOBAL`. */
+  scope: z.enum(['GLOBAL', 'ORGANIZATION', 'TEAM', 'WORKFLOW_TEMPLATE']).optional(),
   slug: z
     .string()
     .min(1)
     .max(100)
     .regex(/^[a-z0-9_-]+$/),
+  /**
+   * The team the dataset belongs to, making it a TEAM dataset: its harness runs are charged to the
+   * team and attributed to it. Omitted or null, the dataset is platform-wide.
+   */
+  teamId: z.string().uuid().nullable().optional(),
 });
+
+const UpdateDatasetBody = z
+  .object({
+    description: z.string().max(2000).nullable().optional(),
+    name: z.string().min(1).max(200).optional(),
+    /**
+     * A team makes the dataset a TEAM dataset of that team; null makes a TEAM dataset platform-wide
+     * (GLOBAL). Only runs started afterwards are charged and attributed by the new value.
+     */
+    teamId: z.string().uuid().nullable().optional(),
+  })
+  .strict()
+  .refine((b) => Object.keys(b).length > 0, { message: 'Nothing to change' });
 
 const SetupSecretsRepoBody = z.object({ connectionId: z.string().uuid().nullable() }).strict();
 
@@ -266,7 +285,51 @@ function toCaseDto(c: {
 
 export const evalRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
+  // Every eval route, the dataset's team included, is `platform.catalog.manage`: a platform-scoped
+  // capability, so whoever holds it may give a dataset any active team or none.
   const adminOnly = requireAuth({ capability: 'platform.catalog.manage' });
+
+  /** The names of the teams `ids` name, for the dataset DTOs. */
+  const teamNames = async (ids: (string | null)[]): Promise<Map<string, string>> => {
+    const wanted = [...new Set(ids.filter((id): id is string => id !== null))];
+    if (wanted.length === 0) {
+      return new Map();
+    }
+    const rows = await runUnscoped(
+      'names of the teams that own the listed eval datasets, for a platform admin',
+      ['Team'],
+      () =>
+        fastify.prisma.team.findMany({
+          select: { id: true, name: true },
+          where: { id: { in: wanted } },
+        })
+    );
+    return new Map(rows.map((t) => [t.id, t.name]));
+  };
+
+  /**
+   * Whether `teamId` names a team a dataset may be given: one that exists and is active. A
+   * deactivated team's spend and governance views are retired, so nothing new is charged to it.
+   */
+  const assignableTeam = async (
+    teamId: string
+  ): Promise<{ ok: true; name: string } | { ok: false; code: string; message: string }> => {
+    const team = await fastify.prisma.team.findUnique({
+      select: { isActive: true, name: true },
+      where: { id: teamId },
+    });
+    if (!team) {
+      return { code: 'TEAM_NOT_FOUND', message: 'Team not found', ok: false };
+    }
+    if (!team.isActive) {
+      return {
+        code: 'TEAM_INACTIVE',
+        message: 'A deactivated team cannot own a dataset',
+        ok: false,
+      };
+    }
+    return { name: team.name, ok: true };
+  };
 
   const LessonInput = z.object({
     content: z.string().trim().min(1).max(5000),
@@ -377,6 +440,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         orderBy: { createdAt: 'desc' },
       })
     );
+    const names = await teamNames(rows.map((r) => r.teamId));
     const data: EvalDatasetSummary[] = rows.map((r) => ({
       caseCount: r._count.cases,
       createdAt: r.createdAt.toISOString(),
@@ -385,6 +449,8 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       name: r.name,
       scope: r.scope,
       slug: r.slug,
+      teamId: r.teamId,
+      teamName: r.teamId ? (names.get(r.teamId) ?? null) : null,
     }));
     return { data };
   });
@@ -395,13 +461,35 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     { onRequest: adminOnly, schema: { body: CreateDatasetBody } },
     async (request, reply) => {
       const actor = requireUser(request);
-      const { cases, description, name, scope, slug } = request.body;
+      const { cases, description, name, slug } = request.body;
+      const teamId = request.body.teamId ?? null;
+      if (teamId && request.body.scope && request.body.scope !== 'TEAM') {
+        return sendError(
+          reply,
+          400,
+          'DATASET_SCOPE_MISMATCH',
+          'A dataset with a team is a TEAM dataset; omit the scope or send TEAM'
+        );
+      }
+      if (!teamId && request.body.scope === 'TEAM') {
+        return sendError(reply, 400, 'DATASET_TEAM_REQUIRED', 'A TEAM dataset needs a team');
+      }
+      let teamName: string | null = null;
+      if (teamId) {
+        const team = await assignableTeam(teamId);
+        if (!team.ok) {
+          return sendError(reply, 400, team.code, team.message);
+        }
+        teamName = team.name;
+      }
+      const scope = teamId ? 'TEAM' : (request.body.scope ?? 'GLOBAL');
       const dataset = await fastify.prisma.evalDataset.create({
         data: {
           description: description ?? null,
           name,
           scope,
           slug,
+          teamId,
           ...(cases && cases.length > 0
             ? {
                 cases: {
@@ -423,7 +511,12 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       await writeAuditLog(fastify, {
         action: 'CREATE',
         actor,
-        after: { name: dataset.name, scope: dataset.scope, slug: dataset.slug },
+        after: {
+          name: dataset.name,
+          scope: dataset.scope,
+          slug: dataset.slug,
+          teamId: dataset.teamId,
+        },
         entityId: dataset.id,
         entityType: 'EvalDataset',
       });
@@ -448,8 +541,101 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
         name: dataset.name,
         scope: dataset.scope,
         slug: dataset.slug,
+        teamId: dataset.teamId,
+        teamName,
       };
       return reply.status(201).send({ data });
+    }
+  );
+
+  // ── Edit a dataset: name, description, team ──
+  // Changing the team moves the charging and governance of harness runs started afterwards; a run
+  // already going keeps the owner it read when its harness started (docs/evals.md §3).
+  app.patch(
+    '/evals/:id',
+    { onRequest: adminOnly, schema: { body: UpdateDatasetBody, params: IdParam } },
+    async (request, reply) => {
+      const actor = requireUser(request);
+      const body = request.body;
+      const ds = await fastify.prisma.evalDataset.findUnique({
+        include: {
+          _count: { select: { cases: true } },
+          setupSecretsConnection: { select: { teamId: true } },
+        },
+        where: { id: request.params.id },
+      });
+      if (!ds) {
+        return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
+      }
+      const data: {
+        description?: string | null;
+        name?: string;
+        orgId?: null;
+        scope?: 'GLOBAL' | 'TEAM';
+        teamId?: string | null;
+      } = {};
+      if (body.name !== undefined) {
+        data.name = body.name;
+      }
+      if (body.description !== undefined) {
+        data.description = body.description;
+      }
+      if (body.teamId !== undefined && body.teamId !== ds.teamId) {
+        if (body.teamId) {
+          const team = await assignableTeam(body.teamId);
+          if (!team.ok) {
+            return sendError(reply, 400, team.code, team.message);
+          }
+          // A TEAM dataset may only read the setup secrets of its own team's repository (the
+          // rule `PUT …/setup-secrets-repository` enforces), so a link elsewhere is cleared first.
+          if (ds.setupSecretsConnection && ds.setupSecretsConnection.teamId !== body.teamId) {
+            return sendError(
+              reply,
+              400,
+              'REPO_NOT_IN_DATASET_TEAM',
+              "The dataset reads another team's repository's setup secrets; unlink it first"
+            );
+          }
+          data.teamId = body.teamId;
+          data.scope = 'TEAM';
+          data.orgId = null;
+        } else {
+          data.teamId = null;
+          // Only a TEAM dataset turns platform-wide; another scope keeps what it is.
+          if (ds.scope === 'TEAM') {
+            data.scope = 'GLOBAL';
+          }
+        }
+      }
+      const updated =
+        Object.keys(data).length > 0
+          ? await fastify.prisma.evalDataset.update({ data, where: { id: ds.id } })
+          : ds;
+      if (Object.keys(data).length > 0) {
+        await writeAuditLog(fastify, {
+          action: 'UPDATE',
+          actor,
+          after: data,
+          before: Object.fromEntries(
+            Object.keys(data).map((k) => [k, ds[k as keyof typeof data] ?? null])
+          ),
+          entityId: ds.id,
+          entityType: 'EvalDataset',
+        });
+      }
+      const names = await teamNames([updated.teamId]);
+      const out: EvalDatasetSummary = {
+        caseCount: ds._count.cases,
+        createdAt: updated.createdAt.toISOString(),
+        description: updated.description,
+        id: updated.id,
+        name: updated.name,
+        scope: updated.scope,
+        slug: updated.slug,
+        teamId: updated.teamId,
+        teamName: updated.teamId ? (names.get(updated.teamId) ?? null) : null,
+      };
+      return { data: out };
     }
   );
 
@@ -494,6 +680,7 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
           : null,
         slug: ds.slug,
         teamId: ds.teamId,
+        teamName: ds.teamId ? ((await teamNames([ds.teamId])).get(ds.teamId) ?? null) : null,
       };
       return { data };
     }

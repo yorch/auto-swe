@@ -94,7 +94,10 @@ async function cmdList(env: CliEnv): Promise<number> {
     return 0;
   }
   for (const d of data) {
-    process.stdout.write(`${d.id}  ${d.slug}  [${d.scope}]  ${d.caseCount} cases  — ${d.name}\n`);
+    const team = d.teamName ? `  team ${d.teamName}` : '';
+    process.stdout.write(
+      `${d.id}  ${d.slug}  [${d.scope}]${team}  ${d.caseCount} cases  — ${d.name}\n`
+    );
   }
   return 0;
 }
