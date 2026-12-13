@@ -456,8 +456,12 @@ export interface AgentRunOutcome {
   diffTruncated: boolean;
   /** `false`: the diff is the agent's own view of its container and is not to be trusted. */
   diffVerified: boolean;
+  /** The agent's diff could not be read: an empty diff here does not mean no change. */
+  diffUnreadable: boolean;
   filesChanged: { path: string; operation: string; linesAdded: number; linesRemoved: number }[];
   gate: 'passed' | 'no_changes' | 'not_applicable' | null;
+  /** Parts the security gate read a large diff in (plus a cross-part pass); `null` for one call. */
+  gateParts: number | null;
   branch: string | null;
   prUrl: string | null;
   prNumber: number | null;
@@ -528,6 +532,12 @@ function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
     ...(str(raw.summary) ? { summary: str(raw.summary) as string } : {}),
     workerModelSpec: typeof raw.workerModelSpec === 'string' ? raw.workerModelSpec : '',
     ...(count(raw.chunks) > 1 ? { chunks: count(raw.chunks) } : {}),
+    ...(count(raw.truncatedBlockingFindings) > 0
+      ? { truncatedBlockingFindings: count(raw.truncatedBlockingFindings) }
+      : {}),
+    ...(count(raw.truncatedFindings) > 0
+      ? { truncatedFindings: count(raw.truncatedFindings) }
+      : {}),
     ...(fallbacks.length > 0 ? { modelFallbacks: fallbacks } : {}),
     ...(versionFallbacks.length > 0 ? { versionFallbacks } : {}),
   };
@@ -547,6 +557,7 @@ export function parseAgentRunOutcome(result: unknown): AgentRunOutcome | null {
     deliver,
     diff: typeof result.diff === 'string' ? result.diff : '',
     diffTruncated: result.diffTruncated === true,
+    diffUnreadable: result.diffUnreadable === true,
     diffVerified: result.diffVerified === true,
     filesChanged: files.filter(isRecord).map((f) => ({
       linesAdded: typeof f.linesAdded === 'number' ? f.linesAdded : 0,
@@ -557,6 +568,12 @@ export function parseAgentRunOutcome(result: unknown): AgentRunOutcome | null {
     gate:
       result.gate === 'passed' || result.gate === 'no_changes' || result.gate === 'not_applicable'
         ? result.gate
+        : null,
+    gateParts:
+      typeof result.gateParts === 'number' &&
+      Number.isInteger(result.gateParts) &&
+      result.gateParts > 1
+        ? result.gateParts
         : null,
     headSha: str(result.headSha),
     prNumber: typeof result.prNumber === 'number' ? result.prNumber : null,

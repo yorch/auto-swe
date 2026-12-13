@@ -37,7 +37,14 @@ organization because a team on an isolated network may need its own mirror. The 
 (`workspace.agentRunMaxSteps`, `workspace.agentRunMaxWallClockSeconds`,
 `workspace.agentRunMaxConcurrentGlobal`, `workspace.agentRunMaxConcurrentPerTeam` and
 `workspace.agentRunAllowWorkflowChanges`) are registry settings too, all ADMIN-only; see
-[agent-runs.md](./agent-runs.md#7-bounds). `workspace.agentRunRuntime` picks the loop (`mastra`, `claude-code`, `pi`) for agent runs and workspace `agent` nodes, and may be overridden per team, organization or workflow template. Like `workspace.gitHelperImage`, `workspace.memory` and
+[agent-runs.md](./agent-runs.md#7-bounds). The `agentRun` group holds `agentRun.maxReviewedDiffChars`
+(ADMIN-only, team and organization overrides, not run-pinned): the largest diff, in characters, an
+agent run has reviewed by its adversary and read by its delivery gate, from 300,000 to 3,000,000 and
+900,000 by default. Above 300,000 characters both read the diff in parts plus one cross-part pass, so no
+single model call sees the whole change and each part is a paid call; over the limit the adversary
+review is skipped and a delivering run is refused with `AGENT_RUN_DIFF_TOO_LARGE`
+([agent-runs.md §4.1](./agent-runs.md#41-the-push-policy-and-the-gate)). Code reviews keep their own
+fixed 900,000-character limit. `workspace.agentRunRuntime` picks the loop (`mastra`, `claude-code`, `pi`) for agent runs and workspace `agent` nodes, and may be overridden per team, organization or workflow template. Like `workspace.gitHelperImage`, `workspace.memory` and
 `workspace.cpus` put workspace infrastructure in the registry, because one team's runs may need more than the
 deployment's default: memory as a Docker value from `512m` to `64g`, CPUs from `0.5` to `16`. Both are ADMIN-only,
 run-pinned and overridable at workflow template, team and organization scope. They default to unset (an empty string

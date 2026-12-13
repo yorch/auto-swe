@@ -542,6 +542,81 @@ describe('resolveAgent — imported skill provenance', () => {
   });
 });
 
+describe('resolveAgent — a row named by id (a follow-up’s recorded row)', () => {
+  it('resolves the named row first, only at GLOBAL or the ctx’s own scopes', async () => {
+    agentFindFirst.mockResolvedValueOnce(
+      agentRow({ id: 'org-row', orgId: 'o1', scope: 'ORGANIZATION', version: 2 })
+    );
+    const r = await resolveAgent('reviewer', {
+      agentRowIds: { reviewer: 'org-row' },
+      agentVersions: { reviewer: 7 },
+      orgId: 'o1',
+    });
+    expect(r).toMatchObject({ id: 'org-row', scope: 'ORGANIZATION', version: 2 });
+    expect(agentFindFirst.mock.calls[0]?.[0].where).toEqual({
+      id: 'org-row',
+      isActive: true,
+      key: 'reviewer',
+      OR: [{ scope: 'GLOBAL' }, { orgId: 'o1', scope: 'ORGANIZATION' }],
+    });
+    // Answered by the named row: no cascade tier was consulted.
+    expect(agentFindFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('never reaches a row of another organization: the cascade answers instead', async () => {
+    // The named row belongs to org o2, so the id tier's scope filter (org o1) finds nothing.
+    agentFindFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(agentRow({ id: 'global-row', version: 7 }));
+    const r = await resolveAgent('reviewer', {
+      agentRowIds: { reviewer: 'other-org-row' },
+      agentVersions: { reviewer: 7 },
+      orgId: 'o1',
+    });
+    expect(r).toMatchObject({ id: 'global-row', version: 7 });
+    expect(agentFindFirst.mock.calls.map((c) => c[0].where)).toEqual([
+      {
+        id: 'other-org-row',
+        isActive: true,
+        key: 'reviewer',
+        OR: [{ scope: 'GLOBAL' }, { orgId: 'o1', scope: 'ORGANIZATION' }],
+      },
+      { isActive: true, key: 'reviewer', orgId: 'o1', scope: 'ORGANIZATION' },
+      { isActive: true, key: 'reviewer', scope: 'GLOBAL', version: 7 },
+    ]);
+  });
+
+  it('names no TEAM, channel or template row unless the ctx carries that tenancy', async () => {
+    agentFindFirst.mockResolvedValueOnce(agentRow({ id: 'r' }));
+    await resolveAgent('reviewer', { agentRowIds: { reviewer: 'r' } });
+    expect(agentFindFirst.mock.calls[0]?.[0].where.OR).toEqual([{ scope: 'GLOBAL' }]);
+  });
+
+  it('applies only to its own key: a parent on the model chain resolves through the cascade', async () => {
+    agentFindFirst
+      .mockResolvedValueOnce(
+        agentRow({ id: 'child-row', inheritsModelFrom: 'reviewer', key: 'sec', modelSpec: null })
+      )
+      .mockResolvedValueOnce(agentRow({ id: 'parent-row' }));
+    const r = await resolveAgent('sec', { agentRowIds: { sec: 'child-row' } });
+    expect(r.model.spec).toBe('anthropic/claude-opus-4-8');
+    expect(agentFindFirst.mock.calls[1]?.[0].where).toEqual({
+      isActive: true,
+      key: 'reviewer',
+      scope: 'GLOBAL',
+    });
+  });
+
+  it('is part of the cache key', async () => {
+    agentFindFirst.mockResolvedValue(agentRow());
+    cacheKeys.length = 0;
+    await resolveAgent('reviewer', { orgId: 'o1' });
+    await resolveAgent('reviewer', { agentRowIds: { reviewer: 'org-row' }, orgId: 'o1' });
+    expect(new Set(cacheKeys).size).toBe(2);
+  });
+});
+
 describe('resolveAgent — cache key', () => {
   it('keys on the whole pin map so inheritsModelFrom arms do not share an entry', async () => {
     // biome-ignore lint/suspicious/noExplicitAny: arg inspection

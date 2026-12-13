@@ -99,8 +99,14 @@ export const ADVERSARY_MIN_ROUNDS = 1;
 export const ADVERSARY_MAX_ROUNDS = 5;
 /** Reviews when a launch supplies an adversary for an Agent version that has no pairing. */
 export const ADVERSARY_DEFAULT_ROUNDS = 2;
-/** Most findings kept from one verdict (the rest are dropped, and the count says so). */
+/**
+ * Most findings kept from one verdict, most severe first. A diff reviewed in parts keeps every
+ * CRITICAL and HIGH finding even past this, up to {@link ADVERSARY_MAX_KEPT_FINDINGS}; what the
+ * caps drop is counted in `truncatedFindings`.
+ */
 export const ADVERSARY_MAX_FINDINGS = 30;
+/** Hard ceiling on a verdict's findings: only CRITICAL and HIGH findings of a split diff reach it. */
+export const ADVERSARY_MAX_KEPT_FINDINGS = 100;
 export const ADVERSARY_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
 export type AdversarySeverity = (typeof ADVERSARY_SEVERITIES)[number];
 
@@ -206,8 +212,12 @@ export type AdversaryFinding = z.infer<typeof AdversaryFindingSchema>;
 /** What the adversary model must return each round (its structured output). */
 export const AdversaryVerdictSchema = z.object({
   approved: z.boolean(),
-  findings: z.array(AdversaryFindingSchema).max(ADVERSARY_MAX_FINDINGS),
+  findings: z.array(AdversaryFindingSchema).max(ADVERSARY_MAX_KEPT_FINDINGS),
   summary: z.string().max(2000),
+  /** How many of `truncatedFindings` were CRITICAL or HIGH: only past ADVERSARY_MAX_KEPT_FINDINGS. */
+  truncatedBlockingFindings: z.number().int().min(1).optional(),
+  /** Findings the caps left out of a diff reviewed in parts (never a CRITICAL or HIGH under the ceiling). */
+  truncatedFindings: z.number().int().min(1).optional(),
 });
 export type AdversaryVerdict = z.infer<typeof AdversaryVerdictSchema>;
 
@@ -239,9 +249,19 @@ export interface AgentRunAdversaryOutcome {
   reason?: string;
   /** The last verdict's summary, redacted. */
   summary?: string;
-  /** The last verdict's findings, bounded by ADVERSARY_MAX_FINDINGS. */
+  /**
+   * The last verdict's findings, bounded by ADVERSARY_MAX_FINDINGS; a split diff's CRITICAL and
+   * HIGH findings are all kept, up to ADVERSARY_MAX_KEPT_FINDINGS.
+   */
   findings: AdversaryFinding[];
-  /** How many parts the last review's diff was split into, when it was more than one. */
+  /** Findings the caps left out of the last verdict, when any were. */
+  truncatedFindings?: number;
+  /** How many of `truncatedFindings` were CRITICAL or HIGH (only past the 100-finding ceiling). */
+  truncatedBlockingFindings?: number;
+  /**
+   * How many parts the last review's diff was split into, when it was more than one. A split
+   * review is always followed by one cross-part pass over every part's findings.
+   */
   chunks?: number;
   /**
    * A follow-up's model overrides that are no longer on `models.selectableAllowlist`: that side
@@ -360,8 +380,19 @@ export function agentRunTicketId(workRequestId: string): string {
 /** Longest launch prompt. It travels as the work request's description, which has the same bound. */
 export const AGENT_RUN_MAX_PROMPT_CHARS = 20_000;
 export const AGENT_RUN_MAX_OUTPUT_DIFF_CHARS = 100_000;
-/** A delivered change whose diff exceeds this cannot be gated and is refused. */
+/**
+ * Most of a diff the security gate reads in one model call. A delivered change over it is gated in
+ * parts of at most this size, plus a cross-part pass, up to `agentRun.maxReviewedDiffChars`.
+ */
 export const AGENT_RUN_MAX_GATED_DIFF_CHARS = 300_000;
+/**
+ * Bounds of `agentRun.maxReviewedDiffChars`: the largest diff an agent run reviews (the adversary)
+ * and delivers (the security gate), split into parts above {@link AGENT_RUN_MAX_GATED_DIFF_CHARS}.
+ * The default is the code-review splitter's hard cap.
+ */
+export const AGENT_RUN_REVIEWED_DIFF_CHARS_DEFAULT = 900_000;
+export const AGENT_RUN_REVIEWED_DIFF_CHARS_MIN = 300_000;
+export const AGENT_RUN_REVIEWED_DIFF_CHARS_MAX = 3_000_000;
 /** Longest agent text kept in the run output. */
 export const AGENT_RUN_MAX_TEXT_CHARS = 20_000;
 /** Most changed files a delivered run may publish. */
@@ -396,9 +427,11 @@ export const AGENT_RUN_SPEC = {
         deliver: { from: 'nodes.run.output.deliver' },
         diff: { from: 'nodes.run.output.diff' },
         diffTruncated: { from: 'nodes.run.output.diffTruncated' },
+        diffUnreadable: { from: 'nodes.run.output.diffUnreadable' },
         diffVerified: { from: 'nodes.run.output.diffVerified' },
         filesChanged: { from: 'nodes.run.output.filesChanged' },
         gate: { from: 'nodes.run.output.gate' },
+        gateParts: { from: 'nodes.run.output.gateParts' },
         headSha: { from: 'nodes.run.output.headSha' },
         prNumber: { from: 'nodes.run.output.prNumber' },
         prUrl: { from: 'nodes.run.output.prUrl' },

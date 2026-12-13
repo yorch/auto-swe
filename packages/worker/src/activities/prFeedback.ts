@@ -1692,6 +1692,7 @@ async function runAgentPrFeedbackTaskImpl(input: {
   const { key, version } = parseAgentRef(gather.agentRef);
   // The version the original run used: its `key@version` ref, else its run-start pin.
   const { originalAgentVersion, pinsOf } = await import('../lib/storedAgentChange.js');
+  const { resolutionsOf } = await import('../lib/config/agentResolutions.js');
   const originalVersion = originalAgentVersion(gather.agentRef, originalRun?.agentVersions);
   if (!isLaunchableAgentKey(key)) {
     throw ApplicationFailure.nonRetryable(
@@ -1795,6 +1796,9 @@ async function runAgentPrFeedbackTaskImpl(input: {
       ...(models.adversaryRequest ? { request: models.adversaryRequest } : {}),
     },
     originalPins: pinsOf(originalRun?.agentVersions),
+    // The Agent rows the original run resolved, ahead of the pins: an ORGANIZATION override or
+    // an agent created after the original run started is reproduced by row id.
+    originalResolutions: resolutionsOf(originalRun?.agentResolutions),
     ...(models.modelOverride ? { modelOverride: models.modelOverride } : {}),
     ...(models.fallbacks.length ? { modelFallbacks: models.fallbacks } : {}),
   });

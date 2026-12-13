@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { resolveSettings } from '@auto-swe/shared/config';
 import { prisma } from '@auto-swe/shared/db';
 import {
@@ -51,6 +52,7 @@ import { loadLiveAgentRunSlots } from '../lib/agentRunSlots.js';
 import { AgentTracer, redactString } from '../lib/agentTracer.js';
 import { boundToolKeys } from '../lib/boundToolKeys.js';
 import { parseAgentRef } from '../lib/config/agentRef.js';
+import type { AgentResolution } from '../lib/config/agentResolutions.js';
 import {
   type ResolvedAgent,
   resolveAgent,
@@ -146,6 +148,10 @@ export interface RunAgentTaskResult {
   filesChanged: FileChange[];
   /** What happened at the gate: `passed` (published), `no_changes`, or `not_applicable` (deliver none). */
   gate: 'passed' | 'no_changes' | 'not_applicable';
+  /** Parts the security gate read a large diff in (plus a cross-part pass); absent for one call. */
+  gateParts?: number;
+  /** `deliver: none` only: git could not produce the agent's diff, so `diff` is empty, not "no change". */
+  diffUnreadable?: boolean;
   codeSecurityFindingCount: number;
   baseSha: string;
   branch?: string;
@@ -221,6 +227,15 @@ export interface AgentTaskCoreInput extends PauseOptions {
    * longer resolves (recorded as for the worker). Unset: the adversary resolves at this run's pins.
    */
   originalPins?: Record<string, number>;
+  /**
+   * A follow-up's original run's record of the Agent rows it resolved
+   * (`WorkflowRun.agentResolutions`). The worker and the adversary resolve their key's recorded
+   * row by id, ahead of `originalVersion` and `originalPins`, so an ORGANIZATION override or an
+   * agent created after the original run started is reproduced. A recorded row that no longer
+   * resolves here (deactivated, deleted, or at a scope this run cannot reach) falls back to the
+   * current resolution, recorded as a version fallback. A key with no record uses the pins.
+   */
+  originalResolutions?: Record<string, AgentResolution>;
   /** The run's agent/skill pinning, carried into the resolve context. */
   agentVersions?: ResolveCtx['agentVersions'];
   skillRevisions?: ResolveCtx['skillRevisions'];
@@ -281,6 +296,8 @@ export interface AgentTaskCoreInput extends PauseOptions {
     branch: string;
     filesChanged: FileChange[];
     findingsCount: number;
+    /** Parts the security gate read the diff in; above 1 a cross-part pass also ran. */
+    gateParts: number;
     headSha: string;
     stoppedReason?: 'max_steps' | 'wall_clock';
     text: string;
@@ -302,6 +319,10 @@ export interface AgentTaskCoreResult {
   effective: { maxSteps: number; maxWallClockSeconds: number };
   filesChanged: FileChange[];
   gate: 'passed' | 'no_changes' | 'not_applicable';
+  /** Parts the security gate read a large diff in (plus a cross-part pass); absent for one call. */
+  gateParts?: number;
+  /** `deliver: none` only: git could not produce the agent's diff, so `diff` is empty, not "no change". */
+  diffUnreadable?: boolean;
   headSha?: string;
   steps?: number;
   stoppedReason?: 'max_steps' | 'wall_clock';
@@ -341,9 +362,15 @@ export async function runAgentTaskCore(
   // No workflowTemplateId: an agent run's template is the hidden Agent Run one, which carries no overrides.
   const settingsCtx: ResolveCtx = { orgId: baseCtx.orgId, teamId: baseCtx.teamId };
   const settings = await resolveSettings(
-    ['workspace.agentRunAllowWorkflowChanges', 'workspace.maxToolOutputChars'],
+    [
+      'agentRun.maxReviewedDiffChars',
+      'workspace.agentRunAllowWorkflowChanges',
+      'workspace.maxToolOutputChars',
+    ],
     settingsCtx
   );
+  // The largest diff the adversary reviews and the delivery gate reads, in parts above one call.
+  const maxReviewedDiffChars = settings['agentRun.maxReviewedDiffChars'];
   const ctxPinning = (pin: number | undefined): ResolveCtx => ({
     agentVersions: {
       ...(baseCtx.agentVersions ?? {}),
@@ -357,29 +384,57 @@ export async function runAgentTaskCore(
   if (resume) {
     checkSurfaceState(resume.resume, { agentKey: key, branch, kind: 'runAgentTask' });
   }
-  // A follow-up resolves the version its original run used; one that no longer resolves falls
-  // back to this run's own pin rather than failing the follow-up.
-  let agentCtx = ctxPinning(input.originalVersion ?? version);
-  let versionResolved: ResolvedAgent;
+  // A follow-up resolves the Agent row its original run recorded, else the version it pinned; one
+  // that no longer resolves falls back to this run's own resolution rather than failing the
+  // follow-up.
   const versionFallbacks: AgentRunVersionFallback[] = [];
-  try {
-    versionResolved = await resolveAgent(key, agentCtx);
-  } catch (err) {
-    if (
-      input.originalVersion === undefined ||
-      input.originalVersion === version ||
-      !(err instanceof ConfigMissingError)
-    ) {
-      throw err;
+  const originalRow = input.originalResolutions?.[key];
+  let agentCtx: ResolveCtx;
+  let versionResolved: ResolvedAgent;
+  if (originalRow) {
+    agentCtx = { ...ctxPinning(version), agentRowIds: { [key]: originalRow.id } };
+    try {
+      versionResolved = await resolveAgent(key, agentCtx);
+    } catch (err) {
+      // The recorded row was found but cannot be resolved (a parent its model inherits from is
+      // gone): the current resolution runs instead, as for a row that is gone itself.
+      if (!(err instanceof ConfigMissingError)) {
+        throw err;
+      }
+      agentCtx = ctxPinning(version);
+      versionResolved = await resolveAgent(key, agentCtx);
     }
-    agentCtx = ctxPinning(version);
-    versionResolved = await resolveAgent(key, agentCtx);
-    versionFallbacks.push({
-      key,
-      requested: input.originalVersion,
-      resolved: versionResolved.version,
-      side: 'worker',
-    });
+    if (versionResolved.id !== originalRow.id) {
+      // The row did not resolve here, so the cascade answered: the same answer as without it.
+      agentCtx = ctxPinning(version);
+      versionFallbacks.push({
+        key,
+        requested: originalRow.version,
+        resolved: versionResolved.version,
+        side: 'worker',
+      });
+    }
+  } else {
+    agentCtx = ctxPinning(input.originalVersion ?? version);
+    try {
+      versionResolved = await resolveAgent(key, agentCtx);
+    } catch (err) {
+      if (
+        input.originalVersion === undefined ||
+        input.originalVersion === version ||
+        !(err instanceof ConfigMissingError)
+      ) {
+        throw err;
+      }
+      agentCtx = ctxPinning(version);
+      versionResolved = await resolveAgent(key, agentCtx);
+      versionFallbacks.push({
+        key,
+        requested: input.originalVersion,
+        resolved: versionResolved.version,
+        side: 'worker',
+      });
+    }
   }
   // The launch's worker model replaces the version's own before anything reads it: the price
   // check, the harness bind and every step's pricing see the override.
@@ -399,6 +454,7 @@ export async function runAgentTaskCore(
     ? await resolveAdversary(adversaryPlan, agentCtx, {
         key,
         originalPins: input.originalPins,
+        originalResolutions: input.originalResolutions,
         versionFallbacks,
       })
     : undefined;
@@ -584,9 +640,14 @@ export async function runAgentTaskCore(
     let costUsd: number | undefined;
     let stoppedReason: 'max_steps' | 'wall_clock' | undefined;
     let outcome: AgentRunAdversaryOutcome | undefined;
-    let lastVerdict: { findings: AdversaryFinding[]; summary: string } | undefined = pending
-      ? { findings: pending, summary: '' }
-      : undefined;
+    let lastVerdict:
+      | {
+          findings: AdversaryFinding[];
+          summary: string;
+          truncatedFindings?: number;
+          truncatedBlockingFindings?: number;
+        }
+      | undefined = pending ? { findings: pending, summary: '' } : undefined;
     // Parts the last review's diff was split into.
     let lastChunks = 1;
     // Reviews made so far: those before a resumed round, then one per review here.
@@ -605,6 +666,12 @@ export async function runAgentTaskCore(
       ...(lastVerdict?.summary ? { summary: outcomeSummary(lastVerdict.summary) } : {}),
       workerModelSpec: resolved.model.spec,
       ...(lastChunks > 1 ? { chunks: lastChunks } : {}),
+      ...(lastVerdict?.truncatedFindings
+        ? { truncatedFindings: lastVerdict.truncatedFindings }
+        : {}),
+      ...(lastVerdict?.truncatedBlockingFindings
+        ? { truncatedBlockingFindings: lastVerdict.truncatedBlockingFindings }
+        : {}),
       ...(input.modelFallbacks?.length ? { modelFallbacks: input.modelFallbacks } : {}),
       ...(versionFallbacks.length ? { versionFallbacks } : {}),
     });
@@ -662,15 +729,22 @@ export async function runAgentTaskCore(
         break;
       }
       const reviewText = redactString(result.text ?? '').slice(0, AGENT_RUN_MAX_TEXT_CHARS);
-      const reviewDiff = await agentDiff(agentWs, baseSha);
+      const read = await agentDiff(agentWs, baseSha);
+      const reviewDiff = read.diff;
       const shortOf = (reason: string) =>
         outcomeOf(roundsRun > 0 ? 'incomplete' : 'skipped', reason);
+      // A diff that was not read in full is never reviewed: an empty or cut-short diff would be
+      // judged as if it were the whole change.
+      if (read.status === 'failed') {
+        outcome = shortOf('diff_unreadable');
+        break;
+      }
       if (!reviewText.trim() && !reviewDiff) {
         outcome = shortOf('no_output');
         break;
       }
-      // Over the code-review bound the diff is reviewed in parts; past its hard cap, not at all.
-      if (adversaryDiffTooLarge(reviewDiff)) {
+      // Over the one-call bound the diff is reviewed in parts; past the run's limit, not at all.
+      if (read.status === 'truncated' || adversaryDiffTooLarge(reviewDiff, maxReviewedDiffChars)) {
         outcome = shortOf('diff_too_large');
         break;
       }
@@ -680,6 +754,7 @@ export async function runAgentTaskCore(
           adversary,
           ctx: settingsCtx,
           diff: reviewDiff,
+          hardMaxChars: maxReviewedDiffChars,
           round,
           task: prompt,
           text: reviewText,
@@ -747,10 +822,15 @@ export async function runAgentTaskCore(
       text,
     };
     if (deliver === 'none') {
-      const raw = await agentDiff(agentWs, baseSha);
+      // Display only, and unverified; a read cut short (always past the output cap) says so, and a
+      // read that failed is flagged so an empty diff does not read as "no change".
+      const read = await agentDiff(agentWs, baseSha);
+      const raw = read.diff;
       return {
         ...base,
         ...capDiff(raw),
+        ...(read.status === 'truncated' ? { diffTruncated: true } : {}),
+        ...(read.status === 'failed' ? { diffUnreadable: true } : {}),
         codeSecurityFindingCount: 0,
         diffVerified: false,
         filesChanged: capFilesChanged(parseDiffToFileChanges(raw)),
@@ -791,6 +871,7 @@ export async function runAgentTaskCore(
       allowWorkflowChanges:
         allowWorkflowChanges && settings['workspace.agentRunAllowWorkflowChanges'],
       baseSha,
+      maxDiffChars: maxReviewedDiffChars,
       orchestrated: input.orchestrated === true,
       pathScopes: input.pathScopes,
       sha: committed.sha,
@@ -806,6 +887,7 @@ export async function runAgentTaskCore(
       branch,
       filesChanged: gated.filesChanged,
       findingsCount: gated.codeSecurityFindings.length,
+      gateParts: gated.gateParts,
       headSha: gated.sha,
       stoppedReason,
       text,
@@ -820,6 +902,7 @@ export async function runAgentTaskCore(
       diffVerified: true,
       filesChanged: capFilesChanged(gated.filesChanged),
       gate: 'passed',
+      ...(gated.gateParts > 1 ? { gateParts: gated.gateParts } : {}),
     };
   } finally {
     stopTraceFlushing();
@@ -1055,6 +1138,7 @@ async function runAgentTaskImpl({
     // A stored fix resolves the version its source run used (section 5, follow-ups).
     ...(storedFix?.sourceVersion !== undefined ? { originalVersion: storedFix.sourceVersion } : {}),
     ...(storedFix ? { originalPins: storedFix.sourcePins } : {}),
+    ...(storedFix ? { originalResolutions: storedFix.sourceResolutions } : {}),
     knowledgeBases,
     // A stored review fix runs the adversary its source run was launched with (its payload is a
     // copy of the source run's), on the models still allowed.
@@ -1109,6 +1193,7 @@ async function runAgentTaskImpl({
                   agent: payload.agentRef,
                   files: pushed.filesChanged,
                   findings: pushed.findingsCount,
+                  gateParts: pushed.gateParts,
                   stoppedReason: pushed.stoppedReason,
                   text: pushed.text,
                   workflowId,
@@ -1195,9 +1280,10 @@ function bindHarness(
 /**
  * The adversary's Agent, resolved at the worker's GLOBAL + ORGANIZATION scope, its model the
  * launch's override when one was given, and priced under a USD cap before any container exists.
- * A follow-up resolves it at the version its original run pinned (`originalPins`); when that
- * version no longer resolves, at this run's own pin, recording the fallback. An adversary that is
- * the worker's own key keeps the worker's version, as it did in the original run.
+ * A follow-up resolves the Agent row its original run recorded for the adversary's key
+ * (`originalResolutions`), else the version its original run pinned (`originalPins`); when that
+ * row or version no longer resolves, this run's own resolution, recording the fallback. An
+ * adversary that is the worker's own key keeps the worker's version, as it did in the original run.
  */
 async function resolveAdversary(
   plan: AdversaryPlan,
@@ -1205,14 +1291,37 @@ async function resolveAdversary(
   followUp: {
     key: string;
     originalPins?: Record<string, number>;
+    originalResolutions?: Record<string, AgentResolution>;
     versionFallbacks: AgentRunVersionFallback[];
   }
 ): Promise<ResolvedAgent> {
-  const originalPin =
-    plan.agentKey === followUp.key ? undefined : followUp.originalPins?.[plan.agentKey];
+  const ownKey = plan.agentKey === followUp.key;
+  const originalRow = ownKey ? undefined : followUp.originalResolutions?.[plan.agentKey];
+  const originalPin = ownKey || originalRow ? undefined : followUp.originalPins?.[plan.agentKey];
   const ownPin = agentCtx.agentVersions?.[plan.agentKey];
   let base: ResolvedAgent;
-  if (originalPin === undefined || originalPin === ownPin) {
+  if (originalRow) {
+    try {
+      base = await resolveAgent(plan.agentKey, {
+        ...agentCtx,
+        agentRowIds: { ...(agentCtx.agentRowIds ?? {}), [plan.agentKey]: originalRow.id },
+      });
+    } catch (err) {
+      // Found but unresolvable (its model's parent is gone): the current resolution runs instead.
+      if (!(err instanceof ConfigMissingError)) {
+        throw err;
+      }
+      base = await resolveAgent(plan.agentKey, agentCtx);
+    }
+    if (base.id !== originalRow.id) {
+      followUp.versionFallbacks.push({
+        key: plan.agentKey,
+        requested: originalRow.version,
+        resolved: base.version,
+        side: 'adversary',
+      });
+    }
+  } else if (originalPin === undefined || originalPin === ownPin) {
     base = await resolveAgent(plan.agentKey, agentCtx);
   } else {
     try {
@@ -1593,13 +1702,37 @@ const WORKSPACE_PREAMBLE = [
   'Changes to secrets or credential files, symbolic links, submodules, binary files and CI workflow files are refused when publishing, so do not make them.',
 ].join('\n');
 
-/** The agent's own diff against the base. Display only: it comes from an untrusted container. */
-async function agentDiff(ws: Workspace, baseSha: string): Promise<string> {
+/** The agent's own diff as read: `failed` (git failed, `diff` empty) or `truncated` (cut short). */
+export interface AgentDiffRead {
+  diff: string;
+  status: 'ok' | 'failed' | 'truncated';
+}
+
+/**
+ * The agent's own diff against the base, for the adversary and for display; it comes from an
+ * untrusted container. A backend can cut captured output short and still report success (the
+ * local capture stops at 10 MB, the Kubernetes exec at its cap), so the command ends, after git
+ * exits, with a nonce only this call knows: a read without it at the very end is `truncated`, never
+ * a complete, shorter diff.
+ */
+export async function agentDiff(
+  ws: Pick<Workspace, 'execCapture'>,
+  baseSha: string
+): Promise<AgentDiffRead> {
+  const nonce = randomBytes(16).toString('hex');
   const r = await ws.execCapture(
-    `git add -A >/dev/null 2>&1; git diff --cached --text --no-textconv --no-ext-diff --no-color ${shellQuote(baseSha)}`,
+    `git add -A >/dev/null 2>&1; git diff --cached --text --no-textconv --no-ext-diff --no-color ${shellQuote(baseSha)}; rc=$?; printf '\\n%s\\n' ${nonce}; exit $rc`,
     { timeoutMs: 120_000 }
   );
-  return r.exitCode === 0 ? r.stdout : '';
+  if (r.exitCode !== 0) {
+    return { diff: '', status: 'failed' };
+  }
+  const marker = `\n${nonce}\n`;
+  if (!r.stdout.endsWith(marker)) {
+    const cut = r.stdout.lastIndexOf(`\n${nonce}`);
+    return { diff: cut >= 0 ? r.stdout.slice(0, cut) : r.stdout, status: 'truncated' };
+  }
+  return { diff: r.stdout.slice(0, r.stdout.length - marker.length), status: 'ok' };
 }
 
 function capDiff(diff: string): { diff: string; diffTruncated: boolean } {
@@ -1662,6 +1795,8 @@ function prBody(args: {
   agent: string;
   files: FileChange[];
   findings: number;
+  /** Parts the security gate read the diff in; above 1 a cross-part pass also ran. */
+  gateParts?: number;
   stoppedReason?: string;
   text: string;
   workflowId: string;
@@ -1671,6 +1806,9 @@ function prBody(args: {
     `Opened as a **draft** by an auto-swe agent run (\`${args.agent}\`, run \`${args.workflowId}\`).`,
     '',
     'This change passed the platform security gate. It was **not** tested or reviewed by a person; treat it as untrusted until you have.',
+    args.gateParts && args.gateParts > 1
+      ? `\nThe security gate read this diff in ${args.gateParts} parts (+ a cross-part pass): it was too large for one model call, so no single call saw the whole change.`
+      : '',
     args.stoppedReason
       ? `\nThe run stopped early (${args.stoppedReason === 'max_steps' ? 'step limit' : 'time limit'}); the work may be incomplete.`
       : '',

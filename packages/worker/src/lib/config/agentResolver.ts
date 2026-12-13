@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Prisma } from '@auto-swe/shared';
 import { configCacheTtlMs, fallThroughCacheTtlMs, withCache } from '@auto-swe/shared/config/cache';
 import { prisma } from '@auto-swe/shared/db';
 import { ModelSpecSchema } from '@auto-swe/shared/lib/agentRun';
@@ -13,6 +14,7 @@ import { asyncLocalStorage } from '@temporalio/activity';
 import { persistActivityTrace } from '../activityContext.js';
 import { logWarn } from '../activityLog.js';
 import { AgentTracer } from '../agentTracer.js';
+import { recordAgentResolution } from './agentResolutions.js';
 import { bindingNeedsEnablement, enabledProfileIds, enablementTeamId } from './pluginEnablement.js';
 import {
   ConfigMissingError,
@@ -97,6 +99,9 @@ export type AgentRow = NonNullable<Awaited<ReturnType<typeof fetchActiveAgent>>>
  * a scoped override still wins and resolves its latest active version; a run
  * that falls through to GLOBAL is frozen at the pinned version.
  *
+ * A row named by id (`ctx.agentRowIds`, a follow-up reproducing its original run's record)
+ * comes before every tier, when it is still active and at a scope the ctx reaches.
+ *
  * Exported so the skill/tool shims can read an Agent row without forcing model
  * + credential resolution.
  */
@@ -125,7 +130,14 @@ export async function fetchActiveAgent(key: string, ctx?: ResolveCtx) {
  */
 function cascadeWheres(key: string, ctx?: ResolveCtx) {
   const pinnedVersion = ctx?.agentVersions?.[key];
-  const tiers = [];
+  const tiers: Prisma.AgentWhereInput[] = [];
+  const rowId = ctx?.agentRowIds?.[key];
+  if (rowId) {
+    // A row named by id comes first, but only an active row of this key at a scope this ctx
+    // reaches: a recorded row of another organization, team, channel or template never
+    // resolves, and one that does not falls through to the cascade below.
+    tiers.push({ id: rowId, isActive: true, key, OR: reachableScopes(ctx) });
+  }
   if (ctx?.workflowTemplateId) {
     tiers.push({
       isActive: true,
@@ -150,6 +162,24 @@ function cascadeWheres(key: string, ctx?: ResolveCtx) {
     ...(pinnedVersion !== undefined ? { version: pinnedVersion } : {}),
   });
   return tiers;
+}
+
+/** The scopes a row named by id may have under `ctx`: GLOBAL, and the ctx's own tenancy. */
+function reachableScopes(ctx: ResolveCtx): Prisma.AgentWhereInput[] {
+  const scopes: Prisma.AgentWhereInput[] = [{ scope: 'GLOBAL' }];
+  if (ctx.workflowTemplateId) {
+    scopes.push({ scope: 'WORKFLOW_TEMPLATE', workflowTemplateId: ctx.workflowTemplateId });
+  }
+  if (ctx.channelId) {
+    scopes.push({ channelId: ctx.channelId, scope: 'CHANNEL' });
+  }
+  if (ctx.teamId) {
+    scopes.push({ scope: 'TEAM', teamId: ctx.teamId });
+  }
+  if (ctx.orgId) {
+    scopes.push({ orgId: ctx.orgId, scope: 'ORGANIZATION' });
+  }
+  return scopes;
 }
 
 /**
@@ -595,7 +625,10 @@ export async function resolveAgent(key: string, ctx?: ResolveCtx): Promise<Resol
   // so two canary arms pinning different parent versions would otherwise share
   // one entry for the child within the TTL.
   const pins = stablePins(ctx?.agentVersions);
-  const cacheKey = `agent:${key}:${ctx?.workflowTemplateId ?? ''}:${ctx?.channelId ?? ''}:${ctx?.teamId ?? ''}:${ctx?.orgId ?? ''}:${pins}:${skillPinsDigest(ctx?.skillRevisions)}`;
+  // Rows named by id belong in it too, for the same reason: the parent of a chain resolves
+  // under the same ctx.
+  const rowIds = ctx?.agentRowIds ? JSON.stringify(sortedEntries(ctx.agentRowIds)) : '';
+  const cacheKey = `agent:${key}:${ctx?.workflowTemplateId ?? ''}:${ctx?.channelId ?? ''}:${ctx?.teamId ?? ''}:${ctx?.orgId ?? ''}:${pins}:${rowIds}:${skillPinsDigest(ctx?.skillRevisions)}`;
   // A lookup that fell through to a broader scope than it asked for (a team run
   // with no team override) is the common case, so it stays cached — but under
   // the shorter fall-through TTL, so a row inserted at the requested scope is
@@ -612,6 +645,13 @@ export async function resolveAgent(key: string, ctx?: ResolveCtx): Promise<Resol
         : configCacheTtlMs(),
     () => resolveAgentUncached(key, ctx)
   );
+  // Outside the cache fill, so a run whose resolution was a cache hit records it too. Inside a
+  // run this records the row the key resolved to the first time; it never throws.
+  await recordAgentResolution(key, {
+    id: resolved.id,
+    scope: resolved.scope,
+    version: resolved.version,
+  });
   return resolved;
 }
 
@@ -646,11 +686,13 @@ function stablePins(pins: Record<string, number> | undefined): string {
   if (!pins) {
     return '';
   }
-  return JSON.stringify(
-    Object.keys(pins)
-      .sort()
-      .map((k) => [k, pins[k]])
-  );
+  return JSON.stringify(sortedEntries(pins));
+}
+
+function sortedEntries<V>(map: Record<string, V>): Array<[string, V]> {
+  return Object.keys(map)
+    .sort()
+    .map((k) => [k, map[k] as V]);
 }
 
 /**

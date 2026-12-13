@@ -28,7 +28,7 @@ const FAILURES: Record<string, Omit<AgentRunFailureView, 'code'>> = {
   },
   AGENT_RUN_DIFF_TOO_LARGE: {
     explanation:
-      'The change is too large for the security gate to read in one pass, or its diff could not be read, and a partial scan would not be a scan. Ask for a smaller change.',
+      'The change is over the largest diff this platform gates for delivery (the error names the limit; an administrator sets it with agentRun.maxReviewedDiffChars), or its diff could not be read, and a partial scan would not be a scan. Ask for a smaller change.',
     title: 'Change too large to check',
   },
   AGENT_RUN_EXPORT_TOO_LARGE: {

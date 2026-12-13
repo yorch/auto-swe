@@ -3,6 +3,7 @@ import { AGENT_RUN_TEMPLATE_ORIGIN, AgentRunPayloadSchema } from '@auto-swe/shar
 import { ApplicationFailure } from '@temporalio/activity';
 import { z } from 'zod';
 import { parseAgentRef } from './config/agentRef.js';
+import { resolutionsOf } from './config/agentResolutions.js';
 import { readReviewFeedback } from './reviewFeedback.js';
 
 const Result = z.object({
@@ -55,6 +56,8 @@ export async function loadStoredAgentChange(sourceRunId: string, repoId: string)
   return {
     ...parsed.data,
     agentPayload: payload.success && payload.data.deliver === 'none' ? payload.data : undefined,
+    /** The Agent rows the source run resolved, by key; empty for a run that predates the record. */
+    agentResolutions: resolutionsOf(source.agentResolutions),
     /** The source run's run-start agent version pins. */
     agentVersions: pinsOf(source.agentVersions),
     baseBranch: payload.success ? payload.data.baseBranch : undefined,
@@ -94,6 +97,11 @@ export async function storedFixInput(reviewRunId: string, repoId: string, agentR
     diff: source.diff,
     /** The source run's run-start pins: its adversary resolves at its version there. */
     sourcePins: source.agentVersions,
+    /**
+     * The Agent rows the source run resolved: its worker and adversary resolve by row id from
+     * here, ahead of the pins, when the source run recorded them.
+     */
+    sourceResolutions: source.agentResolutions,
     sourceVersion: originalAgentVersion(agentRef, source.agentVersions),
   };
 }

@@ -1717,7 +1717,9 @@ Current constraints of the system as built. Deliberate product boundaries are in
   it reads are whole (no lockfile or minified-file exclusion, no truncation), because a cut or an
   exclusion is a place to hide a payload. A diff over 300,000 characters fails the step as
   `SECURITY_GATE_DIFF_TOO_LARGE` (non-retryable) before any model reads it, and before the push on
-  the implementer paths; a smaller change that is still too large for the `securityReview` model's
+  the implementer paths. An agent run's delivery gate alone reads a larger diff, up to
+  `agentRun.maxReviewedDiffChars`, in parts plus a cross-part pass, each a whole read of its part
+  ([agent-runs.md §4.1](./agent-runs.md#41-the-push-policy-and-the-gate)). A smaller change that is still too large for the `securityReview` model's
   context makes the gate call fail, which fails the step as `SECURITY_GATE_UNAVAILABLE`
   (non-retryable) rather than passing it unscanned; so does a diff too large to read from the
   workspace, one whose output was cut short, and a binary with more than 8 MiB of printable strings.
@@ -2012,8 +2014,10 @@ Current constraints of the system as built. Deliberate product boundaries are in
   `Agent` row (`agent_id`, `agent_version`) that resolved for the call, and
   `GET /api/v1/platform/agent-library/:id/version-stats` sums them per version and model. The
   figures are not a controlled comparison and carry no run-outcome rate: the runs behind two
-  versions differ in more than the version. `WorkflowRun.agentVersions` is still only a snapshot of
-  the GLOBAL active versions at run start, not a record of what ran. Embeddings and
+  versions differ in more than the version. `WorkflowRun.agentVersions` is a snapshot of the GLOBAL
+  active versions at run start, not a record of what ran; `WorkflowRun.agentResolutions` records the
+  row each agent key first resolved to in the run's latest execution (best effort, so a key whose
+  write failed has no entry), but not later resolutions of the same key. Embeddings and
   every row written before the columns have a null `agent_id`, and the rollup days built from
   those rows carry none and are not rewritten. See [agents.md §8.6](./agents.md#86-agent-version-attribution).
 - **A run's branch name is recomputed by every activity, not pinned.** `branchPrefix` lives on the

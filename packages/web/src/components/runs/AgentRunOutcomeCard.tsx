@@ -100,7 +100,9 @@ function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }
         <OutcomeRow label="Reviews run">
           <span className="tabular text-paper-200">
             {adversary.roundsRun} of {adversary.roundsAllowed} allowed
-            {adversary.chunks ? ` (the last one in ${adversary.chunks} parts)` : ''}
+            {adversary.chunks
+              ? ` (the last one in ${adversary.chunks} parts + a cross-part pass)`
+              : ''}
           </span>
         </OutcomeRow>
         {adversary.modelFallbacks?.map((f) => (
@@ -120,6 +122,12 @@ function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }
           </OutcomeRow>
         ))}
       </dl>
+      {adversary.chunks && (
+        <p className="text-xs text-warning-400">
+          Reviewed in {adversary.chunks} parts (+ a cross-part pass): the diff was too large for one
+          review, so no single review call saw the whole change.
+        </p>
+      )}
       {adversary.summary && (
         <p className="whitespace-pre-wrap break-words text-sm text-paper-300">
           {adversary.summary}
@@ -174,6 +182,13 @@ function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }
               ))}
             </tbody>
           </table>
+          {adversary.truncatedFindings ? (
+            <p className="border-t border-ink-600/50 px-2.5 py-1.5 text-xs text-paper-500">
+              {adversary.truncatedBlockingFindings
+                ? `${plural(adversary.truncatedFindings, 'finding')} left out of this list, ${adversary.truncatedBlockingFindings} of them CRITICAL or HIGH.`
+                : `${plural(adversary.truncatedFindings, 'less severe finding')} left out of this list.`}
+            </p>
+          ) : null}
         </div>
       )}
     </section>
@@ -219,12 +234,17 @@ export function AgentRunOutcomeCard({
         </h3>
         <div className="flex flex-wrap gap-1.5">
           {o.gate && (
-            <Badge tone={o.gate === 'passed' ? 'success' : 'neutral'}>{GATE_LABEL[o.gate]}</Badge>
+            <Badge tone={o.gate === 'passed' ? 'success' : 'neutral'}>
+              {o.gate === 'passed' && o.gateParts
+                ? `Passed the security gate in ${o.gateParts} parts (+ a cross-part pass)`
+                : GATE_LABEL[o.gate]}
+            </Badge>
           )}
           <Badge tone={o.diffVerified ? 'success' : 'warning'}>
             {o.diffVerified ? 'Diff verified' : 'Diff unverified'}
           </Badge>
           {o.stoppedReason && <Badge tone="warning">{STOP_LABEL[o.stoppedReason]}</Badge>}
+          {o.diffUnreadable && <Badge tone="warning">Diff could not be read</Badge>}
         </div>
       </div>
 
@@ -300,6 +320,13 @@ export function AgentRunOutcomeCard({
             ))}
           </ul>
         </div>
+      )}
+
+      {o.diffUnreadable && (
+        <p className="text-xs text-warning-400">
+          The agent’s diff could not be read from its container, so no change is shown. That does
+          not mean the agent changed nothing.
+        </p>
       )}
 
       {o.diff && (

@@ -40,6 +40,13 @@ export interface ResolveCtx extends SettingResolveCtx {
   /// for a key, `resolveAgent` resolves that exact Agent version instead of the
   /// latest active one, freezing the run against later Agent edits.
   agentVersions?: Record<string, number>;
+  /// Agent rows to resolve by id (`{ agentKey: agentId }`): a follow-up's original
+  /// run's record (`WorkflowRun.agentResolutions`). Consulted before every cascade
+  /// tier, and only for an active row of that key whose scope this ctx reaches
+  /// (GLOBAL, or the ctx's own org, team, channel or template), so a row of
+  /// another tenant is never resolved. A row that fails that falls through to
+  /// the ordinary cascade.
+  agentRowIds?: Record<string, string>;
   /// Run-start snapshot of the skill revisions the run's agents reference
   /// (`WorkflowRun.skillRevisions`, `{ skillId: revision }`). Skill resolution
   /// reads the pinned revision's text instead of the live skill, so editing a

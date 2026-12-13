@@ -376,6 +376,37 @@ describe('runAgentPrFeedbackTask — the original run’s agent version', () => 
     expect(args.originalPins).toEqual({ impl: 4, other: 9 });
   });
 
+  it('passes the Agent rows the original run recorded, so an ORGANIZATION override is reproduced', async () => {
+    base();
+    m.findRun.mockResolvedValue({
+      agentResolutions: {
+        adversarialReviewer: {
+          id: '0b1c2d3e-0000-4000-8000-0000000000a3',
+          scope: 'GLOBAL',
+          version: 1,
+        },
+        impl: { id: '0b1c2d3e-0000-4000-8000-0000000000a1', scope: 'ORGANIZATION', version: 2 },
+        junk: 'not a record',
+      },
+      agentVersions: { impl: 4 },
+      template: { name: 'Agent Run', origin: 'system:agent-run', teamId: null },
+      workRequest: { description: 'the original task', payload: { agentRef: 'impl' } },
+    });
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    const args = vi.mocked(runAgentTaskCore).mock.calls.at(-1)?.[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(args.originalResolutions).toEqual({
+      adversarialReviewer: {
+        id: '0b1c2d3e-0000-4000-8000-0000000000a3',
+        scope: 'GLOBAL',
+        version: 1,
+      },
+      impl: { id: '0b1c2d3e-0000-4000-8000-0000000000a1', scope: 'ORGANIZATION', version: 2 },
+    });
+  });
+
   it('passes no original version when the original run pinned none', async () => {
     base();
     await runAgentPrFeedbackTask({ gather: gather(), request: request() });
@@ -384,5 +415,7 @@ describe('runAgentPrFeedbackTask — the original run’s agent version', () => 
       unknown
     >;
     expect(args).not.toHaveProperty('originalVersion');
+    // A run from before the record existed: no rows, so the pins decide.
+    expect(args.originalResolutions).toEqual({});
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ADVERSARY_MAX_KEPT_FINDINGS,
   AdversaryVerdictSchema,
   AgentRunAdversaryRequestSchema,
   AgentRunPayloadSchema,
@@ -36,7 +37,7 @@ describe('adversary contract', () => {
     expect(
       AdversaryVerdictSchema.safeParse({
         approved: true,
-        findings: Array.from({ length: 31 }, () => finding),
+        findings: Array.from({ length: ADVERSARY_MAX_KEPT_FINDINGS + 1 }, () => finding),
         summary: 's',
       }).success
     ).toBe(false);
