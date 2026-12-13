@@ -8,6 +8,7 @@ import { Icon } from '@/components/ui/Icon';
 import { Input } from '@/components/ui/Input';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import type { SettingScope, SettingSource, SettingView } from '@/hooks/useConfigSettings';
+import { splitFirstSentence } from '@/lib/firstSentence';
 import { writeAccessLabel } from '@/lib/roleLabels';
 import { cn, FOCUS_RING } from '@/lib/utils';
 
@@ -230,9 +231,7 @@ export function SettingRow({
           <code className="mt-0.5 block break-all font-mono text-xs text-paper-500">
             {setting.key}
           </code>
-          <p className="mt-2 max-w-prose text-sm leading-relaxed text-paper-400">
-            {setting.description}
-          </p>
+          <SettingDescription text={setting.description} />
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
             {sourceHref ? (
               <Link
@@ -414,6 +413,30 @@ export function SettingRow({
           )}
         </form>
       </div>
+    </div>
+  );
+}
+
+/** The first sentence, with the rest behind a "More" disclosure. */
+function SettingDescription({ text }: { text: string }) {
+  const { first, rest } = splitFirstSentence(text);
+  return (
+    <div className="mt-2 max-w-prose text-sm leading-relaxed text-paper-400">
+      <p>{first}</p>
+      {rest && (
+        <details className="group mt-1">
+          <summary
+            className={cn(
+              'w-fit cursor-pointer rounded-md text-xs text-paper-500 hover:text-paper-300',
+              FOCUS_RING,
+            )}
+          >
+            <span className="group-open:hidden">More</span>
+            <span className="hidden group-open:inline">Less</span>
+          </summary>
+          <p className="mt-1">{rest}</p>
+        </details>
+      )}
     </div>
   );
 }
