@@ -42,7 +42,7 @@ import { resolveRunBaseBranch } from '../lib/runBaseBranch.js';
 import { withRunDetection } from '../lib/runDetection.js';
 import { loadRunKnowledgeBases } from '../lib/runKnowledgeBases.js';
 import { getScmProvider, toRepoRef } from '../lib/scm/index.js';
-import { runPostDiffSecurityGate } from '../lib/securityGate.js';
+import { assertDiffWithinGateLimit, runPostDiffSecurityGate } from '../lib/securityGate.js';
 import {
   resolveTestIntegrityMode,
   type TestIntegrityFloor,
@@ -460,18 +460,20 @@ export async function runImplementerFixSession(
         pushSha = rebased;
       }
     }
-    // Never push on behalf of a run that has already been cancelled.
-    throwIfActivityCancelled();
-    await recordGitPush(previousCodeResult.branch, pushSha, () =>
-      workspace.gitAuthed(`push origin ${pushRefspec(previousCodeResult.branch, pushSha)}`)
-    );
-
-    // The pushed commit against the base recorded before the agent ran: no ref is resolved now.
+    // The commit about to be pushed against the base recorded before the agent ran: no ref is
+    // resolved now. Read before the push so the gate's size bound refuses an unscannable change
+    // while nothing has been published (SECURITY_GATE_DIFF_TOO_LARGE, non-retryable).
     const diff = await diffForResult(
       workspace,
       pathGuard,
       pushSha,
       await resolveStandInOptions(activityCtx)
+    );
+    assertDiffWithinGateLimit(diff, tracer);
+    // Never push on behalf of a run that has already been cancelled.
+    throwIfActivityCancelled();
+    await recordGitPush(previousCodeResult.branch, pushSha, () =>
+      workspace.gitAuthed(`push origin ${pushRefspec(previousCodeResult.branch, pushSha)}`)
     );
     // The step reports the commit it pushed, not whatever HEAD has become.
     const headSha = pushSha;

@@ -872,6 +872,19 @@ describe('executeImplementation allowedPaths', () => {
       /diff read as empty although the committed tree differs/
     );
   });
+
+  it('refuses a diff too large for the security gate before the push, and asks no model', async () => {
+    const { scanDiffForSecurityIssues } = await import('../agents/securityReviewProcessor.js');
+    const { SECURITY_GATE_MAX_DIFF_CHARS } = await import('../lib/securityGate.js');
+    const huge = `diff --git a/x b/x\n+${'a'.repeat(SECURITY_GATE_MAX_DIFF_CHARS)}\n`;
+    withRange(huge);
+    await expect(executeImplementation(REQUEST)).rejects.toThrow(
+      /over the \d+ the security gate can scan/
+    );
+    expect(pushed()).toBe(false);
+    expect(pushEffect).not.toHaveBeenCalled();
+    expect(scanDiffForSecurityIssues).not.toHaveBeenCalled();
+  });
 });
 
 describe('executeImplementation retry safety', () => {

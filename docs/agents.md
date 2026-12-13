@@ -73,6 +73,14 @@ runs on a cheaper, different model from the agents it scores, to avoid self-pref
 > `SECURITY_GATE_UNAVAILABLE` instead of retrying the whole paid session; a budget stop keeps its
 > `BUDGET_EXCEEDED` type. Every caller runs the same `runPostDiffSecurityGate`
 > (`worker/src/lib/securityGate.ts`).
+> The gate reads the whole diff in one model call and never truncates it, so it has a size bound:
+> a diff over `SECURITY_GATE_MAX_DIFF_CHARS` (300,000 characters, the same bound the agent-run
+> delivery gate enforces as `AGENT_RUN_DIFF_TOO_LARGE`) fails the step with a non-retryable
+> `SECURITY_GATE_DIFF_TOO_LARGE` before any scanner or model reads it. The check needs no model, so
+> `executeImplementation` and the fix sessions read the committed diff and apply it *before* their
+> push, and the merge-conflict resolver gates before its push already: a change that is too large is
+> refused with nothing published. The same bound keeps `CodeResult.diff` well inside Temporal's
+> 2 MB payload limit.
 > The text it scans, the advisory code scan reads, and the reviewers receive as `CodeResult.diff`
 > is read from the commit that was pushed, not the work tree: pinned `diff-tree` plumbing with
 > `--text`, no external diff driver or text conversion, no attribute file, no grafts, from a base
@@ -2279,8 +2287,8 @@ The bulk endpoints are admin-only. Preview writes nothing; apply uses the same v
   first agent turn against the sha the activity committed; everything the agent can do to refs,
   hooks, config, attributes and grafts in its checkout is bypassed, but a replaced `git` or `sh`
   binary in the container (root there) or a checkout tampered with before the base was read is not.
-  The text sections of a diff are scanned whole, so a very large diff fails closed
-  (`SECURITY_GATE_UNAVAILABLE`) instead of being truncated; a binary is scanned through its
+  The text sections of a diff are scanned whole, so a very large diff fails closed instead of being
+  truncated; a binary is scanned through its
   printable strings (ASCII and UTF-16), so content that is compressed or encoded inside it is not
   seen. Only the first 64 KiB of a larger binary's strings reach the model; the rest is checked
   locally for the shape of a credential and a match is kept, so a secret beyond the cap that has no
@@ -2297,6 +2305,19 @@ The bulk endpoints are admin-only. Preview writes nothing; apply uses the same v
   line, so list only content you accept unread. The decoding reads what git's output carries as
   UTF-8, so a UTF-16 character outside ASCII shows as U+FFFD. A NUL byte is the only control
   character announced; the others are made visible and left to the model.
+- **A change over 300,000 diff characters cannot be implemented in one step.** The gate has no
+  chunked mode: a diff over `SECURITY_GATE_MAX_DIFF_CHARS` fails the step as
+  `SECURITY_GATE_DIFF_TOO_LARGE` (non-retryable) rather than being gated in parts, whatever the
+  `securityReview` model's context could hold, and the bound is a constant, not a setting. Binary
+  stand-ins and generated files count toward it, so a large lockfile or vendored update can trip it
+  on its own, and a fix session's diff is the whole change since the original base, so a fix to a
+  change near the bound can cross it. The task has to be split into smaller runs. A diff under the
+  bound that is still too large for the configured model's context fails as
+  `SECURITY_GATE_UNAVAILABLE`.
+- **The implementer's model gate runs after its push.** Only the size bound is checked before
+  `executeImplementation` and the fix sessions push; the LLM gate reads the pushed commit, so a
+  CRITICAL finding or a gate that cannot complete fails the step with the branch already on the
+  remote. The merge-conflict resolver and agent runs gate before they push.
 - **The gate does not review executable artifacts.** A committed `.so`, `.dll`, `.dylib`, `.exe`,
   `.jar`, `.class`, `.wasm`, `.node`, `.pyc` or `.dex` (a modified `gradle-wrapper.jar`, say) is
   reduced to its printable strings and passes if those look benign; its behaviour is not examined.

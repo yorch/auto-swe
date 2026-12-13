@@ -496,6 +496,28 @@ describe('runImplementerFixSession', () => {
     });
   });
 
+  it('refuses a diff too large for the security gate before the push, and asks no model', async () => {
+    findRepo.mockResolvedValue(REPO as never);
+    const { SECURITY_GATE_MAX_DIFF_CHARS } = await import('../lib/securityGate.js');
+    const huge = `diff --git a/x b/x\n+${'a'.repeat(SECURITY_GATE_MAX_DIFF_CHARS)}`;
+    execMock.mockImplementation(async (cmd: string, options?: { timeoutMs?: number }) =>
+      cmd.includes('diff-tree') && cmd.includes(' --text ')
+        ? withEndMarker(cmd, huge)
+        : defaultExec(cmd, options)
+    );
+    try {
+      await expect(runImplementerFixSession(input())).rejects.toMatchObject({
+        nonRetryable: true,
+        type: 'SECURITY_GATE_DIFF_TOO_LARGE',
+      });
+    } finally {
+      execMock.mockImplementation(defaultExec);
+    }
+    expect(gitAuthedMock).not.toHaveBeenCalledWith(expect.stringContaining('push origin'));
+    expect(scanDiffForSecurityIssuesMock).not.toHaveBeenCalled();
+    expect(destroyMock).toHaveBeenCalled();
+  });
+
   it('persists the trace and destroys the workspace when the agent throws', async () => {
     findRepo.mockResolvedValue(REPO as never);
     generateMock.mockRejectedValueOnce(new Error('LLM exploded'));
