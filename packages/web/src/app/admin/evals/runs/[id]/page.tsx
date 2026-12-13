@@ -25,16 +25,23 @@ interface Verdict {
   summary: string;
   /** The implementer runtimes each side actually ran on, over the cases that completed. */
   runtimes?: { baseline: string[]; candidate: string[] };
-  /** Set when the runless budget stopped the run before every case ran. */
+  /** Set when a budget (runless, organization or team cap) stopped the run before every case ran. */
   partial?: {
     completedCases: number;
     totalCases: number;
     error: string;
-    reason?: 'budget' | 'org_budget';
+    reason?: 'budget' | 'org_budget' | 'team_budget';
   };
   /** The cases the run did not score for want of a passing stability (flake) check. */
   unscreened?: Unscreened;
 }
+
+/** What a partial run's `reason` names as having stopped it. */
+const PARTIAL_CAUSE: Record<string, string> = {
+  budget: 'the budget',
+  org_budget: "the organization's monthly budget",
+  team_budget: "the dataset team's monthly budget",
+};
 
 interface Unscreened {
   neverScreened: number;
@@ -144,7 +151,7 @@ function VerdictView({ summary }: { summary: unknown }) {
     <div className="space-y-4">
       {summary.partial && (
         <Alert variant="warning">
-          {`Partial: ${summary.partial.reason === 'org_budget' ? "the organization's monthly budget" : 'the budget'} stopped this run after ${summary.partial.completedCases} of ${summary.partial.totalCases} cases; the verdict covers only those. ${summary.partial.error}`}
+          {`Partial: ${PARTIAL_CAUSE[summary.partial.reason ?? 'budget'] ?? 'the budget'} stopped this run after ${summary.partial.completedCases} of ${summary.partial.totalCases} cases; the verdict covers only those. ${summary.partial.error}`}
         </Alert>
       )}
       <Alert variant={verdictSentence(summary.overall).tone}>

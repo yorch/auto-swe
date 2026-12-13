@@ -40,12 +40,18 @@ function fillCase(n: number) {
   });
 }
 
+const TEAMS = [
+  { id: 't-pay', name: 'Payments' },
+  { id: 't-api', name: 'API' },
+];
+
 function renderOpen() {
   render(withQuery(<CreateEvalDatasetModal onClose={vi.fn()} open />));
 }
 
 describe('CreateEvalDatasetModal', () => {
   it('keeps Create disabled until the dataset and every case satisfy the schema', () => {
+    setupFetchMock({ 'GET /api/v1/teams': () => ({ data: TEAMS }) });
     renderOpen();
     const submit = screen.getByRole('button', { name: 'Create dataset' }) as HTMLButtonElement;
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Bench' } });
@@ -60,6 +66,7 @@ describe('CreateEvalDatasetModal', () => {
   });
 
   it('adds and removes cases', () => {
+    setupFetchMock({ 'GET /api/v1/teams': () => ({ data: TEAMS }) });
     renderOpen();
     fireEvent.click(screen.getByRole('button', { name: 'Add case' }));
     expect(screen.getByLabelText(/Prompt \(case 2\)/)).toBeTruthy();
@@ -69,7 +76,10 @@ describe('CreateEvalDatasetModal', () => {
   });
 
   it('posts the dataset with its cases and opens the new dataset page', async () => {
-    const spy = setupFetchMock({ 'POST /api/v1/platform/evals': () => ({ data: created }) });
+    const spy = setupFetchMock({
+      'GET /api/v1/teams': () => ({ data: TEAMS }),
+      'POST /api/v1/platform/evals': () => ({ data: created }),
+    });
     renderOpen();
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Bench' } });
     fireEvent.change(screen.getByLabelText(/^Slug/), { target: { value: 'bench' } });
@@ -99,6 +109,30 @@ describe('CreateEvalDatasetModal', () => {
       scope: 'GLOBAL',
       slug: 'bench',
     });
+  });
+
+  it('offers no team and every team, and posts a chosen team as a TEAM dataset', async () => {
+    const spy = setupFetchMock({
+      'GET /api/v1/teams': () => ({ data: TEAMS }),
+      'POST /api/v1/platform/evals': () => ({
+        data: { ...created, scope: 'TEAM', teamId: 't-pay', teamName: 'Payments' },
+      }),
+    });
+    renderOpen();
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Bench' } });
+    fireEvent.change(screen.getByLabelText(/^Slug/), { target: { value: 'bench' } });
+    fillCase(1);
+    expect(
+      screen.getByText(/charges its runs to that team's monthly spend and budget cap/)
+    ).toBeTruthy();
+    const team = await screen.findByRole('option', { hidden: true, name: 'Payments' });
+    const select = team.closest('select') as HTMLSelectElement;
+    const values = Array.from(select.options).map((o) => o.textContent);
+    expect(values).toEqual(expect.arrayContaining(['No team (platform-wide)', 'API', 'Payments']));
+    fireEvent.change(select, { target: { value: 't-pay' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create dataset' }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/admin/evals/datasets/ds-9'));
+    expect(bodyOf(spy, '/platform/evals')).toMatchObject({ scope: 'TEAM', teamId: 't-pay' });
   });
 
   it('shows the API error and stays open', async () => {

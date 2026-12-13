@@ -9,6 +9,7 @@ import { Modal, ModalFooter } from '@/components/ui/Modal';
 import { Select } from '@/components/ui/Select';
 import { Textarea } from '@/components/ui/Textarea';
 import { type CreateEvalCaseInput, useCreateEvalDataset } from '@/hooks/useAdmin';
+import { useTeams } from '@/hooks/useTeams';
 import { errMsg } from '@/lib/errors';
 
 // Limits mirror `CreateDatasetBody` / `CaseInput` in gateway `routes/evals.ts`.
@@ -80,8 +81,28 @@ function caseProblem(c: CaseDraft): string | null {
 }
 
 /**
- * Creates a global dataset and its cases in one request. The API sets a dataset's cases only when
- * the dataset is created, so this is the one place cases are entered.
+ * The team choices for a dataset: none (platform-wide) and every team. Dataset authoring is
+ * `platform.catalog.manage`, a platform capability, so whoever reaches this form may give a
+ * dataset any team; the server refuses a deactivated one.
+ */
+export function evalDatasetTeamOptions(teams: readonly { id: string; name: string }[]) {
+  return [
+    { label: 'No team (platform-wide)', value: '' },
+    ...[...teams]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((t) => ({
+        label: t.name,
+        value: t.id,
+      })),
+  ];
+}
+
+export const EVAL_DATASET_TEAM_HINT =
+  "A team's dataset charges its runs to that team's monthly spend and budget cap, and its security events reach the team.";
+
+/**
+ * Creates a dataset and its cases in one request, platform-wide or owned by a team. The API sets a
+ * dataset's cases only when the dataset is created, so this is the one place cases are entered.
  */
 export function CreateEvalDatasetModal({ onClose, open }: { onClose: () => void; open: boolean }) {
   const router = useRouter();
@@ -89,6 +110,8 @@ export function CreateEvalDatasetModal({ onClose, open }: { onClose: () => void;
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [description, setDescription] = useState('');
+  const [teamId, setTeamId] = useState('');
+  const teams = useTeams({ enabled: open });
   const [cases, setCases] = useState<CaseDraft[]>(() => [blankCase()]);
   const [error, setError] = useState<string | null>(null);
 
@@ -106,7 +129,7 @@ export function CreateEvalDatasetModal({ onClose, open }: { onClose: () => void;
       onClose={onClose}
       open={open}
       size="lg"
-      subtitle="Created at the global scope. Cases are set now and cannot be added to the dataset later."
+      subtitle="Cases are set now and cannot be added to the dataset later."
       title="New eval dataset"
     >
       <form
@@ -134,6 +157,7 @@ export function CreateEvalDatasetModal({ onClose, open }: { onClose: () => void;
               description: description.trim() === '' ? null : description.trim(),
               name: name.trim(),
               slug,
+              ...(teamId ? { teamId } : {}),
             },
             {
               onError: (err) => setError(errMsg(err, 'The dataset could not be created')),
@@ -141,6 +165,7 @@ export function CreateEvalDatasetModal({ onClose, open }: { onClose: () => void;
                 setName('');
                 setSlug('');
                 setDescription('');
+                setTeamId('');
                 setCases([blankCase()]);
                 onClose();
                 router.push(`/admin/evals/datasets/${dataset.id}`);
@@ -173,6 +198,13 @@ export function CreateEvalDatasetModal({ onClose, open }: { onClose: () => void;
           onChange={(e) => setDescription(e.target.value)}
           rows={2}
           value={description}
+        />
+        <Select
+          hint={EVAL_DATASET_TEAM_HINT}
+          label="Team"
+          onChange={(v) => setTeamId(v)}
+          options={evalDatasetTeamOptions(teams.data ?? [])}
+          value={teamId}
         />
 
         <div className="space-y-3">

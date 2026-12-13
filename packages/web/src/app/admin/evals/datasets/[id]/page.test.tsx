@@ -226,6 +226,56 @@ describe('EvalDatasetPage', () => {
     expect(bodies).toEqual([{ stack: 'jvm' }]);
   });
 
+  it('gives the dataset a team after a confirmation that names the budget effect', async () => {
+    const detail = {
+      caseCount: 0,
+      cases: [],
+      createdAt: '2026-09-01T00:00:00.000Z',
+      description: null,
+      id: DS_ID,
+      name: 'Team bench',
+      orgId: null,
+      scope: 'GLOBAL',
+      setupSecretsRepository: null,
+      slug: 'team-bench',
+      teamId: null,
+      teamName: null,
+    };
+    const spy = setupFetchMock({
+      [`GET /api/v1/platform/evals/${DS_ID}`]: () => ({ data: detail }),
+      [`PATCH /api/v1/platform/evals/${DS_ID}`]: () => ({
+        data: { ...detail, scope: 'TEAM', teamId: 't-pay', teamName: 'Payments' },
+      }),
+      'GET /api/v1/platform/evals/runs': () => ({
+        data: [],
+        meta: { limit: 20, offset: 0, total: 0 },
+      }),
+      'GET /api/v1/repositories': () => ({ data: [], meta: { limit: 500, offset: 0, total: 0 } }),
+      'GET /api/v1/teams': () => ({ data: [{ id: 't-pay', name: 'Payments' }] }),
+    });
+    render(withQuery(<EvalDatasetPage params={resolvedParams({ id: DS_ID })} />));
+
+    const picker = await screen.findByRole('button', { name: /Team the dataset belongs to/ });
+    expect(picker.textContent).toContain('No team (platform-wide)');
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole('option', { name: 'Payments' }));
+    expect(await screen.findByText('Give this dataset to a team?')).toBeTruthy();
+    expect(
+      screen.getByText(/started from now on are charged to Payments's monthly spend, stop when/)
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Change team' }));
+    await vi.waitFor(() => {
+      const bodies = spy.mock.calls
+        .filter(
+          ([u, init]) =>
+            String(u).endsWith(`/evals/${DS_ID}`) &&
+            (init as RequestInit | undefined)?.method === 'PATCH'
+        )
+        .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+      expect(bodies).toEqual([{ teamId: 't-pay' }]);
+    });
+  });
+
   it('pages through a long case list and names the CLI command when there are no runs', async () => {
     const cases = Array.from({ length: 30 }, (_, i) => ({
       baselineSha: 'abcdef1234567890',

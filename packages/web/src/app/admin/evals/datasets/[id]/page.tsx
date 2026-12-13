@@ -1,6 +1,10 @@
 'use client';
 
 import { use, useState } from 'react';
+import {
+  EVAL_DATASET_TEAM_HINT,
+  evalDatasetTeamOptions,
+} from '@/components/evals/CreateEvalDatasetModal';
 import { EvalLessonImport } from '@/components/evals/EvalLessonImport';
 import { EvalLessonCorpus } from '@/components/evals/EvalMemory';
 import { EvalRunStatusBadge } from '@/components/evals/EvalRunStatusBadge';
@@ -22,9 +26,11 @@ import {
   useRescreenEvalCases,
   useSetEvalSetupSecretsRepository,
   useUpdateEvalCaseStack,
+  useUpdateEvalDataset,
 } from '@/hooks/useAdmin';
 import { useEntityTitle } from '@/hooks/useEntityTitle';
 import { useRepositories } from '@/hooks/useRepositories';
+import { useTeams } from '@/hooks/useTeams';
 import { errMsg } from '@/lib/errors';
 import { formatArm } from '@/lib/evalRuntime';
 import { formatPoints } from '@/lib/evalVerdict';
@@ -86,6 +92,13 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
   const updateStack = useUpdateEvalCaseStack(id ?? '');
   const setSecretsRepo = useSetEvalSetupSecretsRepository(id ?? '');
   const repositories = useRepositories({ limit: 500 });
+  const updateDataset = useUpdateEvalDataset(id ?? '');
+  const teams = useTeams();
+  // The team change awaiting confirmation: a team id, or '' for platform-wide.
+  const [confirmTeam, setConfirmTeam] = useState<string | null>(null);
+  const teamOptions = evalDatasetTeamOptions(teams.data ?? []);
+  const teamLabel = (teamId: string) =>
+    teamOptions.find((o) => o.value === teamId)?.label ?? 'the chosen team';
   const repoOptions = [
     { label: 'None', value: '' },
     ...(repositories.data ?? [])
@@ -169,10 +182,37 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
                   />
                 </dd>
               </div>
+              <div>
+                <dt className="text-xs text-paper-500">
+                  Team
+                  <HelpTip label="Team">{EVAL_DATASET_TEAM_HINT}</HelpTip>
+                </dt>
+                <dd className="mt-0.5">
+                  <Select
+                    aria-label="Team the dataset belongs to"
+                    compact
+                    disabled={
+                      updateDataset.isPending || (ds.scope !== 'TEAM' && ds.scope !== 'GLOBAL')
+                    }
+                    onChange={(v) => {
+                      if (v !== (ds.teamId ?? '')) {
+                        setConfirmTeam(v);
+                      }
+                    }}
+                    options={
+                      ds.teamId && !teamOptions.some((o) => o.value === ds.teamId)
+                        ? [...teamOptions, { label: ds.teamName ?? ds.teamId, value: ds.teamId }]
+                        : teamOptions
+                    }
+                    value={ds.teamId ?? ''}
+                  />
+                </dd>
+              </div>
             </dl>
             {setSecretsRepo.isError && (
               <Alert variant="error">{errMsg(setSecretsRepo.error)}</Alert>
             )}
+            {updateDataset.isError && <Alert variant="error">{errMsg(updateDataset.error)}</Alert>}
 
             <Card>
               <CardHeader>
@@ -490,6 +530,25 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
               }}
               open={confirmRescreen !== null}
               title={confirmRescreen?.caseId ? 'Re-check this case?' : 'Re-check every case?'}
+            />
+            <ConfirmModal
+              confirmLabel="Change team"
+              message={
+                confirmTeam
+                  ? `Benchmark runs of this dataset started from now on are charged to ${teamLabel(confirmTeam)}'s monthly spend, stop when its budget cap is reached, and send their security events to it. Runs already going keep their current owner.`
+                  : 'Benchmark runs of this dataset started from now on are charged to no team, and no team cap stops them. Runs already going keep their current owner.'
+              }
+              onClose={() => setConfirmTeam(null)}
+              onConfirm={async () => {
+                if (confirmTeam === null) {
+                  return;
+                }
+                await updateDataset.mutateAsync({ teamId: confirmTeam || null });
+              }}
+              open={confirmTeam !== null}
+              title={
+                confirmTeam ? 'Give this dataset to a team?' : 'Make this dataset platform-wide?'
+              }
             />
             <ConfirmModal
               confirmLabel="Change stack"
