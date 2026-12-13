@@ -203,6 +203,12 @@ these rules:
   title (the `RunInput.title` column); when that is blank it is the label in the request's stored
   payload. When neither is set the title falls back to the first line of the Description, then to
   the Ticket ID. It never determines the Ticket ID.
+- **Default name.** A launch that gives no label and has neither a Description nor a Ticket ID is
+  named by the first line of its first required free-text field that is filled in (cut to 200
+  characters). The dashboard form and `POST /workflow-templates/:id/runs` (so the CLI and the API)
+  derive it with the same function, `defaultTaskName` in `@auto-swe/shared/lib/taskName`. The
+  server stores it in `RunInput.generatedTitle`, never in the stored payload, so re-runs and the
+  unchanged-rerun check still compare what the caller sent, and a label still wins.
 - **Ticket ID** names the run's branch and workflow ID and, when an issue tracker is configured,
   selects the ticket the run reads. An absent or empty Ticket ID makes the run synthetic: it reads
   no tracker context and posts no ticket comments. A Task name that looks like a ticket ID is not

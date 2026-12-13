@@ -316,6 +316,10 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/channelTask.ts'),
       },
       {
+        find: '@auto-swe/shared/lib/taskName',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/taskName.ts'),
+      },
+      {
         find: '@auto-swe/shared/lib/ticketId',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/ticketId.ts'),
       },

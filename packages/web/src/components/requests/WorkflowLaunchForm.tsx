@@ -1,6 +1,7 @@
 'use client';
 
 import { DEFAULT_BRIEF_INPUT_SCHEMA, isInputSchema } from '@auto-swe/shared/lib/inputSchema';
+import { defaultTaskName } from '@auto-swe/shared/lib/taskName';
 import { workflowPresentation } from '@auto-swe/shared/lib/workflowCatalog';
 import {
   getWorkspaceProviderMetadata,
@@ -54,7 +55,6 @@ import {
 import {
   applyTicketErrors,
   DESCRIPTION_HINT_WITH_TICKET,
-  defaultTaskName,
   submitPayload,
   TASK_NAME_HINT,
   TRACKER_UNREACHABLE,

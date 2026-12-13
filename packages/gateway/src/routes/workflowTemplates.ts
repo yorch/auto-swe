@@ -17,6 +17,7 @@ import {
 } from '@auto-swe/shared/lib/resolveAutonomyPolicy';
 import { CallbackRequestSchema } from '@auto-swe/shared/lib/runCallbacks';
 import { findUnauditedNodes, recordShellAudit } from '@auto-swe/shared/lib/shellAudit';
+import { defaultTaskName } from '@auto-swe/shared/lib/taskName';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import type { TrackerLaunchTeam } from '@auto-swe/shared/lib/trackerSync';
 import {
@@ -2946,6 +2947,7 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
       if (knowledgeBaseOverrides === false) {
         return;
       }
+      const launchedWithoutLabel = (request.body.label ?? '').trim() === '';
       const repoWorkRequest: RepoWorkRequest = {
         ...(knowledgeBaseOverrides ? { knowledgeBaseOverrides } : {}),
         budgetTier,
@@ -2975,6 +2977,15 @@ export const workflowTemplateRoutes: FastifyPluginAsync = async (fastify) => {
           billingOrgId,
           billingTeamId,
           callback: callback.create,
+          // A caller that gave no label gets the name the dashboard form would have given it. It
+          // goes in `generatedTitle`, never the payload: `requestPayload` is the replay record, and
+          // a label (a trigger reads it) still wins.
+          generatedTitle: launchedWithoutLabel
+            ? defaultTaskName(
+                isInputSchema(tpl.inputSchema) ? tpl.inputSchema : null,
+                submittedPayload
+              )
+            : null,
           request: repoWorkRequest,
           requestedByServiceId: service?.servicePrincipalId,
           source: connectionResult.source

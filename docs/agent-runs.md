@@ -724,7 +724,9 @@ shows the `runTitler` agent the prompt (first 2,000 characters, fenced as data) 
 short title it returns to `RunInput.generatedTitle`. The trigger that derives `RunInput.title` from
 the launch label falls back to that column, so every list, search and summary reads one `title`
 and a label always wins. Where there is no generated title the dashboard falls back to the prompt
-itself. A re-run reuses its request and its title. The setting
+itself. A re-run reuses its request and its title. A template run launched without a label gets a name
+derived from its inputs in the same column (see `docs/concepts.md`); `runTitler` titles agent
+runs only, and never replaces a title already written. The setting
 `workflow.generateRunTitles` (default on) switches the model call off, and the agent's model is set
 in the agent library.
 

@@ -663,6 +663,50 @@ describe('POST /workflow-templates/:id/runs: ticket id and description', () => {
     expect(JSON.parse(String(h.runInputs[0]?.requestPayload))).not.toHaveProperty('label');
   });
 
+  describe('default title', () => {
+    const BRIEF_SCHEMA = {
+      properties: { brief: { type: 'string' }, budget: { enum: ['STANDARD'], type: 'string' } },
+      required: ['brief'],
+      type: 'object',
+    };
+
+    it('titles a launch without a label from its first required text field, off the payload', async () => {
+      const h = buildHarness({ inputSchema: BRIEF_SCHEMA });
+      await h.app.ready();
+      const payload = { brief: '  Dark mode for billing\nand the rest' };
+      expect((await launch(h, { payload })).statusCode).toBe(201);
+      expect(h.runInputs[0]?.generatedTitle).toBe('Dark mode for billing');
+      const stored = JSON.parse(String(h.runInputs[0]?.requestPayload));
+      expect(stored).toEqual({ payload });
+      expect(stored).not.toHaveProperty('label');
+    });
+
+    it('treats a blank label as none', async () => {
+      const h = buildHarness({ inputSchema: BRIEF_SCHEMA });
+      await h.app.ready();
+      await launch(h, { label: '   ', payload: { brief: 'Fix it' } });
+      expect(h.runInputs[0]?.generatedTitle).toBe('Fix it');
+    });
+
+    it('leaves a given label alone', async () => {
+      const h = buildHarness({ inputSchema: BRIEF_SCHEMA });
+      await h.app.ready();
+      await launch(h, { label: 'Mine', payload: { brief: 'Fix it' } });
+      expect(h.runInputs[0]).not.toHaveProperty('generatedTitle');
+    });
+
+    it('derives nothing when a description or ticket names the request, or no schema applies', async () => {
+      const h = buildHarness({ inputSchema: DESCRIPTION_SCHEMA });
+      await h.app.ready();
+      await launch(h, { payload: { description: 'do it' } });
+      expect(h.runInputs[0]).not.toHaveProperty('generatedTitle');
+      const none = buildHarness();
+      await none.app.ready();
+      await launch(none, { payload: { brief: 'x' } });
+      expect(none.runInputs[0]).not.toHaveProperty('generatedTitle');
+    });
+  });
+
   it('uses payload.ticketId as the external ticket id', async () => {
     const h = buildHarness();
     await h.app.ready();
