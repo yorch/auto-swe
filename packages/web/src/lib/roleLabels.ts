@@ -35,6 +35,28 @@ export function orgRoleLabel(role: string | null | undefined): string {
   return role ? (ORG_ROLE_LABELS[role] ?? role) : '';
 }
 
+/** The people who hold a team rank or above, as a phrase: "a lead or admin of Payments". */
+const TEAM_RANK_HOLDERS: Record<string, string> = {
+  ADMIN: 'an admin',
+  LEAD: 'a lead or admin',
+  MEMBER: 'a member',
+};
+
+const ORG_RANK_HOLDERS: Record<string, string> = {
+  ADMIN: 'an admin',
+  MEMBER: 'a member',
+};
+
+/** Who holds a minimum team rank, on the named team (or "the team" when none is named). */
+export function teamRankHolders(rank: string, teamName?: string | null): string {
+  return `${TEAM_RANK_HOLDERS[rank] ?? rank} of ${teamName ?? 'the team'}`;
+}
+
+/** Who holds a minimum organization rank: of the team's organization, or of the organization itself. */
+export function orgRankHolders(rank: string, ofTeam: boolean): string {
+  return `${ORG_RANK_HOLDERS[rank] ?? rank} of ${ofTeam ? 'its organization' : 'the organization'}`;
+}
+
 /** Who may launch work that spans repositories (epics, PRD runs), as one phrase for notices. */
 export const MULTI_REPO_LAUNCHERS =
   'a lead or admin of the team that owns the repositories, or a platform admin';

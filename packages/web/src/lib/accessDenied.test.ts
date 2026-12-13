@@ -1,14 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { deniedHref, deniedMessage, deniedReasonHref } from './accessDenied';
+import { accessRequirement, deniedMessage, deniedReasonHref } from './accessDenied';
 
 describe('access denied notice', () => {
-  it('names what the page needs', () => {
-    expect(deniedHref('/skills', 'platform-admin')).toBe('/?denied=%2Fskills&need=platform-admin');
-    expect(deniedHref('/admin/baselines', 'org.baselines.read')).toContain(
-      'need=org.baselines.read'
-    );
-  });
-
   it('explains which page needs the platform admin role', () => {
     expect(deniedMessage('/admin/users', 'platform-admin')).toBe(
       'You need the platform admin role to open Users. Team and organization admin roles do not include this page. Ask a platform admin if you think you should have access.'
@@ -50,5 +43,27 @@ describe('access denied notice', () => {
 
   it('falls back to "this page" for a path no page claims', () => {
     expect(deniedMessage('/no/such/page', 'platform-admin')).toContain('to open this page.');
+  });
+});
+
+describe('accessRequirement', () => {
+  it('names the platform admin role and says team or org admin roles do not include it', () => {
+    const r = accessRequirement('platform-admin');
+    expect(r.needs).toBe('the platform admin role');
+    expect(r.note).toContain('Team and organization admin roles');
+    expect(r.ask).toContain('Ask a platform admin');
+  });
+
+  it('describes a capability by who holds it and what it allows', () => {
+    const r = accessRequirement('org.baselines.read');
+    expect(r.needs).toBe('to be a member of the organization or a platform admin');
+    expect(r.note).toBe("It lets a person: read the organization's human-error baselines.");
+    expect(r.ask).toBe(
+      'Ask an admin of your organization or a platform admin if you think you should have access.'
+    );
+  });
+
+  it('says a settings grant is what a settings page needs', () => {
+    expect(accessRequirement('settings-writer').needs).toContain('platform setting');
   });
 });
