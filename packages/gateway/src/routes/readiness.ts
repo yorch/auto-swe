@@ -81,8 +81,20 @@ export const readinessRoutes: FastifyPluginAsync = async (fastify) => {
     // them is left without a usable credential.
     const usedBy = new Map<string, Set<string>>();
     const uncovered = new Set<string>();
+    // A persona that inherits its model calls the provider of the agent it inherits from, so it
+    // counts here too; otherwise this card names fewer agents than the credential it rests on.
+    const globalByKey = new Map(globalAgents.map((a) => [a.key, a]));
+    const specOf = (agent: (typeof globalAgents)[number]): string | null => {
+      let source: (typeof globalAgents)[number] | undefined = agent;
+      const seen = new Set<string>();
+      while (source && !source.modelSpec && source.inheritsModelFrom && !seen.has(source.key)) {
+        seen.add(source.key);
+        source = globalByKey.get(source.inheritsModelFrom);
+      }
+      return source?.modelSpec ?? null;
+    };
     for (const agent of globalAgents) {
-      const provider = providerOf(agent.modelSpec);
+      const provider = providerOf(specOf(agent));
       if (provider) {
         usedBy.set(provider, (usedBy.get(provider) ?? new Set()).add(agent.key));
       }

@@ -174,6 +174,19 @@ describe('GET /readiness', () => {
     expect(data.providers.map((p: { provider: string }) => p.provider)).not.toContain('mistral');
   });
 
+  it('counts a persona that inherits its model under its parent provider', async () => {
+    const { app, prisma } = await buildApp();
+    prisma.agent.findMany.mockResolvedValue([
+      agentRow({ key: 'implementer', modelSpec: 'anthropic/claude-opus-5-5' }),
+      agentRow({ inheritsModelFrom: 'implementer', key: 'ciFixer', modelSpec: null }),
+      agentRow({ inheritsModelFrom: 'ciFixer', key: 'gateFixer', modelSpec: null }),
+    ]);
+    const { data } = (await app.inject({ headers: AUTH, method: 'GET', url: URL })).json();
+    expect(
+      data.providers.find((p: { provider: string }) => p.provider === 'anthropic').usedBy
+    ).toEqual(['ciFixer', 'gateFixer', 'implementer']);
+  });
+
   it('reports ready when everything is configured', async () => {
     const { app } = await buildApp();
     const res = await app.inject({ headers: AUTH, method: 'GET', url: URL });
