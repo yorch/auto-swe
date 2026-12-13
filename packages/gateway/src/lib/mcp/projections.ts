@@ -394,9 +394,18 @@ export const runOutput = z.object({
   workRequest: ticketRef,
 });
 
+/** An agent version's adversary pairing: the paired agent's key and its default review rounds. */
+const pairing = z.object({ key: z.string(), rounds: z.number().int().min(1).max(5) }).nullable();
+const restPairing = z
+  .object({ key: shortName(130), rounds: z.number().int().min(1).max(5) })
+  .nullable();
+
 export const agentsOutput = z.object({
   agents: z.array(
     z.object({
+      adversary: pairing.describe(
+        'The adversary paired with this agent (key, default rounds), or null when it has none.'
+      ),
       description: z.string().nullable(),
       key: z.string(),
       name: z.string(),
@@ -407,6 +416,7 @@ export const agentsOutput = z.object({
 export const restAgents = z.object({
   data: z.array(
     z.object({
+      adversary: restPairing.optional().default(null),
       description: shortName(300).nullable(),
       key: shortName(130),
       name: shortName(200),
@@ -580,9 +590,20 @@ export const submitOutput = z.object({
 });
 
 export const agentRunLimits = z.object({
+  adversary: z
+    .object({
+      key: z.string().min(1).max(130),
+      model: z.string().max(200).optional(),
+      rounds: z.number().int().min(1).max(5),
+    })
+    .nullable()
+    .optional()
+    .default(null)
+    .describe('The adversary the run uses: its agent key, optional model, and review rounds.'),
   deliver: z.enum(['none', 'draft_pr', 'branch']),
   maxSteps: z.number().int().positive(),
   maxWallClockSeconds: z.number().int().positive(),
+  model: z.string().max(200).optional().describe('The worker model the run uses, when overridden.'),
 });
 
 export const startAgentRunOutput = z.object({

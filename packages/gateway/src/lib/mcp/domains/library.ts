@@ -1,3 +1,4 @@
+import { ADVERSARY_DEFAULT_ROUNDS } from '@auto-swe/shared/lib/agentRun';
 import { z } from 'zod';
 import { shortName, timestamp } from '../projections.js';
 import { query, type ToolKit } from '../toolKit.js';
@@ -22,6 +23,8 @@ const owner = z.string().uuid().nullable().optional().default(null);
 const restAgents = z.object({
   data: z.array(
     z.object({
+      adversaryKey: shortName(130).nullable().optional().default(null),
+      adversaryRounds: z.number().int().min(1).max(5).nullable().optional().default(null),
       channelId: owner,
       createdAt: timestamp,
       id: z.string().uuid(),
@@ -78,6 +81,10 @@ const restSkills = z.object({
 const agentsOutput = z.object({
   agents: z.array(
     z.object({
+      adversary: z
+        .object({ key: z.string(), rounds: z.number().int() })
+        .nullable()
+        .describe('The paired adversary agent and its default review rounds, or null.'),
       channelId: z.string().uuid().nullable(),
       createdAt: z.string(),
       id: z.string().uuid(),
@@ -136,7 +143,7 @@ export const libraryDomain: McpDomain = {
       'list_agent_library',
       {
         description:
-          'List the agents in the library (latest version of each, or every version with `all`): id, key, name, scope, version, whether active and verified, and the model. Prompts, descriptions, tools and credentials are not returned.',
+          'List the agents in the library (latest version of each, or every version with `all`): id, key, name, scope, version, whether active and verified, the model, and the paired adversary (key and default rounds, or null). Prompts, descriptions, tools and credentials are not returned.',
         input: {
           all: z.boolean().optional().describe('Every version instead of the latest of each'),
           channelId: z.string().uuid().optional().describe('Only agents of this channel'),
@@ -169,6 +176,12 @@ export const libraryDomain: McpDomain = {
         return parsed.success
           ? {
               agents: parsed.data.data.map((a) => ({
+                adversary: a.adversaryKey
+                  ? {
+                      key: a.adversaryKey,
+                      rounds: a.adversaryRounds ?? ADVERSARY_DEFAULT_ROUNDS,
+                    }
+                  : null,
                 channelId: a.channelId,
                 createdAt: a.createdAt,
                 id: a.id,

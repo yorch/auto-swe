@@ -209,7 +209,7 @@ describe('the write tools', () => {
       },
     ]);
     expect(json.result.structuredContent).toEqual({
-      effective: { deliver: 'none', maxSteps: 50, maxWallClockSeconds: 1800 },
+      effective: { adversary: null, deliver: 'none', maxSteps: 50, maxWallClockSeconds: 1800 },
       status: 'started',
       workRequestId: WR_ID,
     });
@@ -221,6 +221,50 @@ describe('the write tools', () => {
       status: 'already_submitted',
       workRequestId: WR_ID,
     });
+  });
+
+  it('passes a model and adversary choice through and surfaces what took effect', async () => {
+    const s = await setup();
+    const effective = {
+      adversary: { key: 'reviewer', model: 'openai/gpt-6.1-sol', rounds: 1 },
+      deliver: 'none',
+      maxSteps: 50,
+      maxWallClockSeconds: 1800,
+      model: 'anthropic/claude-sonnet-5-5',
+    };
+    s.route.body = { data: { effective, workRequestId: WR_ID } };
+    const args = {
+      adversary: { model: 'openai/gpt-6.1-sol', rounds: 1 },
+      agent: 'implementer',
+      deliver: 'none',
+      idempotencyKey: KEY,
+      model: 'anthropic/claude-sonnet-5-5',
+      prompt: 'Task',
+      repoId: REPO_ID,
+    };
+    const { json } = await s.callTool(s.writeToken, 'start_agent_run', args);
+    expect(s.sent[0]?.body).toEqual({
+      adversary: args.adversary,
+      agent: 'implementer',
+      deliver: 'none',
+      model: args.model,
+      prompt: 'Task',
+      repoId: REPO_ID,
+    });
+    expect(json.result.structuredContent).toEqual({
+      effective,
+      status: 'started',
+      workRequestId: WR_ID,
+    });
+    for (const bad of [
+      { adversary: { rounds: 9 } },
+      { adversary: { extra: 1 } },
+      { model: 'nonsense' },
+    ]) {
+      const refused = await s.callTool(s.writeToken, 'start_agent_run', { ...args, ...bad });
+      expect(refused.json.result.isError).toBe(true);
+    }
+    expect(s.sent).toHaveLength(1);
   });
 
   it('never relays an agent-run delivery refusal message', async () => {

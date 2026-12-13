@@ -242,6 +242,7 @@ async function build(options: {
     '/api/v1/agent-runs/agents': () => ({
       data: [
         {
+          adversary: { key: 'reviewer', rounds: 2, systemPrompt: INJECTION },
           description: 'A\u200b short\n description',
           key: 'implementer',
           name: 'Implementer',
@@ -540,6 +541,7 @@ describe('the read tools', () => {
     expect(json.result.structuredContent).toEqual({
       agents: [
         {
+          adversary: { key: 'reviewer', rounds: 2 },
           description: 'A short  description',
           key: 'implementer',
           name: 'Implementer',
