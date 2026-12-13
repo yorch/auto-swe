@@ -3174,11 +3174,16 @@ security events reach the team. A team already at its cap stops those runs at th
 (`BUDGET_EXCEEDED`; a run that completed some cases ends partial with `partial.reason`
 `team_budget`). Runs already going keep their previous owner. A `POST /api/v1/platform/evals` with
 `scope: "TEAM"` and no `teamId` now answers `400 DATASET_TEAM_REQUIRED` instead of creating a TEAM
-dataset with no team.
+dataset with no team. The nightly regression schedule now runs only a GLOBAL dataset with its
+configured slug (the oldest, if several share it); before, it took any dataset with that slug, in no
+set order. A schedule whose slug names only a TEAM or ORGANIZATION dataset now does nothing on each
+fire. A dataset whose team is later deactivated is charged to nobody.
 
 **Actions.** Before giving a dataset a team, check that team's cap leaves room for the benchmark (the
 team's budget page, `GET /api/v1/teams/:id/budget`), or leave the dataset platform-wide. A client
-that created TEAM datasets with no team sends a `teamId`, or creates them GLOBAL.
+that created TEAM datasets with no team sends a `teamId`, or creates them GLOBAL. Check that the
+slug at `/admin/workflow-defaults` → nightly regression names a GLOBAL dataset
+(`GET /api/v1/platform/evals` shows each dataset's scope).
 
 **Verify.** `GET /api/v1/platform/evals` lists `teamId: null` for every existing dataset. After
 giving a dataset a team and running it, `GET /api/v1/teams/<id>/budget` includes the run's spend.

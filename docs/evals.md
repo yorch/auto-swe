@@ -188,7 +188,16 @@ the dataset page's **Team** picker offer every team. The team must exist and be 
 (`TEAM_NOT_FOUND`, `TEAM_INACTIVE`); a team with a scope other than `TEAM` is refused
 (`DATASET_SCOPE_MISMATCH`), and so is a `TEAM` scope with no team (`DATASET_TEAM_REQUIRED`). A
 dataset that reads another team's repository's setup secrets cannot move to a new team until the
-link is cleared (`REPO_NOT_IN_DATASET_TEAM`). Each change is audited. The dataset list and detail
+link is cleared (`REPO_NOT_IN_DATASET_TEAM`), and one that reads any repository's setup secrets
+cannot become platform-wide (`DATASET_SETUP_SECRETS_LINKED`): a GLOBAL dataset is linked only from
+the platform page, so the repository's team could no longer see or clear the link. Lessons travel
+with the dataset, so a dataset whose corpus was imported from repository memory moves only to the
+team owning every source repository; one whose source lesson or repository is gone does not move
+until its corpus is replaced (`LESSONS_NOT_IN_DATASET_TEAM`). A TEAM dataset likewise imports
+lessons only from its own team's repositories (`REPO_NOT_IN_DATASET_TEAM`). A TEAM dataset created
+with no team becomes GLOBAL when its team is cleared. The edit, the platform setup-secrets link and
+the repository panel's link each write only if the dataset still has the team, scope and link they
+checked; one that changed in between answers `409 DATASET_CHANGED`. Each change is audited. The dataset list and detail
 (`GET /api/v1/platform/evals`, `GET …/:id`) carry `teamId` and `teamName`; they are platform-only
 like the rest of the eval API, so a team member reads no dataset there, and a dataset's existence is
 not shown to another team. A team's own admins see its TEAM datasets only in its repositories'
@@ -201,7 +210,11 @@ organization's, and the call is held to the team's monthly USD cap and the organ
 already at its cap stops its dataset's runs at their next model call with a non-retryable
 `BUDGET_EXCEEDED`: before any case completed the run fails, after one it ends partial with
 `partial.reason` `team_budget` (below). No launch check refuses the run first. A platform-wide
-dataset is charged to no team and held to no team cap. The harness reads the dataset's team once,
+dataset is charged to no team and held to no team cap, and so is a dataset whose team was
+deactivated after it was given one: a retired team is charged nothing, and neither is its
+organization. Embedding the lesson corpus (`replaceEvalLessons`) is charged to the same owner. The
+nightly regression run picks only a GLOBAL dataset with the configured slug (the oldest, when
+several share it), so it never charges a team. The harness reads the dataset's team once,
 when its activity starts, so changing a dataset's team moves only runs whose harness starts
 afterwards; a run already going keeps the owner and the attributed team it read.
 
@@ -307,7 +320,9 @@ restarts like any other run.
 ## 4. Scheduling and canary
 
 **Nightly regression.** `ScheduledEvalWorkflow` runs on a Temporal Schedule configured per
-deployment at `/admin/workflow-defaults`.
+deployment at `/admin/workflow-defaults`. It runs the GLOBAL dataset with the configured slug, the
+oldest when several share it; a team's or organization's dataset with that slug is never picked, and
+a slug no GLOBAL dataset has makes the fire a no-op.
 
 **Golden-set re-validation.** `ScheduledRevalidationWorkflow` fans out over datasets due for
 re-validation and quarantines cases that have gone stale, so the benchmark does not silently decay
@@ -479,6 +494,9 @@ CLI equivalents are `--candidate-memory=on` and `--against-memory=off` on `evals
 - **Only a platform admin authors or reads datasets.** A dataset can belong to a team, but every
   eval route needs `platform.catalog.manage`, so a team's own members cannot create, edit, list or
   run their team's datasets; they see its runs only through the Governance tab and the spend.
+- **A lesson import is not conditional on the dataset's team.** The import route checks a TEAM
+  dataset's team and then starts the corpus replacement on Temporal; a team change committed between
+  the two leaves another team's lessons in the moved dataset. Both are platform-admin actions.
 - **A team dataset's runs are not refused at launch.** `POST /api/v1/platform/evals/runs` and the
   scheduled regression run check no budget; a team at its cap stops them at their first model call.
 - **Historical replay is not built.** Replaying real production tickets against their original
