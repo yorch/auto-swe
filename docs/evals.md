@@ -169,7 +169,9 @@ the dataset (below), audited; a team admin also needs `team.repos.eval-link` on 
 team, as the repository's own panel asks); every case's setup — the candidate's workspace, the flake screen and re-validation —
 then reads the setup secrets that repository holds. A TEAM dataset may only name a repository of
 its own team, and an ORGANIZATION dataset one of a team in its organization; the platform route
-refuses others (`REPO_NOT_IN_DATASET_TEAM`, `REPO_NOT_IN_DATASET_ORG`). From a repository's
+refuses others (`REPO_NOT_IN_DATASET_TEAM`, `REPO_NOT_IN_DATASET_ORG`). A team admin gets
+`REPO_NOT_IN_DATASET_TEAM` for a repository that does not exist too, so the answer never says
+whether another team's repository does; a platform admin gets `404 REPO_NOT_FOUND` for it. From a repository's
 **Eval datasets using these secrets** panel, next to its setup secrets, a team admin links or
 unlinks the team's datasets and an organization `ADMIN` of the team's organization links or unlinks the
 organization's datasets; a platform ADMIN sees both

@@ -1171,6 +1171,19 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
           select: { team: { select: { orgId: true } }, teamId: true, type: true },
           where: { id: connectionId },
         });
+        const outsideTeam = repo?.type !== 'git_repo' || repo.teamId !== ds.teamId;
+        // Anyone but a platform admin manages only TEAM datasets, and is answered alike for a
+        // missing repository and another team's, so the answer says nothing about whether a
+        // repository outside their team exists. A platform admin, who reaches every repository,
+        // is told which.
+        if (!platform && outsideTeam) {
+          return sendError(
+            reply,
+            400,
+            'REPO_NOT_IN_DATASET_TEAM',
+            "A team dataset can only use a repository of the dataset's team"
+          );
+        }
         if (repo?.type !== 'git_repo') {
           return sendError(reply, 404, 'REPO_NOT_FOUND', 'Repository not found');
         }
@@ -1739,11 +1752,6 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
     { onRequest: managing, schema: { body: StartRunBody } },
     async (request, reply) => {
       const { baselineRef, candidateRef, datasetId } = request.body;
-      // Refuse before any row exists: with no Temporal there is nothing to start,
-      // and a FAILED row plus a FAILED metric would record an outage as an eval result.
-      if (!temporalConnected(fastify)) {
-        return sendTemporalUnavailable(reply);
-      }
       const baselineRuntime = request.body.baselineRuntime ?? null;
       const candidateRuntime = request.body.candidateRuntime ?? null;
       const ds = await fastify.prisma.evalDataset.findUnique({
@@ -1766,6 +1774,12 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       }
       if (!ds) {
         return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
+      }
+      // After the permission check, so the answer to a caller who may not launch says nothing
+      // about Temporal; before any row exists, since with no Temporal there is nothing to start,
+      // and a FAILED row plus a FAILED metric would record an outage as an eval result.
+      if (!temporalConnected(fastify)) {
+        return sendTemporalUnavailable(reply);
       }
       const corpus = await fastify.prisma.evalLesson.findMany({
         select: { content: true, failureType: true },

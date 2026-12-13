@@ -2504,6 +2504,32 @@ describe('team access to eval datasets', () => {
       });
     });
 
+    it.each([
+      ['memberA', 403],
+      ['memberB', 404],
+      ['outsider', 404],
+    ] as const)(
+      "answers %s's launch with %i before saying anything about Temporal",
+      async (caller, status) => {
+        const standing = emptyStanding();
+        if (caller === 'memberA') {
+          setTeam(standing, A, { role: 'MEMBER' });
+        } else {
+          setTeam(standing, A);
+          setTeam(standing, B, caller === 'memberB' ? { role: 'MEMBER' } : {});
+        }
+        const built = await buildApp('ENGINEER', async () => {}, 'connecting', standing);
+        built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+        const res = await send(built, 'POST', '/evals/runs', {
+          baselineRef: 'a',
+          candidateRef: 'b',
+          datasetId: DS,
+        });
+        expect(res.statusCode).toBe(status);
+        expect(built.prisma.evalRun.create).not.toHaveBeenCalled();
+      }
+    );
+
     it("lets a team admin re-check, edit the corpus of and launch their team's dataset", async () => {
       const built = await app('managerA');
       built.prisma.evalDataset.findUnique.mockResolvedValue(
@@ -2678,6 +2704,25 @@ describe('team access to eval datasets', () => {
         expect(res.json().error.code).toBe('REPO_NOT_IN_DATASET_TEAM');
         expect(built.replaceEvalLessons).not.toHaveBeenCalled();
       });
+
+      it.each([
+        ['missing', null],
+        ["another team's", { teamId: B, type: 'git_repo' }],
+        ['non-repository', { teamId: A, type: 'jira' }],
+      ] as const)(
+        'answers a team admin linking a %s repository like any other outside the team',
+        async (_n, repo) => {
+          const built = await app('managerA');
+          built.prisma.evalDataset.findUnique.mockResolvedValue(dataset());
+          built.prisma.connection.findUnique.mockResolvedValue(repo);
+          const res = await send(built, 'PUT', `/evals/${DS}/setup-secrets-repository`, {
+            connectionId: REPO,
+          });
+          expect(res.statusCode).toBe(400);
+          expect(res.json().error.code).toBe('REPO_NOT_IN_DATASET_TEAM');
+          expect(built.prisma.evalDataset.updateMany).not.toHaveBeenCalled();
+        }
+      );
 
       it("lets a team admin link their team's repository's setup secrets, and no other", async () => {
         const built = await app('managerA');
