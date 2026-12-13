@@ -331,7 +331,7 @@ _Generated from `packages/shared/src/permissions/catalog/` by `scripts/gen-permi
 | `team.sandbox-policy.manage` | team | sensitive | — | — | yes | yes | Set a team's shell image allowlist and egress allowlist. Platform admin only. |
 | `team.sandbox-policy.read` | team | read | MEMBER | — | yes | no | Read a team's shell image allowlist and egress allowlist. |
 | `team.secrets.manage` | team | sensitive | ADMIN | — | yes | yes | Create, rotate and delete a team's secrets. |
-| `team.security-events.read` | team | read | LEAD | — | yes | no | Read the security events of a team's runs: scanner blocks and warnings, suspicious input and output, memory refusals. |
+| `team.security-events.read` | team | read | LEAD | — | yes | no | Read the security events of a team's runs and of the runless work attributed to it: scanner blocks and warnings, suspicious input and output, memory refusals. |
 | `team.service-principals.manage` | team | sensitive | LEAD | — | yes | yes | Create service principals and mint, rotate and revoke their tokens. |
 | `team.settings.manage` | team | governance | LEAD | ADMIN | yes | yes | Change a team's name, description and settings. |
 | `team.skills.assign` | team | operation | ADMIN | — | yes | yes | Assign skills to a team’s agents. |

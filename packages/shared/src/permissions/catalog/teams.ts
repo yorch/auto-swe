@@ -147,7 +147,7 @@ export const teamCapabilities = defineCapabilities({
   'team.security-events.read': {
     class: 'read',
     description:
-      "Read the security events of a team's runs: scanner blocks and warnings, suspicious input and output, memory refusals.",
+      "Read the security events of a team's runs and of the runless work attributed to it: scanner blocks and warnings, suspicious input and output, memory refusals.",
     scope: 'team',
     team: 'LEAD',
   },

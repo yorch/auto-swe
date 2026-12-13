@@ -100,8 +100,8 @@ function toPolicyDto(row: PolicyRow): z.infer<typeof TeamPolicySchema> {
 
 /**
  * A team's governance, read-only: the autonomy policies that govern its runs, the decisions they
- * recorded, and the security events of its runs. Changing a policy stays on the platform routes
- * (`platform.catalog.manage`); nothing here writes.
+ * recorded, and the security events of its runs and of the runless work attributed to it. Changing
+ * a policy stays on the platform routes (`platform.catalog.manage`); nothing here writes.
  *
  * A run belongs to a team here by its attribution (`runMetricsTeamScope`): one team per run, the
  * same team the run's spend counts against. The run list's broader scope, which adds repositories
@@ -244,9 +244,11 @@ export const teamGovernanceRoutes: FastifyPluginAsync = async (fastify) => {
     async (request) => {
       const user = requireUser(request);
       const teamId = request.params.id;
-      // The team's runs, as the caller may see them, and the offline eval runs attributed to it.
-      // An eval run keeps no WorkflowRun, so its rows reach the team through `evalRun`, and only
-      // a runless row can: a row with a run is the run's, never an eval's.
+      // The team's runs, as the caller may see them, and the runless work attributed to it. A
+      // workflow that keeps no WorkflowRun reaches the team through its own row: an offline eval
+      // through `evalRun.attributedTeamId`, any other runless work (the in-app assistant, workflow
+      // authoring, dependency inference, …) through `AgentTrace.attributedTeamId`, stamped when
+      // the row was written. Only a runless row can: a row with a run is the run's.
       const scope: Prisma.AgentTraceWhereInput = {
         OR: [
           {
@@ -258,11 +260,12 @@ export const teamGovernanceRoutes: FastifyPluginAsync = async (fastify) => {
             },
           },
           { evalRun: { attributedTeamId: teamId }, runId: null },
+          { attributedTeamId: teamId, runId: null },
         ],
       };
       return listSecurityEvents(fastify.prisma, request.query, {
         reason:
-          'a team’s security feed is narrowed to its runs through run.attributedTeamId and its eval runs through evalRun.attributedTeamId',
+          'a team’s security feed is narrowed to its runs through run.attributedTeamId, its eval runs through evalRun.attributedTeamId and its other runless rows through attributedTeamId',
         scope,
       });
     }

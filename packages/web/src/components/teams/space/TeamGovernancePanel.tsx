@@ -231,7 +231,7 @@ function SecurityEventsSection({ team }: { team: TeamRef }) {
   return (
     <Card data-testid="governance-security-events">
       <CardHeader className="mb-2">
-        <CardTitle hint="Scanner blocks and warnings on this team’s runs, newest first.">
+        <CardTitle hint="Scanner blocks and warnings on this team’s runs and on work attributed to it without a run (eval runs, the assistant, workflow authoring), newest first.">
           Security events
         </CardTitle>
       </CardHeader>
@@ -244,8 +244,8 @@ function SecurityEventsSection({ team }: { team: TeamRef }) {
         onRetry={() => void refetch()}
       >
         <SecurityEventList
-          emptyHint="An event appears when a scanner blocks or flags something a run of this team did."
-          emptyMessage="No security events on this team’s runs"
+          emptyHint="An event appears when a scanner blocks or flags something a run of this team, or work attributed to it, did."
+          emptyMessage="No security events for this team"
           events={rows}
           showRunLink
         />
@@ -269,8 +269,8 @@ function SecurityEventsSection({ team }: { team: TeamRef }) {
 
 /**
  * A team's governance, read-only: the autonomy policy its runs are held to, the decisions it
- * recorded, and the security events of its runs. Each section shows only for someone the server
- * says may read it; editing a policy is a platform admin's, on the admin pages.
+ * recorded, and the security events of its runs and runless work. Each section shows only for
+ * someone the server says may read it; editing a policy is a platform admin's, on the admin pages.
  */
 export function TeamGovernancePanel({ team }: { team: TeamRef }) {
   const scope = { orgId: team.orgId ?? undefined, teamId: team.id };

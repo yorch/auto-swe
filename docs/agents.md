@@ -435,8 +435,13 @@ lists one team's, for whoever holds `team.security-events.read` on it (a team `L
 a platform admin), on the team page's Governance tab. It takes the same `type`, `runId`, `since`,
 `until`, `limit` and `offset` parameters and the same type predicates (`listSecurityEvents` in
 `routes/securityEvents.ts`), narrowed to traces of runs attributed to the team
-(`WorkflowRun.attributedTeamId`) that the caller can also see. A trace with no run, such as one from
-an eval or workflow authoring, is not listed there, and the team view has no per-type summary.
+(`WorkflowRun.attributedTeamId`) that the caller can also see, plus the traces with no run that are
+attributed to the team: an offline eval run's through `EvalRun.attributedTeamId`, and other runless
+work (the in-app assistant, workflow authoring, dependency inference and the rest) through
+`AgentTrace.attributedTeamId`, which the worker stamps when it writes the row
+([autonomy-policies.md §6.1](./autonomy-policies.md#61-a-teams-read-only-view) lists each source and
+its rule). A runless trace with no attributed team is listed only in the platform feed, and the team
+view has no per-type summary.
 
 **Trying a scanner pattern.** The pattern editor at `/admin/scanner` has a "Try this pattern" area
 backed by `POST /api/v1/platform/scanner-patterns/test` (ADMIN). The body is `{ pattern, flags?,
@@ -2093,6 +2098,13 @@ when only the team has a USD cap an assistant model with no catalog price is ref
 only and are not gated by any team cap.
 Resolution never fails an activity; a lookup that
 fails attributes the row to nobody.
+
+A runless row also carries a separate governance team, `attributedTeamId`, which places its security
+events on a team's Governance tab ([autonomy-policies.md §6.1](./autonomy-policies.md#61-a-teams-read-only-view)).
+The activity names it with `withTraceTeam` (`lib/traceTeam.ts`) beside its spend owner, and the two
+are decided apart: the in-app assistant's governance team is the user's one active team whatever
+organizations they belong to, and nothing that counts spend — caps, budgets, billing, the usage
+report — reads it. A row with a run never carries it.
 
 With these columns `AgentTrace` is a tenant-scoped model for the `tenantGuard`: a mass query on it
 carries a `teamId`/`orgId` predicate or declares itself with `runUnscoped`.
