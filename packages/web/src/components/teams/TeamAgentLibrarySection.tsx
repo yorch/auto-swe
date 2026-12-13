@@ -127,6 +127,7 @@ export function TeamAgentLibrarySection({ teamId }: { teamId: string }) {
     (saveWarnings.scanWarnings?.length ?? 0) > 0 ||
     (saveWarnings.catalogWarnings?.length ?? 0) > 0 ||
     (saveWarnings.credentialWarnings?.length ?? 0) > 0 ||
+    (saveWarnings.pairingWarnings?.length ?? 0) > 0 ||
     (saveWarnings.runtimeWarnings?.length ?? 0) > 0 ||
     (saveWarnings.profileNotes?.length ?? 0) > 0 ||
     (saveWarnings.profileCarried?.length ?? 0) > 0;
@@ -230,6 +231,7 @@ export function TeamAgentLibrarySection({ teamId }: { teamId: string }) {
           <ModelSaveWarnings
             catalogWarnings={saveWarnings.catalogWarnings}
             credentialWarnings={saveWarnings.credentialWarnings}
+            pairingWarnings={saveWarnings.pairingWarnings}
             runtimeWarnings={saveWarnings.runtimeWarnings}
           />
         </div>

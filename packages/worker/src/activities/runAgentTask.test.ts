@@ -178,6 +178,7 @@ vi.mock('../lib/egressWiring.js', async (importOriginal) => ({
   resolveRunEgressPolicy: vi.fn(async () => egressPolicy.value),
 }));
 vi.mock('../lib/activityContext.js', () => ({
+  currentTemporalRunId: vi.fn(() => 'temporal-run-1'),
   currentWorkflowId: vi.fn(() => 'wf-1'),
   currentWorkflowRunId: vi.fn(async () => 'run-1'),
   persistActivityTrace: m.persist,
@@ -1297,10 +1298,16 @@ describe('delivery: trust boundary and gate-before-push', () => {
         status: 'OPEN',
         templateId: 'template-1',
         templateVersion: 2,
+        temporalRunId: 'temporal-run-1',
         title: '[auto-swe] agent run: fix the typo',
         workflowId: 'ledger-1',
       },
     });
+  });
+
+  it('names the execution that produced it in the result, for a stored fix to match', async () => {
+    const r = await runAgentTask({ request: deliver('draft_pr') });
+    expect(r).toMatchObject({ executionRunId: 'temporal-run-1' });
   });
 
   it("resolves the PR title at the repository's scope but the titler at global and organization", async () => {

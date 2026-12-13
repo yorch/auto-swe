@@ -185,6 +185,7 @@ vi.mock('../lib/egressWiring.js', async (importOriginal) => ({
   resolveRunEgressPolicy: vi.fn(async () => egressPolicy.value),
 }));
 vi.mock('../lib/activityContext.js', () => ({
+  currentTemporalRunId: vi.fn(() => 'temporal-run-1'),
   currentWorkflowId: vi.fn(() => 'wf-1'),
   currentWorkflowRunId: vi.fn(async () => 'run-1'),
   persistActivityTrace: m.persist,
@@ -542,10 +543,20 @@ describe('the adversary loop', () => {
     }
     expect(r.adversary).toEqual({
       agentKey: 'adversarialReviewer',
-      findings: [LOW],
+      findings: [{ ...LOW, id: 'f1-1', isNew: true }],
       modelSpec: 'anthropic/adv-default',
+      rounds: [
+        {
+          blocking: 0,
+          counts: { CRITICAL: 0, HIGH: 0, LOW: 1, MEDIUM: 0 },
+          modelApproved: true,
+          round: 1,
+        },
+      ],
       roundsAllowed: 2,
       roundsRun: 1,
+      // Both models are Anthropic's: the outcome says the review is same-family.
+      sameFamily: true,
       status: 'approved',
       summary: 'looked at it',
       workerModelSpec: 'anthropic/x',
@@ -566,7 +577,10 @@ describe('the adversary loop', () => {
   });
 
   it('decides approval itself: a HIGH finding is not approved whatever the model says, and the worker revises', async () => {
-    m.verdicts = [verdict(true, [HIGH]), verdict(true, [])];
+    m.verdicts = [
+      verdict(true, [HIGH]),
+      { ...verdict(true, []), rulings: [{ id: 'f1-1', reason: null, ruling: 'fixed' }] },
+    ];
     workerTurns = [
       { costUsd: 0.5, stepCount: 4, text: 'first try' },
       { costUsd: 0.5, stepCount: 3, text: 'second try' },
@@ -578,10 +592,12 @@ describe('the adversary loop', () => {
     const revision = worker[1]?.[1] ?? '';
     expect(revision.startsWith('fix the typo')).toBe(true);
     expect(revision).toContain('<adversary_findings>');
-    expect(revision).toContain('[HIGH] src/auth.ts: Missing authorization check');
+    expect(revision).toContain('[f1-1] [HIGH] src/auth.ts: Missing authorization check');
     expect(revision).toContain('</adversary_findings>');
-    // The second review reads the second attempt.
+    // The second review reads the second attempt, and is asked to rule on what it carried.
     expect(adversaryCalls()[1]?.[1]).toContain('second try');
+    expect(adversaryCalls()[1]?.[1]).toContain('<untrusted_previous_findings>');
+    expect(adversaryCalls()[1]?.[1]).toContain('[f1-1] [HIGH] src/auth.ts');
     expect(r).toMatchObject({
       adversary: { findings: [], roundsRun: 2, status: 'approved' },
       steps: 7,
@@ -590,16 +606,76 @@ describe('the adversary loop', () => {
   });
 
   it('leaves a finding the injection screen refuses out of the revision prompt', async () => {
-    m.verdicts = [verdict(false, [HIGH, LOW]), verdict(true)];
-    m.screened = new Set([0]);
+    const CRITICAL = { ...HIGH, severity: 'CRITICAL', title: 'Secret logged' };
+    m.verdicts = [
+      verdict(false, [HIGH, CRITICAL, LOW]),
+      {
+        ...verdict(true),
+        rulings: [
+          { id: 'f1-1', ruling: 'fixed' },
+          { id: 'f1-2', ruling: 'fixed' },
+        ],
+      },
+    ];
+    // The revision carries the blocking findings only, most severe first: CRITICAL, then HIGH.
+    m.screened = new Set([1]);
     await runAgentTask({ request: withAdversary() });
     const revision = workerCalls()[1]?.[1] ?? '';
     expect(revision).not.toContain('Missing authorization');
-    expect(revision).toContain('Stale comment');
+    expect(revision).toContain('Secret logged');
+    // MEDIUM and LOW findings never go back to the worker.
+    expect(revision).not.toContain('Stale comment');
+  });
+
+  it('revises only for CRITICAL or HIGH: a review with only LOW findings approves, whatever the model says', async () => {
+    m.verdicts = [verdict(false, [LOW])];
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(workerCalls()).toHaveLength(1);
+    expect(r.adversary).toMatchObject({
+      rounds: [{ blocking: 0, modelApproved: false, round: 1 }],
+      status: 'approved',
+    });
+  });
+
+  it('keeps a carried finding with no ruling as not fixed, and drops one withdrawn with a reason', async () => {
+    m.adversaryRounds = 3;
+    const OTHER = { ...HIGH, path: 'src/b.ts', title: 'Unbounded loop' };
+    m.verdicts = [
+      verdict(false, [HIGH, OTHER]),
+      // f1-1 has no ruling (not fixed); f1-2 is withdrawn with a reason.
+      {
+        ...verdict(true),
+        rulings: [{ id: 'f1-2', reason: 'the loop is bounded', ruling: 'withdrawn' }],
+      },
+      { ...verdict(true), rulings: [{ id: 'f1-1', ruling: 'fixed' }] },
+    ];
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(workerCalls()).toHaveLength(3);
+    const third = workerCalls()[2]?.[1] ?? '';
+    expect(third).toContain('[f1-1]');
+    expect(third).not.toContain('Unbounded loop');
+    expect(r.adversary).toMatchObject({ roundsRun: 3, status: 'approved' });
+    expect(r.adversary?.rounds?.[1]).toMatchObject({ blocking: 1, round: 2 });
+  });
+
+  it('withdraws only with a reason: a withdrawal without one counts as not fixed', async () => {
+    m.verdicts = [
+      verdict(false, [HIGH]),
+      { ...verdict(true), rulings: [{ id: 'f1-1', ruling: 'withdrawn' }] },
+    ];
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(r.adversary).toMatchObject({
+      findings: [{ id: 'f1-1', isNew: false, severity: 'HIGH' }],
+      rulings: [{ id: 'f1-1', ruling: 'not_fixed' }],
+      status: 'not_approved',
+    });
   });
 
   it('delivers anyway after the last review, flagged not approved in the result and the PR body', async () => {
-    m.verdicts = [verdict(false, [HIGH]), verdict(false, [HIGH, LOW], 'still broken')];
+    m.verdicts = [
+      verdict(false, [HIGH]),
+      { ...verdict(false, [LOW], 'still broken'), rulings: [{ id: 'f1-1', ruling: 'not_fixed' }] },
+    ];
     const r = await runAgentTask({ request: withAdversary({ deliver: 'draft_pr' }) });
 
     expect(workerCalls()).toHaveLength(2);
@@ -618,7 +694,8 @@ describe('the adversary loop', () => {
     const body = String((m.createPr.mock.calls[0]?.[0] as { body?: string } | undefined)?.body);
     expect(body).toContain('### Adversarial review');
     expect(body).toContain('**Not approved** after 2 of 2 reviews by `anthropic/adv-default`');
-    expect(body).toContain('- **HIGH** `src/auth.ts`: Missing authorization check');
+    expect(body).toContain('- **HIGH** `f1-1` `src/auth.ts`: Missing authorization check');
+    expect(body).toContain('_(not fixed since an earlier review)_');
     // Mentions in a finding never notify anyone.
     expect(body).not.toMatch(/@octo-org/);
     expect(body).toContain('@​octo-org/admins');
@@ -898,7 +975,8 @@ describe('pausing in a revision round', () => {
   });
 
   it('resumes in that round: the findings and the answers in the first turn, and the reviews counted', async () => {
-    m.verdicts = [verdict(true)];
+    // A state saved before findings had ids: the carried finding is named f1-1 for the ruling.
+    m.verdicts = [{ ...verdict(true), rulings: [{ id: 'f1-1', ruling: 'fixed' }] }];
     const r = await runAgentTask({
       allowPause: true,
       request: withAdversary(),
@@ -1017,6 +1095,24 @@ describe('a diff too large for one review', () => {
     expect(body).toContain(
       '**Approved** in review 1 of 1, by `anthropic/adv-default`. Reviewed in 2 parts (+ a cross-part pass): no single review call saw the whole diff.'
     );
+  });
+
+  it('takes a ruling only from the call that was sent the finding', async () => {
+    m.adversaryRounds = 2;
+    const ON_A = { ...HIGH, path: 'a.ts' };
+    m.verdicts = [
+      verdict(false, [ON_A]),
+      verdict(true),
+      verdict(true),
+      // Round 2: the part holding a.ts rules it fixed; the other part and the cross-part pass,
+      // never sent it, claim it is not fixed. Their rulings are dropped.
+      { ...verdict(true), rulings: [{ id: 'f1-1', ruling: 'fixed' }] },
+      { ...verdict(true), rulings: [{ id: 'f1-1', ruling: 'not_fixed' }] },
+      { ...verdict(true), rulings: [{ id: 'f1-1', ruling: 'not_fixed' }] },
+    ];
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(r.adversary).toMatchObject({ roundsRun: 2, status: 'approved' });
+    expect(r.adversary?.rulings).toEqual([{ id: 'f1-1', ruling: 'fixed' }]);
   });
 
   it('is not approved when the cross-part pass finds a HIGH problem across parts', async () => {
@@ -1740,5 +1836,174 @@ describe('a follow-up resolves the Agent rows its original run recorded', () => 
     for (const call of vi.mocked(resolveAgent).mock.calls) {
       expect(call[1]).not.toHaveProperty('agentRowIds');
     }
+  });
+  it('resolves every recorded row by id, and records a parent whose recorded row no longer resolves', async () => {
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: {},
+      sourceResolutions: {
+        ...recorded,
+        writerParent: { id: 'parent-old', scope: 'GLOBAL', version: 4 },
+      },
+    });
+    byRow();
+    const rowResolver = vi.mocked(resolveAgent).getMockImplementation() as typeof resolveAgent;
+    vi.mocked(resolveAgent).mockImplementation((async (
+      key: string,
+      ctx?: Parameters<typeof resolveAgent>[1]
+    ) => {
+      const r = await rowResolver(key, ctx);
+      return key === 'contentWriter'
+        ? {
+            ...r,
+            modelChain: [{ id: 'parent-new', key: 'writerParent', scope: 'GLOBAL', version: 6 }],
+          }
+        : r;
+    }) as never);
+    const r = await runAgentTask({ request: fix() });
+    expect(ctxOf('contentWriter')[0]).toMatchObject({
+      agentRowIds: {
+        adversarialReviewer: 'adv-new',
+        contentWriter: 'org-row',
+        writerParent: 'parent-old',
+      },
+    });
+    expect(ctxOf('adversarialReviewer')[0]).toMatchObject({
+      agentRowIds: { adversarialReviewer: 'adv-new', writerParent: 'parent-old' },
+    });
+    expect(r.adversary?.versionFallbacks).toEqual([
+      {
+        inheritedBy: 'contentWriter',
+        key: 'writerParent',
+        requested: 4,
+        resolved: 6,
+        side: 'worker',
+      },
+    ]);
+    const body = (await import('./agentRunAdversary.js')).adversaryPrSection(r.adversary as never);
+    expect(body).toContain(
+      'Version 4 of `writerParent` (the worker agent `contentWriter` inherits its model from it), which the original run used, no longer resolves, so version 6 ran instead.'
+    );
+  });
+
+  it('resolves through the pins when the record is another execution’s, and records it on each side', async () => {
+    m.adversaryKey = 'adversarialReviewer';
+    m.adversaryRounds = 1;
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: { contentWriter: 3 },
+      sourceResolutions: {},
+      sourceRunPins: {
+        pinFallbacks: [{ pins: 'agentRuntimes', reason: 'execution_mismatch' }],
+        resolutionsMismatch: true,
+      },
+      sourceVersion: 3,
+    });
+    const r = await runAgentTask({ request: fix() });
+    expect(ctxOf('contentWriter')[0]).not.toHaveProperty('agentRowIds');
+    expect(ctxOf('contentWriter')[0]).toMatchObject({ agentVersions: { contentWriter: 3 } });
+    expect(r.adversary?.versionFallbacks).toEqual([
+      {
+        key: 'contentWriter',
+        reason: 'execution_mismatch',
+        resolved: expect.any(Number),
+        side: 'worker',
+      },
+      {
+        key: 'adversarialReviewer',
+        reason: 'execution_mismatch',
+        resolved: expect.any(Number),
+        side: 'adversary',
+      },
+    ]);
+    expect(eventsNamed('agent_run.pin_fallback').map((e) => e.outputJson)).toEqual([
+      { pins: 'agentRuntimes', reason: 'execution_mismatch' },
+    ]);
+    const body = (await import('./agentRunAdversary.js')).adversaryPrSection(r.adversary as never);
+    expect(body).toContain('belongs to another execution of its workflow');
+  });
+
+  it('runs on the original execution’s runtimes and plugin versions', async () => {
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: {},
+      sourceResolutions: recorded,
+      sourceRunPins: {
+        agentRuntimes: { contentWriter: 'mastra' },
+        harnessProfileVersions: { lint: 3 },
+        pinFallbacks: [],
+        resolutionsMismatch: false,
+      },
+    });
+    byRow();
+    await runAgentTask({ request: fix() });
+    const args = m.profileFor.mock.calls[0]?.[0] as { ctx: Record<string, unknown> };
+    expect(args.ctx).toMatchObject({
+      agentRowIds: { contentWriter: 'org-row' },
+      agentRuntimes: { contentWriter: 'mastra' },
+      harnessProfileVersions: { lint: 3 },
+    });
+    expect(eventsNamed('agent_run.pin_fallback')).toEqual([]);
+  });
+
+  it('does not reproduce the runtimes and plugins of a worker row that fell back, and records it', async () => {
+    m.adversaryKey = 'adversarialReviewer';
+    m.adversaryRounds = 1;
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: {},
+      sourceResolutions: recorded,
+      sourceRunPins: {
+        agentRuntimes: { contentWriter: 'claude-code' },
+        harnessProfileVersions: { lint: 3 },
+        pinFallbacks: [],
+        resolutionsMismatch: false,
+      },
+    });
+    // Neither recorded row resolves: the cascade answers at version 7.
+    vi.mocked(resolveAgent).mockImplementation((async (key: string) => ({
+      ...(await defaultResolveAgent(key)),
+      version: 7,
+    })) as never);
+    await runAgentTask({ request: fix() });
+    const args = m.profileFor.mock.calls[0]?.[0] as { ctx: Record<string, unknown> };
+    expect(args.ctx).not.toHaveProperty('agentRuntimes');
+    expect(args.ctx).not.toHaveProperty('harnessProfileVersions');
+    expect(eventsNamed('agent_run.pin_fallback').map((e) => e.outputJson)).toEqual([
+      { pins: 'agentRuntimes', reason: 'version_fallback' },
+      { pins: 'harnessProfileVersions', reason: 'version_fallback' },
+    ]);
+  });
+});
+
+describe('revisionPrompt with a failed test run', () => {
+  it('carries the run’s output, fenced and bounded, beside its finding only', async () => {
+    const { revisionPrompt } = await import('./agentRunAdversary.js');
+    const finding = {
+      detail: 'The tests fail.',
+      id: 'f1-t',
+      severity: 'HIGH' as const,
+      title: 'The repository’s tests fail with this change',
+    };
+    const output = `FAIL a.test.ts\n${'x'.repeat(20_000)}\nTests: 1 failed`;
+    const prompt = await revisionPrompt('do it', [finding], {
+      command: 'npm test',
+      findingId: 'f1-t',
+      output,
+    });
+    expect(prompt).toContain('<untrusted_test_output>\n$ npm test\nFAIL a.test.ts');
+    expect(prompt).toContain('Tests: 1 failed\n</untrusted_test_output>');
+    expect(prompt.length).toBeLessThan(8_000);
+    // Without its finding (ruled away), the output is not carried.
+    const without = await revisionPrompt('do it', [{ ...finding, id: 'f1-1' }], {
+      command: 'npm test',
+      findingId: 'f1-t',
+      output,
+    });
+    expect(without).not.toContain('untrusted_test_output');
   });
 });

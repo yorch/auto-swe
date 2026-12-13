@@ -8992,6 +8992,8 @@
   "modelDescriptions": {
     "Account": "Schema entity; inspect fields and relationship declarations below.",
     "ActiveWorkflow": "Engineering-oriented live domain status, branch and cumulative spend ledger.",
+    "AdversaryFinding": "One finding an agent run's adversary raised in one review round: run and execution, stable finding id, severity, path and line, title, whether it was new, the next round's ruling and reason, the verifier's answer, whether it was in the delivered round, and whether a person later commented on the same file; cascades with its run.",
+    "AdversaryFindingDailyRollup": "Daily adversary-finding aggregates by scope, worker agent, adversary model and worker model: findings, rulings, withdrawals, unconfirmed and human-acted-on counts behind the quality report's pairing section.",
     "Agent": "Versioned scoped agent persona: model or inherited model, prompt, skills, tool keys, optional MCP connection, runtime (mastra, claude-code or pi) and reasoning level.",
     "AgentSkillRef": "Ordered agent-to-skill attachment.",
     "AgentTrace": "Tool call, LLM response or activity event with spend, spec-node link, span correlation, owning team/org and, for an in-app assistant turn, the reply it belongs to.",
@@ -9278,6 +9280,8 @@
       "WorkflowRunDailyRollup",
       "HumanStepDailyRollup",
       "ReviewVerdictDailyRollup",
+      "AdversaryFinding",
+      "AdversaryFindingDailyRollup",
       "RollupBuiltDay",
       "RollupSweepState",
       "ReportDigestSubscription",

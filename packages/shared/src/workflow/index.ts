@@ -135,6 +135,7 @@ export type {
   HitlReport,
   HumanStepInput,
   ParsedReviewVerdict,
+  QualityAdversaryReport,
   QualityPullRequest,
   QualityReport,
   QualityRun,
@@ -247,6 +248,9 @@ export {
   validateSpec,
 } from './validateSpec.js';
 export type {
+  AdversaryFindingDailyRollupFindingInput,
+  AdversaryFindingDailyRollupRow,
+  AdversaryFindingDailyRollupRunInput,
   BuildWorkflowRunRollupsInput,
   HumanStepDailyRollupInput,
   HumanStepDailyRollupRow,
@@ -260,6 +264,7 @@ export type {
   WorkflowRunRollupTraceInput,
 } from './workflowRunRollup.js';
 export {
+  buildAdversaryFindingDailyRollups,
   buildHumanStepDailyRollups,
   buildReviewVerdictDailyRollups,
   buildWorkflowRunDailyRollups,
@@ -284,6 +289,7 @@ export {
   deliveryReportFromRollups,
   emptyCiFixRoundsBuckets,
   humanStepMetricsFromRollups,
+  qualityAdversaryFromRollups,
   qualityMetricsFromRollups,
   qualityReviewFromRollups,
   workflowRunDurationStatsFromRollups,

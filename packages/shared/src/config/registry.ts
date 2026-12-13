@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import {
+  ADVERSARY_TOOL_STEPS_DEFAULT,
+  ADVERSARY_TOOL_STEPS_MAX,
+  ADVERSARY_TOOL_STEPS_MIN,
   AGENT_RUN_MAX_WALL_CLOCK_SECONDS,
   AGENT_RUN_REVIEWED_DIFF_CHARS_DEFAULT,
   AGENT_RUN_REVIEWED_DIFF_CHARS_MAX,
@@ -180,6 +183,19 @@ export const SETTING_DEFINITIONS = {
   // ── Agent runs ─────────────────────────────────────────────────────────────
   // Read inside the `runAgentTask` activity, once, at the repository's team and organization. Not
   // pinned: the activity reads it once and a workflow never branches on it.
+  'agentRun.adversaryMaxSteps': defineSetting({
+    defaultValue: ADVERSARY_TOOL_STEPS_DEFAULT,
+    description:
+      'Most model steps one adversary call may take when its agent version gives the adversary read-only tools (adversaryTools): each tool call is a step, and each step is priced and debited to the run as it lands. Applies to every review call, the cross-part pass of a split review and the verifier. Without tools a review is one step and this is not read.',
+    group: 'agentRun',
+    label: 'Adversary tool steps',
+    overridableAt: ['TEAM', 'ORGANIZATION'],
+    restartRequired: false,
+    runPinned: false,
+    schema: z.number().int().min(ADVERSARY_TOOL_STEPS_MIN).max(ADVERSARY_TOOL_STEPS_MAX),
+    unit: 'steps',
+    writeAccess: 'admin',
+  }),
   'agentRun.maxReviewedDiffChars': defineSetting({
     defaultValue: AGENT_RUN_REVIEWED_DIFF_CHARS_DEFAULT,
     description:

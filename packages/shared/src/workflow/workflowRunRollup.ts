@@ -540,6 +540,123 @@ export function buildReviewVerdictDailyRollups(input: {
   return [...rows.values()];
 }
 
+export interface AdversaryFindingDailyRollupRunInput {
+  attributedOrgId: string | null;
+  attributedTeamId: string | null;
+  id: string;
+  launchedById?: string | null;
+  repoId?: string | null;
+  startedAt: Date;
+}
+
+export interface AdversaryFindingDailyRollupFindingInput {
+  adversaryModelSpec: string;
+  agentKey: string;
+  delivered: boolean;
+  humanActedOn: boolean;
+  ruling: string | null;
+  runId: string;
+  verified: boolean | null;
+  workerModelSpec: string;
+}
+
+export interface AdversaryFindingDailyRollupRow {
+  adversaryModelSpec: string;
+  agentKey: string;
+  bucketVersion: number;
+  day: Date;
+  delivered: number;
+  dimensionKey: string;
+  findings: number;
+  fixed: number;
+  humanActedOn: number;
+  launchedById: string | null;
+  orgId: string | null;
+  repoId: string | null;
+  ruled: number;
+  teamId: string | null;
+  verifiedFalse: number;
+  verifiedTrue: number;
+  withdrawn: number;
+  workerModelSpec: string;
+}
+
+/**
+ * Daily counts of what adversaries reported, per adversary model, worker model and agent. A finding
+ * counts on the UTC day its run started, like every other rollup here. A ruling other than `fixed`,
+ * `not_fixed` or `withdrawn` is not counted as ruled.
+ */
+export function buildAdversaryFindingDailyRollups(input: {
+  findings: readonly AdversaryFindingDailyRollupFindingInput[];
+  runs: readonly AdversaryFindingDailyRollupRunInput[];
+}): AdversaryFindingDailyRollupRow[] {
+  const runs = new Map(input.runs.map((run) => [run.id, run]));
+  const rows = new Map<string, AdversaryFindingDailyRollupRow>();
+  for (const finding of input.findings) {
+    const run = runs.get(finding.runId);
+    if (!run) {
+      continue;
+    }
+    const dayMs = Math.floor(run.startedAt.getTime() / WORKFLOW_RUN_DAY_MS) * WORKFLOW_RUN_DAY_MS;
+    const dimensionKey = JSON.stringify([
+      run.attributedOrgId,
+      run.attributedTeamId,
+      run.repoId ?? null,
+      run.launchedById ?? null,
+      finding.agentKey,
+      finding.adversaryModelSpec,
+      finding.workerModelSpec,
+    ]);
+    const key = `${dayMs}:${dimensionKey}`;
+    const row = rows.get(key) ?? {
+      adversaryModelSpec: finding.adversaryModelSpec,
+      agentKey: finding.agentKey,
+      bucketVersion: WORKFLOW_RUN_ROLLUP_BUCKET_VERSION,
+      day: new Date(dayMs),
+      delivered: 0,
+      dimensionKey,
+      findings: 0,
+      fixed: 0,
+      humanActedOn: 0,
+      launchedById: run.launchedById ?? null,
+      orgId: run.attributedOrgId,
+      repoId: run.repoId ?? null,
+      ruled: 0,
+      teamId: run.attributedTeamId,
+      verifiedFalse: 0,
+      verifiedTrue: 0,
+      withdrawn: 0,
+      workerModelSpec: finding.workerModelSpec,
+    };
+    row.findings++;
+    if (
+      finding.ruling === 'fixed' ||
+      finding.ruling === 'not_fixed' ||
+      finding.ruling === 'withdrawn'
+    ) {
+      row.ruled++;
+      if (finding.ruling === 'fixed') {
+        row.fixed++;
+      } else if (finding.ruling === 'withdrawn') {
+        row.withdrawn++;
+      }
+    }
+    if (finding.verified === true) {
+      row.verifiedTrue++;
+    } else if (finding.verified === false) {
+      row.verifiedFalse++;
+    }
+    if (finding.humanActedOn) {
+      row.humanActedOn++;
+    }
+    if (finding.delivered) {
+      row.delivered++;
+    }
+    rows.set(key, row);
+  }
+  return [...rows.values()];
+}
+
 export function combineWorkflowRunRollupRows(rows: readonly WorkflowRunRollupRow[]) {
   const combined = rows.reduce(
     (acc, row) => {

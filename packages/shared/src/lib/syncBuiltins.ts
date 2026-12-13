@@ -50,7 +50,7 @@ import {
   WORKFLOW_EXPLAINER_PROMPT,
 } from './agentPrompts.js';
 import { AGENT_RUN_SPEC, AGENT_RUN_TEMPLATE_NAME, AGENT_RUN_TEMPLATE_ORIGIN } from './agentRun.js';
-import { BUILTIN_MODELS, builtinModelSpec } from './builtinModels.js';
+import { BUILTIN_MODELS, builtinModelFamily, builtinModelSpec } from './builtinModels.js';
 import {
   CHANNEL_ASSISTANT_SPEC,
   CHANNEL_ASSISTANT_TEMPLATE_NAME,
@@ -222,6 +222,7 @@ export async function syncModelCatalog(prisma: PrismaClient): Promise<void> {
   );
   for (const model of BUILTIN_MODELS) {
     const fromCode = {
+      family: builtinModelFamily(model),
       inputUsdPerMTok: model.inputUsdPerMTok,
       kind: model.kind,
       outputUsdPerMTok: model.outputUsdPerMTok,
@@ -249,6 +250,7 @@ export async function syncModelCatalog(prisma: PrismaClient): Promise<void> {
       (row.inputUsdPerMTok !== fromCode.inputUsdPerMTok ||
         row.outputUsdPerMTok !== fromCode.outputUsdPerMTok ||
         row.kind !== fromCode.kind ||
+        row.family !== fromCode.family ||
         row.status !== fromCode.status)
     ) {
       await prisma.modelCatalogEntry.update({ data: fromCode, where: { id: row.id } });
@@ -1225,6 +1227,9 @@ async function migrateSeededDefaults(
       data: {
         adversaryKey: current.adversaryKey,
         adversaryRounds: current.adversaryRounds,
+        adversaryRunTests: current.adversaryRunTests,
+        adversaryTools: current.adversaryTools,
+        adversaryVerify: current.adversaryVerify,
         channelId: current.channelId,
         credentialId: current.credentialId,
         description: current.description,

@@ -2,9 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { resolveSettings } from '@auto-swe/shared/config';
 import { prisma } from '@auto-swe/shared/db';
 import {
+  ADVERSARY_TOOL_STEPS_DEFAULT,
   type AdversaryFinding,
   AGENT_RUN_MAX_OUTPUT_DIFF_CHARS,
   AGENT_RUN_MAX_TEXT_CHARS,
+  AGENT_RUN_MAX_VERSION_FALLBACKS,
   AGENT_RUN_TEMPLATE_NAME,
   AGENT_RUN_TEMPLATE_ORIGIN,
   type AgentRunAdversaryOutcome,
@@ -42,12 +44,14 @@ import { readWorkspaceRepoContext, repoContextBlock } from '../agents/repoContex
 import { workerToolsFor } from '../agents/sessionTools.js';
 import { buildWorkspaceTools } from '../agents/workspaceTools.js';
 import {
+  currentTemporalRunId,
   currentWorkflowId,
   persistActivityTrace,
   startTraceFlushing,
   traceWorkspacePreparation,
 } from '../lib/activityContext.js';
 import { logWarn } from '../lib/activityLog.js';
+import { markDeliveredFindings } from '../lib/adversaryFindings.js';
 import { loadLiveAgentRunSlots } from '../lib/agentRunSlots.js';
 import { AgentTracer, redactString } from '../lib/agentTracer.js';
 import { boundToolKeys } from '../lib/boundToolKeys.js';
@@ -71,8 +75,15 @@ import type { ModelBackedAgentKey, ResolveCtx } from '../lib/config/types.js';
 import { assertBudgetAvailable } from '../lib/costTracking.js';
 import { resolveRunEgressPolicy } from '../lib/egressWiring.js';
 import { throwIfActivityCancelled, withHeartbeat } from '../lib/execUtils.js';
+import {
+  inheritedFallbacks,
+  type OriginalRunPins,
+  recordedRowIds,
+  reproducedRunPins,
+} from '../lib/followUpReproduction.js';
 import { knowledgeBasePromptBlock } from '../lib/knowledgeBasePrompt.js';
 import { withMcpApproval } from '../lib/mcpApproval.js';
+import { adversarySameFamily } from '../lib/modelFamilyNote.js';
 import { childOrchestrationIdOf } from '../lib/orchestrationChildren.js';
 import {
   carriedUsage,
@@ -112,7 +123,6 @@ import {
   outcomeSummary,
   planAdversary,
   planFollowUpModels,
-  reviewDiffWithAdversary,
   revisionPrompt,
 } from './agentRunAdversary.js';
 import {
@@ -121,6 +131,7 @@ import {
   importAgentTree,
   pushGatedCommit,
 } from './agentRunFinalize.js';
+import { AdversaryReviewSession, type RoundResult } from './agentRunGrounding.js';
 import { renderTemplate } from './createOrUpdatePullRequest.js';
 import { resolvePrTitle } from './prTitle.js';
 import { runAgent } from './runAgent.js';
@@ -163,6 +174,12 @@ export interface RunAgentTaskResult {
   costUsd?: number;
   /** The adversary's review of the run, when the run had an adversary. */
   adversary?: AgentRunAdversaryOutcome;
+  /**
+   * The Temporal run id of the execution that produced this result. A stored review fix reads it
+   * from the step's outputs to reproduce that execution's recorded rows, runtimes and plugin
+   * versions only, never a later execution's under the same workflow id.
+   */
+  executionRunId?: string;
 }
 
 const TICKET_RE = /^agent-[0-9a-f]{32}$/;
@@ -236,6 +253,14 @@ export interface AgentTaskCoreInput extends PauseOptions {
    * current resolution, recorded as a version fallback. A key with no record uses the pins.
    */
   originalResolutions?: Record<string, AgentResolution>;
+  /**
+   * What a follow-up reproduces of its original execution beside the rows: its runtimes and plugin
+   * versions (into the resolve context, ahead of this run's own pins, unless the worker's row fell
+   * back), whether the row record belonged to another execution (each side's fallback to the pins
+   * is then recorded with `reason: 'execution_mismatch'`), and the pins it could not reproduce
+   * (`agent_run.pin_fallback` events). See `followUpReproduction`.
+   */
+  originalRunPins?: OriginalRunPins;
   /** The run's agent/skill pinning, carried into the resolve context. */
   agentVersions?: ResolveCtx['agentVersions'];
   skillRevisions?: ResolveCtx['skillRevisions'];
@@ -363,6 +388,7 @@ export async function runAgentTaskCore(
   const settingsCtx: ResolveCtx = { orgId: baseCtx.orgId, teamId: baseCtx.teamId };
   const settings = await resolveSettings(
     [
+      'agentRun.adversaryMaxSteps',
       'agentRun.maxReviewedDiffChars',
       'workspace.agentRunAllowWorkflowChanges',
       'workspace.maxToolOutputChars',
@@ -389,10 +415,13 @@ export async function runAgentTaskCore(
   // follow-up.
   const versionFallbacks: AgentRunVersionFallback[] = [];
   const originalRow = input.originalResolutions?.[key];
+  // Every row the original execution recorded (the worker, the adversary and the parents their
+  // models are inherited from) resolves by id, each only while active and in reach of this ctx.
+  const originalRowIds = recordedRowIds(input.originalResolutions);
   let agentCtx: ResolveCtx;
   let versionResolved: ResolvedAgent;
   if (originalRow) {
-    agentCtx = { ...ctxPinning(version), agentRowIds: { [key]: originalRow.id } };
+    agentCtx = { ...ctxPinning(version), agentRowIds: originalRowIds };
     try {
       versionResolved = await resolveAgent(key, agentCtx);
     } catch (err) {
@@ -413,6 +442,11 @@ export async function runAgentTaskCore(
         resolved: versionResolved.version,
         side: 'worker',
       });
+    } else {
+      // The row reproduced; a parent its model is inherited from may not have.
+      versionFallbacks.push(
+        ...inheritedFallbacks(versionResolved, input.originalResolutions, 'worker')
+      );
     }
   } else {
     agentCtx = ctxPinning(input.originalVersion ?? version);
@@ -431,6 +465,15 @@ export async function runAgentTaskCore(
       versionFallbacks.push({
         key,
         requested: input.originalVersion,
+        resolved: versionResolved.version,
+        side: 'worker',
+      });
+    }
+    if (input.originalRunPins?.resolutionsMismatch) {
+      // The original run's row record is another execution's: the pins answered instead.
+      versionFallbacks.unshift({
+        key,
+        reason: 'execution_mismatch',
         resolved: versionResolved.version,
         side: 'worker',
       });
@@ -455,9 +498,23 @@ export async function runAgentTaskCore(
         key,
         originalPins: input.originalPins,
         originalResolutions: input.originalResolutions,
+        resolutionsMismatch: input.originalRunPins?.resolutionsMismatch === true,
         versionFallbacks,
       })
     : undefined;
+  // Advisory: both models of one family make the review less independent. Recorded on the
+  // outcome and the PR body; never refuses or delays the run.
+  const sameFamily = adversary
+    ? await adversarySameFamily(resolved.model.spec, adversary.model.spec)
+    : false;
+  // A follow-up runs on the loop and plugin versions its original execution ran with, unless the
+  // worker's own row fell back (they belonged to that row): caller-supplied pins, ahead of this
+  // run's own and never written back. What could not be reproduced is recorded below.
+  const runPins = reproducedRunPins(
+    input.originalRunPins,
+    versionFallbacks.some((f) => f.side === 'worker' && f.key === key && !f.inheritedBy)
+  );
+  agentCtx = { ...agentCtx, ...runPins.ctx };
   // The Agent resolves without the owning team (agentCtx); the loop's setting is an enum with
   // nothing of the team's to expose, so it reads with the repository's owning team and the
   // run's pinned settings.
@@ -501,6 +558,8 @@ export async function runAgentTaskCore(
   });
   let agentWs: Workspace | undefined;
   let trusted: Workspace | undefined;
+  // The adversary's rounds: grounding, rulings and the best round's tree (agentRunGrounding.ts).
+  let session: AdversaryReviewSession | undefined;
   // Each Mastra round hands over the close of the MCP client and browser it opened.
   const closers: Array<() => Promise<void>> = [];
   const stopTraceFlushing = startTraceFlushing(tracer, resolved.key);
@@ -570,6 +629,12 @@ export async function runAgentTaskCore(
         ...fallback,
       });
       tracer.addActivityEvent({ name: 'agent_run.version_fallback', outputJson: fallback });
+    }
+    for (const fallback of runPins.fallbacks) {
+      logWarn('follow-up could not reproduce the original run’s pins; using this run’s own', {
+        ...fallback,
+      });
+      tracer.addActivityEvent({ name: 'agent_run.pin_fallback', outputJson: fallback });
     }
     for (const fallback of input.modelFallbacks ?? []) {
       logWarn('follow-up model override no longer allowed; using the agent default', {
@@ -652,6 +717,36 @@ export async function runAgentTaskCore(
     let lastChunks = 1;
     // Reviews made so far: those before a resumed round, then one per review here.
     let roundsRun = round - 1;
+    if (adversaryPlan && adversary) {
+      session = new AdversaryReviewSession({
+        adversary,
+        adversaryMaxSteps: settings['agentRun.adversaryMaxSteps'] ?? ADVERSARY_TOOL_STEPS_DEFAULT,
+        authedCloneUrl,
+        baseBranch,
+        baseSha,
+        branch,
+        ...(pending?.length ? { carried: pending, startRound: round } : {}),
+        ctx: settingsCtx,
+        ...(adversaryPlan.grounding ? { grounding: adversaryPlan.grounding } : {}),
+        maxReviewedDiffChars,
+        maxToolOutputChars: settings['workspace.maxToolOutputChars'],
+        repo,
+        rounds: adversaryPlan.rounds,
+        task: prompt,
+        tracer,
+        workerKey: key,
+        workerModelSpec: resolved.model.spec,
+        workerVersion: versionResolved.version,
+      });
+    }
+    // The round whose tree is delivered, once known (set only when that tree was reviewed as is).
+    let deliveredRound: number | undefined;
+    /** Findings of earlier rounds still open in the delivered tree (counted delivered too). */
+    let carriedFindingIds: string[] = [];
+    /** Set when an earlier round reviewed better but the last tree was delivered. */
+    let deliveryFallback: AgentRunAdversaryOutcome['deliveryFallback'];
+    /** A failed test run's output, for the next revision prompt beside its finding. */
+    let pendingTestOutput: RoundResult['testOutput'];
     const outcomeOf = (
       status: AgentRunAdversaryOutcome['status'],
       reason?: string
@@ -665,6 +760,7 @@ export async function runAgentTaskCore(
       status,
       ...(lastVerdict?.summary ? { summary: outcomeSummary(lastVerdict.summary) } : {}),
       workerModelSpec: resolved.model.spec,
+      ...(sameFamily ? { sameFamily: true } : {}),
       ...(lastChunks > 1 ? { chunks: lastChunks } : {}),
       ...(lastVerdict?.truncatedFindings
         ? { truncatedFindings: lastVerdict.truncatedFindings }
@@ -673,7 +769,12 @@ export async function runAgentTaskCore(
         ? { truncatedBlockingFindings: lastVerdict.truncatedBlockingFindings }
         : {}),
       ...(input.modelFallbacks?.length ? { modelFallbacks: input.modelFallbacks } : {}),
-      ...(versionFallbacks.length ? { versionFallbacks } : {}),
+      ...(versionFallbacks.length
+        ? { versionFallbacks: versionFallbacks.slice(0, AGENT_RUN_MAX_VERSION_FALLBACKS) }
+        : {}),
+      ...(session ? session.outcomeFields() : {}),
+      ...(deliveredRound !== undefined && deliveredRound !== roundsRun ? { deliveredRound } : {}),
+      ...(deliveryFallback ? { deliveryFallback } : {}),
     });
     let result: AgentLoopResult;
     // The round loop: the worker works, the adversary reviews, and an unapproved change goes
@@ -681,7 +782,9 @@ export async function runAgentTaskCore(
     // the reviews run out, or a cap or an empty attempt stops it. Delivery follows whatever
     // the verdict.
     for (;;) {
-      const taskPrompt = pending ? await revisionPrompt(prompt, pending) : prompt;
+      const taskPrompt = pending
+        ? await revisionPrompt(prompt, pending, pendingTestOutput)
+        : prompt;
       const turnInput: AgentLoopInput = {
         ...loopInput,
         maxSteps: Math.max(1, effective.maxSteps - steps),
@@ -695,6 +798,7 @@ export async function runAgentTaskCore(
           });
       steps += result.steps ?? 0;
       costUsd = addCost(costUsd, result.costUsd);
+      session?.treeChanged();
       // The agent asked a person: nothing is delivered. The tree is saved from the agent's
       // container, and both containers are removed below as for any run.
       if (result.needsInput) {
@@ -748,17 +852,13 @@ export async function runAgentTaskCore(
         outcome = shortOf('diff_too_large');
         break;
       }
-      let review: Awaited<ReturnType<typeof reviewDiffWithAdversary>>;
+      let review: RoundResult;
       try {
-        review = await reviewDiffWithAdversary({
-          adversary,
-          ctx: settingsCtx,
+        review = await (session as AdversaryReviewSession).review({
+          agentWs,
           diff: reviewDiff,
-          hardMaxChars: maxReviewedDiffChars,
           round,
-          task: prompt,
           text: reviewText,
-          tracer,
         });
       } catch (err) {
         // A refusal (the budget, a price) and a cancellation stop the run as anywhere else; a
@@ -782,10 +882,12 @@ export async function runAgentTaskCore(
         break;
       }
       costUsd = addCost(costUsd, review.costUsd);
-      lastVerdict = review.verdict;
-      lastChunks = review.chunks ?? 1;
+      lastVerdict = review;
+      lastChunks = review.chunks;
       roundsRun = round;
-      if (review.approved) {
+      // Approval is "no CRITICAL or HIGH finding left" after verification and rulings; the
+      // model's own `approved` is a label on the round. MEDIUM and LOW never trigger a revision.
+      if (review.blocking.length === 0) {
         outcome = outcomeOf('approved');
         break;
       }
@@ -799,10 +901,39 @@ export async function runAgentTaskCore(
         outcome = outcomeOf('incomplete', stoppedReason);
         break;
       }
-      pending = review.verdict.findings;
+      // Only what still blocks goes back to the worker.
+      pending = review.blocking;
+      pendingTestOutput = review.testOutput;
       round += 1;
     }
-    const text = redactString(result.text ?? '').slice(0, AGENT_RUN_MAX_TEXT_CHARS);
+    // The best-reviewed round's tree is delivered: when an earlier round reviewed better than the
+    // last, its tree is restored into the agent's container and imported and gated as usual.
+    const chosen = outcome && session ? await session.chooseDelivery(agentWs) : undefined;
+    if (chosen && outcome) {
+      deliveredRound = chosen.round;
+      deliveryFallback = chosen.fallback;
+      carriedFindingIds = chosen.findings
+        .filter((f) => f.isNew === false && f.id)
+        .map((f) => f.id as string);
+      lastVerdict = chosen;
+      lastChunks = chosen.chunks;
+      // The outcome describes the delivered round: its findings, its rulings, and a status that
+      // agrees with them (an approval never stands beside an open CRITICAL or HIGH finding).
+      const status =
+        chosen.blocking.length === 0
+          ? outcome.status === 'not_approved'
+            ? 'approved'
+            : outcome.status
+          : outcome.status === 'approved'
+            ? 'not_approved'
+            : outcome.status;
+      outcome = outcomeOf(status, outcome.reason);
+    }
+    // The delivered round's own summary when an earlier round's tree is delivered.
+    const text =
+      chosen && chosen.round !== roundsRun
+        ? chosen.text
+        : redactString(result.text ?? '').slice(0, AGENT_RUN_MAX_TEXT_CHARS);
     const base: Omit<
       AgentTaskCoreResult,
       | 'diff'
@@ -826,6 +957,9 @@ export async function runAgentTaskCore(
       // read that failed is flagged so an empty diff does not read as "no change".
       const read = await agentDiff(agentWs, baseSha);
       const raw = read.diff;
+      if (deliveredRound !== undefined) {
+        await markDeliveredFindings({ carriedFindingIds, deliveredRound });
+      }
       return {
         ...base,
         ...capDiff(raw),
@@ -878,6 +1012,9 @@ export async function runAgentTaskCore(
       tracer,
     });
     await pushGatedCommit(trusted, gated, branch);
+    if (deliveredRound !== undefined) {
+      await markDeliveredFindings({ carriedFindingIds, deliveredRound });
+    }
     tracer.addActivityEvent({
       name: 'git.commit_push',
       outputJson: { branch, headSha: gated.sha },
@@ -913,6 +1050,7 @@ export async function runAgentTaskCore(
     // The agent workspace never holds the push credential, but both are removed.
     await agentWs?.destroy();
     await trusted?.destroy();
+    await session?.destroy();
   }
 }
 
@@ -1139,6 +1277,7 @@ async function runAgentTaskImpl({
     ...(storedFix?.sourceVersion !== undefined ? { originalVersion: storedFix.sourceVersion } : {}),
     ...(storedFix ? { originalPins: storedFix.sourcePins } : {}),
     ...(storedFix ? { originalResolutions: storedFix.sourceResolutions } : {}),
+    ...(storedFix ? { originalRunPins: storedFix.sourceRunPins } : {}),
     knowledgeBases,
     // A stored review fix runs the adversary its source run was launched with (its payload is a
     // copy of the source run's), on the models still allowed.
@@ -1235,10 +1374,12 @@ async function runAgentTaskImpl({
   if ('needsInput' in core) {
     return core;
   }
+  const executionRunId = currentTemporalRunId();
   return {
     ...core,
     agent: payload.agentRef,
     deliver: payload.deliver,
+    ...(executionRunId ? { executionRunId } : {}),
     ...(pr ? { prNumber: pr.prNumber, prUrl: pr.prUrl } : {}),
   };
 }
@@ -1292,6 +1433,8 @@ async function resolveAdversary(
     key: string;
     originalPins?: Record<string, number>;
     originalResolutions?: Record<string, AgentResolution>;
+    /** The original run's row record was another execution's, so none was passed. */
+    resolutionsMismatch?: boolean;
     versionFallbacks: AgentRunVersionFallback[];
   }
 ): Promise<ResolvedAgent> {
@@ -1302,9 +1445,13 @@ async function resolveAdversary(
   let base: ResolvedAgent;
   if (originalRow) {
     try {
+      // Every recorded row, so the parent the adversary's model is inherited from reproduces too.
       base = await resolveAgent(plan.agentKey, {
         ...agentCtx,
-        agentRowIds: { ...(agentCtx.agentRowIds ?? {}), [plan.agentKey]: originalRow.id },
+        agentRowIds: {
+          ...(agentCtx.agentRowIds ?? {}),
+          ...recordedRowIds(followUp.originalResolutions),
+        },
       });
     } catch (err) {
       // Found but unresolvable (its model's parent is gone): the current resolution runs instead.
@@ -1320,6 +1467,10 @@ async function resolveAdversary(
         resolved: base.version,
         side: 'adversary',
       });
+    } else {
+      followUp.versionFallbacks.push(
+        ...inheritedFallbacks(base, followUp.originalResolutions, 'adversary')
+      );
     }
   } else if (originalPin === undefined || originalPin === ownPin) {
     base = await resolveAgent(plan.agentKey, agentCtx);
@@ -1341,6 +1492,15 @@ async function resolveAdversary(
         side: 'adversary',
       });
     }
+  }
+  if (!originalRow && !ownKey && followUp.resolutionsMismatch) {
+    // The original run's row record is another execution's: the pins answered instead.
+    followUp.versionFallbacks.push({
+      key: plan.agentKey,
+      reason: 'execution_mismatch',
+      resolved: base.version,
+      side: 'adversary',
+    });
   }
   const adversary = plan.modelOverride
     ? await withModelOverride(base, plan.modelOverride, agentCtx)
@@ -1678,6 +1838,8 @@ async function recordAgentRunPullRequest(
         status: 'OPEN',
         templateId: run?.templateId ?? null,
         templateVersion: run?.templateVersion ?? null,
+        // The execution that opened it: a feedback follow-up reproduces this execution's pins.
+        temporalRunId: currentTemporalRunId(),
         title: clampPullRequestTitle(args.title),
         workflowId: args.ledgerId,
       },

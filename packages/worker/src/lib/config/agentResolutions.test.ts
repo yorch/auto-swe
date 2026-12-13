@@ -20,6 +20,7 @@ vi.mock('@auto-swe/shared', () => ({ Prisma: { DbNull: 'DbNull' } }));
 import {
   recordAgentResolution,
   resetRecordedAgentResolutions,
+  resolutionsForExecution,
   resolutionsOf,
 } from './agentResolutions.js';
 
@@ -226,5 +227,41 @@ describe('resolutionsOf', () => {
     ).toEqual({ a: org });
     expect(resolutionsOf(null)).toEqual({});
     expect(resolutionsOf([org])).toEqual({});
+  });
+});
+
+describe('resolutionsForExecution', () => {
+  const record = { __execution: 'exec-1', contentWriter: org };
+
+  it('uses the record of the execution the follow-up continues', () => {
+    expect(resolutionsForExecution(record, 'exec-1')).toEqual({
+      mismatch: false,
+      resolutions: { contentWriter: org },
+    });
+  });
+
+  it('drops a record of another execution, or one that names none, and says so', () => {
+    expect(resolutionsForExecution(record, 'exec-2')).toEqual({ mismatch: true, resolutions: {} });
+    expect(resolutionsForExecution({ contentWriter: org }, 'exec-1')).toEqual({
+      mismatch: true,
+      resolutions: {},
+    });
+  });
+
+  it('reports no mismatch when there is nothing recorded to drop', () => {
+    expect(resolutionsForExecution(null, 'exec-1')).toEqual({ mismatch: false, resolutions: {} });
+    expect(resolutionsForExecution({ __execution: 'exec-2' }, 'exec-1')).toEqual({
+      mismatch: false,
+      resolutions: {},
+    });
+  });
+
+  it('uses any record for a source that names no execution, as before', () => {
+    for (const source of [undefined, null, '']) {
+      expect(resolutionsForExecution(record, source)).toEqual({
+        mismatch: false,
+        resolutions: { contentWriter: org },
+      });
+    }
   });
 });

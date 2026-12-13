@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const m = vi.hoisted(() => ({ feedback: vi.fn(), source: vi.fn() }));
-vi.mock('@auto-swe/shared/db', () => ({ prisma: { workflowRun: { findUnique: m.source } } }));
+const m = vi.hoisted(() => ({
+  feedback: vi.fn(),
+  profiles: vi.fn(),
+  profileVersions: vi.fn(),
+  source: vi.fn(),
+}));
+vi.mock('@auto-swe/shared/db', () => ({
+  prisma: {
+    harnessProfile: { findMany: m.profiles },
+    harnessProfileVersion: { findMany: m.profileVersions },
+    workflowRun: { findUnique: m.source },
+  },
+}));
 vi.mock('./reviewFeedback.js', () => ({ readReviewFeedback: m.feedback }));
 
 import {
@@ -46,6 +57,7 @@ describe('stored source evidence', () => {
       diff: 'stored diff',
       sourcePins: {},
       sourceResolutions: {},
+      sourceRunPins: { pinFallbacks: [], resolutionsMismatch: false },
     });
   });
   it('keeps orchestrationId and pathScopes of the source payload', async () => {
@@ -100,6 +112,7 @@ describe('stored source evidence', () => {
       diff: 'stored diff',
       sourcePins: {},
       sourceResolutions: {},
+      sourceRunPins: { pinFallbacks: [], resolutionsMismatch: false },
     });
     expect(m.feedback).toHaveBeenCalledTimes(2);
   });
@@ -124,6 +137,7 @@ describe('the version a source run used', () => {
       diff: 'stored diff',
       sourcePins: { docsMaintainer: 4 },
       sourceResolutions: {},
+      sourceRunPins: { pinFallbacks: [], resolutionsMismatch: false },
       sourceVersion: 4,
     });
   });
@@ -166,6 +180,99 @@ describe('the version a source run used', () => {
     expect(Object.keys(sourceResolutions).sort()).toEqual([
       'adversarialReviewer',
       'docsMaintainer',
+    ]);
+  });
+});
+
+describe('the execution a stored result came from', () => {
+  const ORG_ROW = { id: '0b1c2d3e-0000-4000-8000-0000000000a1', scope: 'ORGANIZATION', version: 2 };
+  const recorded = (execution: string) => ({
+    __execution: execution,
+    docsMaintainer: ORG_ROW,
+  });
+  const withSource = async (over: Record<string, unknown>) =>
+    m.source.mockResolvedValue({ ...(await m.source()), ...over });
+
+  it('uses the record, runtimes and plugin versions of the execution that produced the result', async () => {
+    await withSource({
+      agentResolutions: recorded('exec-1'),
+      agentRuntimes: { docsMaintainer: 'claude-code', other: null },
+      harnessProfileVersions: { __execution: 'exec-1', lint: { verified: ['t:k:1'], version: 3 } },
+      pinnedSettings: { 'workspace.agentRunRuntime': 'pi' },
+      steps: [{ outputs: { executionRunId: 'exec-1' } }],
+      temporalRunId: 'exec-1',
+    });
+    m.profiles.mockResolvedValue([{ id: 'p-1', name: 'lint', status: 'OK' }]);
+    m.profileVersions.mockResolvedValue([{ profileId: 'p-1', version: 3 }]);
+    const fix = await storedFixInput('review', 'repo', 'docsMaintainer');
+    expect(fix.sourceResolutions).toEqual({ docsMaintainer: ORG_ROW });
+    expect(fix.sourceRunPins).toEqual({
+      agentRuntimes: { docsMaintainer: 'claude-code', other: 'pi' },
+      harnessProfileVersions: { lint: 3 },
+      pinFallbacks: [],
+      resolutionsMismatch: false,
+    });
+  });
+
+  it('drops a record of another execution and says so; runtimes and plugins too', async () => {
+    await withSource({
+      agentResolutions: recorded('exec-2'),
+      agentRuntimes: { docsMaintainer: 'claude-code' },
+      harnessProfileVersions: { __execution: 'exec-2', lint: 3 },
+      steps: [{ outputs: { executionRunId: 'exec-1' } }],
+      temporalRunId: 'exec-0',
+    });
+    const fix = await storedFixInput('review', 'repo', 'docsMaintainer');
+    expect(fix.sourceResolutions).toEqual({});
+    expect(fix.sourceRunPins).toEqual({
+      pinFallbacks: [
+        { pins: 'agentRuntimes', reason: 'execution_mismatch' },
+        { pins: 'harnessProfileVersions', reason: 'execution_mismatch' },
+      ],
+      resolutionsMismatch: true,
+    });
+    expect(m.profiles).not.toHaveBeenCalled();
+  });
+
+  it('treats a record that names no execution as a mismatch once the result names one', async () => {
+    await withSource({
+      agentResolutions: { docsMaintainer: ORG_ROW },
+      steps: [{ outputs: { executionRunId: 'exec-1' } }],
+    });
+    const fix = await storedFixInput('review', 'repo', 'docsMaintainer');
+    expect(fix.sourceResolutions).toEqual({});
+    expect(fix.sourceRunPins.resolutionsMismatch).toBe(true);
+  });
+
+  it('keeps today’s behaviour for a result written before the execution was recorded', async () => {
+    await withSource({
+      agentResolutions: recorded('exec-2'),
+      agentRuntimes: { docsMaintainer: 'claude-code' },
+      temporalRunId: 'exec-0',
+    });
+    const fix = await storedFixInput('review', 'repo', 'docsMaintainer');
+    expect(fix.sourceResolutions).toEqual({ docsMaintainer: ORG_ROW });
+    expect(fix.sourceRunPins).toEqual({ pinFallbacks: [], resolutionsMismatch: false });
+  });
+
+  it('does not reproduce a plugin that is no longer approved or whose version is gone', async () => {
+    await withSource({
+      agentResolutions: recorded('exec-1'),
+      harnessProfileVersions: { __execution: 'exec-1', gone: 1, lint: 3, off: 2 },
+      steps: [{ outputs: { executionRunId: 'exec-1' } }],
+      temporalRunId: 'exec-1',
+    });
+    m.profiles.mockResolvedValue([
+      { id: 'p-1', name: 'lint', status: 'OK' },
+      { id: 'p-2', name: 'off', status: 'DISABLED' },
+      { id: 'p-3', name: 'gone', status: 'OK' },
+    ]);
+    m.profileVersions.mockResolvedValue([{ profileId: 'p-1', version: 3 }]);
+    const fix = await storedFixInput('review', 'repo', 'docsMaintainer');
+    expect(fix.sourceRunPins.harnessProfileVersions).toEqual({ lint: 3 });
+    expect(fix.sourceRunPins.pinFallbacks).toEqual([
+      { pins: 'harnessProfileVersions', profile: 'gone', reason: 'profile_unavailable' },
+      { pins: 'harnessProfileVersions', profile: 'off', reason: 'profile_unavailable' },
     ]);
   });
 });

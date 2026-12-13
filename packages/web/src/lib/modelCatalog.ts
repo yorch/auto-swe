@@ -16,6 +16,8 @@ export interface ModelCatalogEntry {
   outputUsdPerMTok: number;
   status: ModelStatus;
   notes: string | null;
+  /** The model family (`claude`, `gpt`, ...); null = derived from the spec. */
+  family?: string | null;
   isBuiltIn: boolean;
   isCustomized: boolean;
   /** Cache rates as multiples of the input price; null falls back to `cacheDefaults`. */

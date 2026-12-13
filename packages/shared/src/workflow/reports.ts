@@ -238,7 +238,34 @@ function countBy<T extends string>(values: T[]): Record<T, number> {
   return result;
 }
 
+/** What adversary agents reported on runs in the window, per agent, adversary model and worker model. */
+export interface QualityAdversaryReport {
+  byAdversary: Array<{
+    adversaryModelSpec: string;
+    agentKey: string;
+    delivered: number;
+    findings: number;
+    fixed: number;
+    humanActedOn: number;
+    /** Share of findings a person later raised in a pull-request review thread. */
+    humanActedOnRate: number | null;
+    /** Fixed findings over findings the loop ruled on. */
+    resolutionRate: number | null;
+    ruled: number;
+    /** Findings a verifier could not confirm, over findings a verifier ruled on. */
+    unconfirmedRate: number | null;
+    verifiedFalse: number;
+    verifiedTrue: number;
+    withdrawn: number;
+    /** Withdrawn findings over findings the loop ruled on. */
+    withdrawnRate: number | null;
+    workerModelSpec: string;
+  }>;
+}
+
 export interface QualityReport {
+  /** Set by the quality report route; absent where only the review rollups were computed. */
+  adversary?: QualityAdversaryReport;
   ciSelfHealRate: number | null;
   fixLoops: Array<{
     avgAttemptsPerRun: number | null;

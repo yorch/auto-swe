@@ -4,11 +4,13 @@ import {
   type DeliveryMetrics,
   type DeliveryReport,
   type HitlReport,
+  type QualityAdversaryReport,
   type QualityReport,
   REVIEW_SEVERITIES,
   REVIEWER_TYPES,
 } from './reports.js';
 import {
+  type AdversaryFindingDailyRollupRow,
   CI_FIX_ROUND_BUCKETS,
   ciFixRoundsFromBuckets,
   combineWorkflowRunRollupRows,
@@ -174,6 +176,78 @@ export function qualityReviewFromRollups(
     }),
     nonVerdictRows,
   };
+}
+
+function rate(part: number, whole: number): number | null {
+  return whole > 0 ? part / whole : null;
+}
+
+/**
+ * What each adversary model reported, per agent and worker model: how many findings, how many the
+ * loop ruled on and fixed, how many the adversary withdrew, how many a verifier could not confirm
+ * and how many a person later raised in a review thread. Rates are null with no denominator.
+ */
+export function qualityAdversaryFromRollups(
+  rows: readonly Pick<
+    AdversaryFindingDailyRollupRow,
+    | 'adversaryModelSpec'
+    | 'agentKey'
+    | 'delivered'
+    | 'findings'
+    | 'fixed'
+    | 'humanActedOn'
+    | 'ruled'
+    | 'verifiedFalse'
+    | 'verifiedTrue'
+    | 'withdrawn'
+    | 'workerModelSpec'
+  >[]
+): QualityAdversaryReport {
+  const groups = new Map<string, QualityAdversaryReport['byAdversary'][number]>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.agentKey, row.adversaryModelSpec, row.workerModelSpec]);
+    const group = groups.get(key) ?? {
+      adversaryModelSpec: row.adversaryModelSpec,
+      agentKey: row.agentKey,
+      delivered: 0,
+      findings: 0,
+      fixed: 0,
+      humanActedOn: 0,
+      humanActedOnRate: null,
+      resolutionRate: null,
+      ruled: 0,
+      unconfirmedRate: null,
+      verifiedFalse: 0,
+      verifiedTrue: 0,
+      withdrawn: 0,
+      withdrawnRate: null,
+      workerModelSpec: row.workerModelSpec,
+    };
+    group.findings += row.findings;
+    group.ruled += row.ruled;
+    group.fixed += row.fixed;
+    group.withdrawn += row.withdrawn;
+    group.verifiedTrue += row.verifiedTrue;
+    group.verifiedFalse += row.verifiedFalse;
+    group.humanActedOn += row.humanActedOn;
+    group.delivered += row.delivered;
+    groups.set(key, group);
+  }
+  const byAdversary = [...groups.values()]
+    .map((group) => ({
+      ...group,
+      humanActedOnRate: rate(group.humanActedOn, group.findings),
+      resolutionRate: rate(group.fixed, group.ruled),
+      unconfirmedRate: rate(group.verifiedFalse, group.verifiedTrue + group.verifiedFalse),
+      withdrawnRate: rate(group.withdrawn, group.ruled),
+    }))
+    .sort(
+      (a, b) =>
+        b.findings - a.findings ||
+        a.agentKey.localeCompare(b.agentKey) ||
+        a.adversaryModelSpec.localeCompare(b.adversaryModelSpec)
+    );
+  return { byAdversary };
 }
 
 export interface WorkflowRunDurationStats {

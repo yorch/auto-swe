@@ -119,22 +119,34 @@ export interface AdversaryPairingError {
     | 'ADVERSARY_NOT_FOUND'
     | 'ADVERSARY_NOT_LAUNCHABLE'
     | 'ADVERSARY_ROUNDS_INVALID'
-    | 'ADVERSARY_ROUNDS_WITHOUT_KEY';
+    | 'ADVERSARY_ROUNDS_WITHOUT_KEY'
+    | 'ADVERSARY_GROUNDING_WITHOUT_KEY';
   message: string;
 }
 
 /**
  * The checks on an adversary pairing that need no database, or `null`: rounds are a whole number
- * from {@link ADVERSARY_MIN_ROUNDS} to {@link ADVERSARY_MAX_ROUNDS} and need a key; the key is
+ * from {@link ADVERSARY_MIN_ROUNDS} to {@link ADVERSARY_MAX_ROUNDS} and need a key, as does any
+ * grounding flag (`adversaryRunTests`, `adversaryTools`, `adversaryVerify`); the key is
  * well formed and, when `checkLaunchable`, launchable. The agent library applies these on save
  * (and then looks the key up), bundle install and the SDK apply them to a bundle's agents.
  */
 export function adversaryPairingError(
-  pairing: { adversaryKey?: string | null; adversaryRounds?: number | null },
+  pairing: {
+    adversaryKey?: string | null;
+    adversaryRounds?: number | null;
+    adversaryRunTests?: boolean | null;
+    adversaryTools?: boolean | null;
+    adversaryVerify?: boolean | null;
+  },
   checkLaunchable: boolean
 ): AdversaryPairingError | null {
   const key = pairing.adversaryKey ?? null;
   const rounds = pairing.adversaryRounds ?? null;
+  const grounded =
+    pairing.adversaryRunTests === true ||
+    pairing.adversaryTools === true ||
+    pairing.adversaryVerify === true;
   if (
     rounds !== null &&
     (!Number.isInteger(rounds) || rounds < ADVERSARY_MIN_ROUNDS || rounds > ADVERSARY_MAX_ROUNDS)
@@ -145,6 +157,13 @@ export function adversaryPairingError(
     };
   }
   if (key === null) {
+    if (grounded) {
+      return {
+        code: 'ADVERSARY_GROUNDING_WITHOUT_KEY',
+        message:
+          'adversaryRunTests, adversaryTools and adversaryVerify need an adversaryKey: they ground the paired adversary.',
+      };
+    }
     return rounds === null
       ? null
       : {
@@ -200,19 +219,52 @@ export const AgentRunAdversaryRequestSchema = z
   .strict();
 export type AgentRunAdversaryRequest = z.infer<typeof AgentRunAdversaryRequestSchema>;
 
+/** Bounds of `agentRun.adversaryMaxSteps`: the steps of one adversary call that has read-only tools. */
+export const ADVERSARY_TOOL_STEPS_DEFAULT = 15;
+export const ADVERSARY_TOOL_STEPS_MIN = 1;
+export const ADVERSARY_TOOL_STEPS_MAX = 50;
+
+export const ADVERSARY_RULINGS = ['fixed', 'not_fixed', 'withdrawn'] as const;
+export type AdversaryRulingValue = (typeof ADVERSARY_RULINGS)[number];
+
 /** One adversary finding, bounded. */
 export const AdversaryFindingSchema = z.object({
+  /** `tests` for the finding a failing test run adds; otherwise unset. */
+  category: z.string().max(40).optional(),
   detail: z.string().max(2000),
+  /**
+   * Its stable id within the run: `f<round>-<n>` (`n` from 1 in the round's order), `f<round>-t` for
+   * the finding a failing test run adds. A later round's rulings name it.
+   */
+  id: z.string().max(20).optional(),
+  /** Raised in this round, not carried from an earlier one. */
+  isNew: z.boolean().optional(),
+  /** The line of `path` the finding is about, when the adversary named one. */
+  line: z.number().int().positive().optional(),
+  /** A platform note on the finding (why it was downgraded), never model text. */
+  note: z.string().max(300).optional(),
   path: z.string().max(500).optional(),
   severity: z.enum(ADVERSARY_SEVERITIES),
   title: z.string().max(300),
+  /** Set when a verifier ran: whether it confirmed the finding (false: downgraded to MEDIUM). */
+  verified: z.boolean().optional(),
 });
 export type AdversaryFinding = z.infer<typeof AdversaryFindingSchema>;
+
+/** The adversary's ruling on a blocking finding carried from the previous round. */
+export const AdversaryRulingSchema = z.object({
+  id: z.string().max(20),
+  reason: z.string().max(1000).optional(),
+  ruling: z.enum(ADVERSARY_RULINGS),
+});
+export type AdversaryRuling = z.infer<typeof AdversaryRulingSchema>;
 
 /** What the adversary model must return each round (its structured output). */
 export const AdversaryVerdictSchema = z.object({
   approved: z.boolean(),
   findings: z.array(AdversaryFindingSchema).max(ADVERSARY_MAX_KEPT_FINDINGS),
+  /** Rulings on the carried findings, one per carried id (a missing one counts as `not_fixed`). */
+  rulings: z.array(AdversaryRulingSchema).max(ADVERSARY_MAX_KEPT_FINDINGS).optional(),
   summary: z.string().max(2000),
   /** How many of `truncatedFindings` were CRITICAL or HIGH: only past ADVERSARY_MAX_KEPT_FINDINGS. */
   truncatedBlockingFindings: z.number().int().min(1).optional(),
@@ -242,6 +294,11 @@ export interface AgentRunAdversaryOutcome {
   modelSpec: string;
   /** The worker's bound `<provider>/<model-id>` (the override when one was given). */
   workerModelSpec: string;
+  /**
+   * Set when the adversary's model and the worker's are of one family (`modelFamily`), so the
+   * review is less independent than a cross-family one. Advisory; absent when the families differ.
+   */
+  sameFamily?: boolean;
   roundsRun: number;
   roundsAllowed: number;
   status: AdversaryStatus;
@@ -274,14 +331,97 @@ export interface AgentRunAdversaryOutcome {
    * every version held.
    */
   versionFallbacks?: AgentRunVersionFallback[];
+  /**
+   * The last review's rulings on the previous round's blocking findings. A `not_fixed` finding
+   * (or one with no ruling) stays among `findings`; a `withdrawn` one carries its reason here.
+   */
+  rulings?: AdversaryRuling[];
+  /** One record per review made by this execution, in order: what grounded it and what it found. */
+  rounds?: AgentRunAdversaryRound[];
+  /**
+   * The round whose tree was delivered, when it is not the last one reviewed: an earlier round
+   * reviewed better (fewer CRITICAL, then HIGH, then failing tests, then MEDIUM findings), so the
+   * run delivered that round's tree and `findings` are that round's.
+   */
+  deliveredRound?: number;
+  /**
+   * Set when an earlier round reviewed better but the last round's tree was delivered instead:
+   * `tree_unavailable`, the last tree could not be read to fall back on, so no restore was tried;
+   * `restore_failed`, restoring the earlier tree failed and the last tree was put back.
+   */
+  deliveryFallback?: 'restore_failed' | 'tree_unavailable';
+  /** The grounding the agent version turned on (`adversaryRunTests`, `adversaryTools`, `adversaryVerify`). */
+  grounding?: { runTests?: boolean; tools?: boolean; verify?: boolean };
 }
 
-/** The agent version a follow-up asked for (its original run's) and the one it ran instead. */
+/** The test run that grounded one adversary review, on a review copy of the round's change. */
+export interface AgentRunAdversaryTests {
+  /**
+   * `passed`/`failed`: the command ran (failed includes a timeout); `no_command`: none resolved;
+   * `skipped`: not run (see `reason`: `time`, `unavailable`).
+   */
+  status: 'passed' | 'failed' | 'no_command' | 'skipped';
+  command?: string;
+  durationMs?: number;
+  reason?: string;
+}
+
+/** One review round of an agent run's adversary. */
+export interface AgentRunAdversaryRound {
+  round: number;
+  /** The model's own `approved` flag: a label only; approval is "no CRITICAL or HIGH finding". */
+  modelApproved: boolean;
+  /** CRITICAL and HIGH findings left after verification and rulings. */
+  blocking: number;
+  /** Findings of each severity the round ended with. */
+  counts: Record<AdversarySeverity, number>;
+  tests?: AgentRunAdversaryTests;
+  /** Tool steps the review calls of this round took, when the adversary had tools. */
+  toolSteps?: number;
+  /** The verifier: how many findings it confirmed and how many it downgraded, or why it did not run. */
+  verify?: { confirmed: number; downgraded: number } | { skipped: string };
+  /** Grounding that was turned on but did not run this round, as `<what>: <why>` (`tools: time`). */
+  skipped?: string[];
+}
+
+/**
+ * The agent version a follow-up asked for (its original run's) and the one it ran instead.
+ *
+ * `reason: 'execution_mismatch'`: the original run's record of the rows it resolved belongs to
+ * another Temporal execution than the one the follow-up continues, so the follow-up resolved this
+ * side through the version pins instead; `requested` is then absent. `inheritedBy` names the agent
+ * whose model this key's row supplies (`inheritsModelFrom`): a recorded parent row that no longer
+ * resolves.
+ */
 export interface AgentRunVersionFallback {
   side: 'worker' | 'adversary';
   key: string;
-  requested: number;
+  requested?: number;
   resolved: number;
+  reason?: 'execution_mismatch';
+  inheritedBy?: string;
+}
+
+/** The most version fallbacks an outcome lists: both sides, their parents and a mismatch each. */
+export const AGENT_RUN_MAX_VERSION_FALLBACKS = 8;
+
+/**
+ * One version fallback as a sentence, for the pull request body and the outcome card. `code`
+ * renders an agent key (a code span in markdown, the bare key elsewhere).
+ */
+export function versionFallbackText(
+  f: AgentRunVersionFallback,
+  code: (key: string) => string = (key) => key
+): string {
+  const agent = f.inheritedBy
+    ? `${code(f.key)} (the ${f.side} agent ${code(f.inheritedBy)} inherits its model from it)`
+    : `the ${f.side} agent ${code(f.key)}`;
+  if (f.reason === 'execution_mismatch') {
+    return `The original run’s record of ${agent} belongs to another execution of its workflow, so the run-start pins resolved it instead (version ${f.resolved}).`;
+  }
+  const requested =
+    f.requested !== undefined ? `Version ${f.requested} of ${agent}` : `The row of ${agent}`;
+  return `${requested}, which the original run used, no longer resolves, so version ${f.resolved} ran instead.`;
 }
 
 /** One side of a follow-up whose stored model override fell back to the agent's default. */

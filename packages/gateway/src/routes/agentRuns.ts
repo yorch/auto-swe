@@ -51,6 +51,48 @@ function error(reply: FastifyReply, status: number, code: string, message: strin
   return sendError(reply, status, code, message);
 }
 
+type ChainRow = {
+  inheritsModelFrom: string | null;
+  key: string;
+  modelSpec: string | null;
+  scope: string;
+};
+
+/** The model an agent runs by default: its own, else the one it inherits (organization row first). */
+function chainSpec(rows: ChainRow[], start: Pick<ChainRow, 'inheritsModelFrom' | 'modelSpec'>) {
+  const seen = new Set<string>();
+  let row: Pick<ChainRow, 'inheritsModelFrom' | 'modelSpec'> | undefined = start;
+  for (let depth = 0; row && depth < 10; depth++) {
+    if (row.modelSpec) {
+      return row.modelSpec;
+    }
+    const parent: string | null = row.inheritsModelFrom;
+    if (!parent || seen.has(parent)) {
+      return null;
+    }
+    seen.add(parent);
+    // Rows arrive newest version first: the first match of a scope is its latest.
+    row =
+      rows.find((r) => r.key === parent && r.scope === 'ORGANIZATION') ??
+      rows.find((r) => r.key === parent);
+  }
+  return null;
+}
+
+/** `{ workerModel, model }` of a pairing's default models, leaving out whichever is unknown. */
+function defaultPairModels(
+  rows: ChainRow[],
+  worker: Pick<ChainRow, 'inheritsModelFrom' | 'modelSpec'>,
+  adversaryKey: string
+): { model?: string; workerModel?: string } {
+  const adversary =
+    rows.find((r) => r.key === adversaryKey && r.scope === 'ORGANIZATION') ??
+    rows.find((r) => r.key === adversaryKey);
+  const workerModel = chainSpec(rows, worker);
+  const model = adversary ? chainSpec(rows, adversary) : null;
+  return { ...(model ? { model } : {}), ...(workerModel ? { workerModel } : {}) };
+}
+
 export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
   const launch = createAgentRunLauncher(fastify);
@@ -142,7 +184,9 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
               adversaryKey: true,
               adversaryRounds: true,
               description: true,
+              inheritsModelFrom: true,
               key: true,
+              modelSpec: true,
               name: true,
               scope: true,
               version: true,
@@ -161,6 +205,21 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
       for (const r of rows.filter((r) => AGENT_REF_RE.test(r.key))) {
         byKey.set(r.key, [...(byKey.get(r.key) ?? []), r]);
       }
+      // The models a paired agent and its adversary run by default, so the form can say when the
+      // two share a family. Parents an agent inherits its model from are not launchable, so they
+      // are read apart from `rows`.
+      const chainRows = rows.some((r) => r.adversaryKey)
+        ? ((await runUnscoped(
+            'an agent run resolves its agent at GLOBAL and ORGANIZATION scope only',
+            ['Agent'],
+            () =>
+              fastify.prisma.agent.findMany({
+                orderBy: { version: 'desc' },
+                select: { inheritsModelFrom: true, key: true, modelSpec: true, scope: true },
+                where: { isActive: true, OR: agentScopeBranches(orgId) },
+              })
+          )) as ChainRow[])
+        : [];
       const data = [...byKey.entries()].map(([key, versions]) => {
         // Rows arrive newest version first. The worker resolves ORGANIZATION
         // before GLOBAL, so an org override is what an unpinned launch runs.
@@ -171,6 +230,8 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
           adversary: effective.adversaryKey
             ? {
                 key: effective.adversaryKey,
+                // The default models of the pair, for the same-family note; absent when unknown.
+                ...defaultPairModels(chainRows, effective, effective.adversaryKey),
                 rounds: effective.adversaryRounds ?? ADVERSARY_DEFAULT_ROUNDS,
               }
             : null,

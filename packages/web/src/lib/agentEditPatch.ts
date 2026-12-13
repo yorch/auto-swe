@@ -71,6 +71,13 @@ export function buildAgentUpdate(original: AgentRow, draft: AgentRow): UpdateAge
   if ((draft.adversaryRounds ?? null) !== (original.adversaryRounds ?? null)) {
     body.adversaryRounds = draft.adversaryRounds ?? null;
   }
+  // The grounding switches need a key: with none, each is off, and one that was on is sent off.
+  for (const flag of ['adversaryRunTests', 'adversaryTools', 'adversaryVerify'] as const) {
+    const next = draftAdversaryKey !== null && draft[flag] === true;
+    if (next !== (original[flag] ?? false)) {
+      body[flag] = next;
+    }
+  }
   const beforeSkills = original.skillRefs.map((r) => r.skillId);
   const afterSkills = draft.skillRefs.map((r) => r.skillId);
   if (!sameList(beforeSkills, afterSkills)) {

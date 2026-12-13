@@ -36,6 +36,11 @@ function rowsFor(tab: ReportTab, data: ReportTabData): Array<Record<string, unkn
       ...sectionRows('fixLoops', report.fixLoops as Array<Record<string, unknown>>),
       ...sectionRows('reviewers', report.review.byReviewer as Array<Record<string, unknown>>),
       ...sectionRows(
+        'adversaryFindings',
+        ((report as { adversary?: { byAdversary: unknown[] } }).adversary?.byAdversary ??
+          []) as Array<Record<string, unknown>>
+      ),
+      ...sectionRows(
         'mergeByReviewOutcome',
         Object.entries(report.mergeRateByReviewOutcome).map(([reviewOutcome, metrics]) => ({
           reviewOutcome,

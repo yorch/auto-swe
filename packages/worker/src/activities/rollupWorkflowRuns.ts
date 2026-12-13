@@ -11,6 +11,7 @@ import {
 } from '@auto-swe/shared/lib/systemConfig';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import {
+  buildAdversaryFindingDailyRollups,
   buildHumanStepDailyRollups,
   buildReviewVerdictDailyRollups,
   buildWorkflowRunDailyRollups,
@@ -371,6 +372,26 @@ export async function rollupWorkflowRuns(
       ),
     ]);
     const [pullRequests, steps, traces] = sourceRows;
+    const adversaryFindings = runIds.length
+      ? await runUnscoped(
+          'the workflow run rollup reads adversary findings recorded for one selected day',
+          ['AdversaryFinding'],
+          () =>
+            prisma.adversaryFinding.findMany({
+              select: {
+                adversaryModelSpec: true,
+                agentKey: true,
+                delivered: true,
+                humanActedOn: true,
+                ruling: true,
+                runId: true,
+                verified: true,
+                workerModelSpec: true,
+              },
+              where: { runId: { in: runIds } },
+            })
+        )
+      : [];
     const dayRows = buildWorkflowRunDailyRollups({
       now,
       pullRequests: pullRequests
@@ -407,12 +428,24 @@ export async function rollupWorkflowRuns(
       })),
       traces,
     });
+    const adversaryRows = buildAdversaryFindingDailyRollups({
+      findings: adversaryFindings,
+      runs: runs.map((run) => ({
+        attributedOrgId: run.attributedOrgId,
+        attributedTeamId: run.attributedTeamId,
+        id: run.id,
+        launchedById: run.launchedById,
+        repoId: run.attributedRepoId,
+        startedAt: run.startedAt,
+      })),
+    });
     await runUnscoped(
       'the workflow run rollup replaces one complete UTC day atomically',
       [
         'WorkflowRunDailyRollup',
         'HumanStepDailyRollup',
         'ReviewVerdictDailyRollup',
+        'AdversaryFindingDailyRollup',
         'RollupBuiltDay',
       ],
       () =>
@@ -421,6 +454,7 @@ export async function rollupWorkflowRuns(
             await tx.workflowRunDailyRollup.deleteMany({ where: { day: dayStart } });
             await tx.humanStepDailyRollup.deleteMany({ where: { day: dayStart } });
             await tx.reviewVerdictDailyRollup.deleteMany({ where: { day: dayStart } });
+            await tx.adversaryFindingDailyRollup.deleteMany({ where: { day: dayStart } });
             for (let offset = 0; offset < dayRows.length; offset += 500) {
               await tx.workflowRunDailyRollup.createMany({
                 data: dayRows.slice(offset, offset + 500),
@@ -434,6 +468,11 @@ export async function rollupWorkflowRuns(
             for (let offset = 0; offset < reviewRows.length; offset += 500) {
               await tx.reviewVerdictDailyRollup.createMany({
                 data: reviewRows.slice(offset, offset + 500),
+              });
+            }
+            for (let offset = 0; offset < adversaryRows.length; offset += 500) {
+              await tx.adversaryFindingDailyRollup.createMany({
+                data: adversaryRows.slice(offset, offset + 500),
               });
             }
             await markRollupDayBuilt(tx, dayStart, WORKFLOW_RUN_ROLLUP_BUCKET_VERSION, now);

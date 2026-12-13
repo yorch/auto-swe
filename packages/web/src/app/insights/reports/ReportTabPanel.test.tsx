@@ -177,6 +177,42 @@ it('keeps the quality report populated when non-verdict rows exist', () => {
   expect(screen.getByRole('region', { name: 'Quality report' })).toBeTruthy();
 });
 
+it('shows adversary findings per model pair', () => {
+  render(
+    <ReportTabPanel
+      data={{
+        adversary: {
+          byAdversary: [
+            {
+              adversaryModelSpec: 'openai/gpt-6.1-sol',
+              agentKey: 'implementer',
+              findings: 8,
+              humanActedOnRate: 0.25,
+              resolutionRate: 0.5,
+              ruled: 6,
+              unconfirmedRate: null,
+              withdrawnRate: 0.25,
+              workerModelSpec: 'anthropic/claude-opus-5-5',
+            },
+          ],
+        },
+        ciSelfHealRate: null,
+        fixLoops: [],
+        gates: [],
+        mergeRateByReviewOutcome: {
+          withoutRejectingVerdict: { mergedRuns: 0, mergeRate: null, runsWithPr: 0 },
+          withRejectingVerdict: { mergedRuns: 0, mergeRate: null, runsWithPr: 0 },
+        },
+        review: { byReviewer: [], nonVerdictRows: 0 },
+      }}
+      tab="quality"
+    />
+  );
+
+  expect(screen.getByText('Adversary findings')).toBeTruthy();
+  expect(screen.getByText(/implementer reviewed by openai\/gpt-6\.1-sol/)).toBeTruthy();
+});
+
 it('renders team delivery and rollup freshness details', () => {
   render(
     <ReportTabPanel

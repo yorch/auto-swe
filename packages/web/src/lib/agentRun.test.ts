@@ -114,6 +114,24 @@ describe('parseAgentRunOutcome adversary', () => {
     expect(a?.status).toBe('skipped');
     expect(a?.findings).toEqual([{ detail: '', severity: 'LOW', title: 't' }]);
   });
+
+  it('reads version fallbacks: a parent, an execution mismatch, and drops a malformed one', () => {
+    const a = parseAgentRunOutcome({
+      adversary: {
+        roundsRun: 1,
+        status: 'approved',
+        versionFallbacks: [
+          { inheritedBy: 'sec', key: 'reviewer', requested: 2, resolved: 4, side: 'worker' },
+          { key: 'sec', reason: 'execution_mismatch', resolved: 3, side: 'worker' },
+          { key: 'adv', resolved: 3, side: 'adversary' },
+        ],
+      },
+    })?.adversary;
+    expect(a?.versionFallbacks).toEqual([
+      { inheritedBy: 'sec', key: 'reviewer', requested: 2, resolved: 4, side: 'worker' },
+      { key: 'sec', reason: 'execution_mismatch', resolved: 3, side: 'worker' },
+    ]);
+  });
 });
 
 describe('buildLaunchBody', () => {

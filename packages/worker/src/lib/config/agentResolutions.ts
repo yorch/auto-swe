@@ -64,6 +64,27 @@ export function resolutionsOf(raw: unknown): Record<string, AgentResolution> {
 }
 
 /**
+ * A run's `agentResolutions` for the follow-up of one execution of it (`sourceExecution`, the
+ * Temporal run id the follow-up's source names). The record is used only when it names that
+ * execution (`PIN_EXECUTION_KEY`); a record of another execution, or one that names none, is no
+ * record, and `mismatch` says one was dropped. With no `sourceExecution` (a source written before
+ * it was recorded) the record is used whatever it names, as before.
+ */
+export function resolutionsForExecution(
+  raw: unknown,
+  sourceExecution: string | null | undefined
+): { resolutions: Record<string, AgentResolution>; mismatch: boolean } {
+  const resolutions = resolutionsOf(raw);
+  if (!sourceExecution) {
+    return { mismatch: false, resolutions };
+  }
+  if (asObject(raw)?.[PIN_EXECUTION_KEY] === sourceExecution) {
+    return { mismatch: false, resolutions };
+  }
+  return { mismatch: Object.keys(resolutions).length > 0, resolutions: {} };
+}
+
+/**
  * `(execution, key)` pairs this process has already seen recorded, so a run's later resolutions
  * of the same key (every LLM call resolves its agent) cost no database read. Bounded: cleared
  * wholesale when it grows past the cap, which costs at most one extra read per pair.

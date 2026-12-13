@@ -17,7 +17,7 @@ import {
 } from '@auto-swe/shared/types/api';
 import { advisoryWarnings } from './advisoryWarnings.js';
 import { BUILTIN_PROVIDERS } from './credentialService.js';
-import { catalogWarnings } from './modelCatalogService.js';
+import { catalogWarnings, pairingFamilyWarnings } from './modelCatalogService.js';
 import { pluginNamesOf } from './pluginSnapshot.js';
 import { isUniqueConstraintError } from './prismaErrors.js';
 import { scanSkillAdvisory } from './skillScan.js';
@@ -89,6 +89,14 @@ export interface AgentBaseInput {
   /** How many critique rounds the adversary gets; null = the default. Needs `adversaryKey`. */
   adversaryRounds?: number | null;
   /**
+   * The pairing's opt-in grounding: run the tests on a review copy before each review, give the
+   * adversary read-only tools over it, confirm its CRITICAL/HIGH findings. Each needs
+   * `adversaryKey`; platform-ADMIN only, like the pairing.
+   */
+  adversaryRunTests?: boolean;
+  adversaryTools?: boolean;
+  adversaryVerify?: boolean;
+  /**
    * Activation belongs to the lineage, not to a version: it is preserved, not set, unless the
    * caller asks for it back. `true` reactivates a deactivated lineage deliberately — what a restore
    * refuses to do as a side effect. There is no `false`: deactivating is `deactivateAgentLineage`,
@@ -110,7 +118,13 @@ export type AdversarySaveError = AdversaryPairingError;
  */
 export async function adversarySaveError(
   prisma: AgentReader,
-  merged: { adversaryKey?: string | null; adversaryRounds?: number | null },
+  merged: {
+    adversaryKey?: string | null;
+    adversaryRounds?: number | null;
+    adversaryRunTests?: boolean;
+    adversaryTools?: boolean;
+    adversaryVerify?: boolean;
+  },
   scopeKey: AgentScopeKey,
   keyChanged: boolean
 ): Promise<AdversarySaveError | null> {
@@ -770,6 +784,67 @@ async function agentCatalogWarnings(
 }
 
 /**
+ * The model a version runs: its own, else the one it inherits along the platform-wide chain.
+ * `null` when it has none or the chain is broken.
+ */
+async function effectiveModelSpec(
+  prisma: AgentReader,
+  version: { inheritsModelFrom: string | null; modelSpec: string | null }
+): Promise<string | null> {
+  return version.modelSpec ?? (await inheritedModelSpec(prisma, version.inheritsModelFrom));
+}
+
+/**
+ * Advisory: the paired adversary runs on the same model family as the agent. The adversary is
+ * the latest active agent of its key at the version's own scope, then a team's organization,
+ * then GLOBAL (the order a run resolves it in); each side's model follows `inheritsModelFrom`. Empty with no pairing.
+ */
+export async function adversaryFamilyWarnings(
+  prisma: PrismaClient,
+  agent: AgentRow
+): Promise<string[]> {
+  if (!agent.adversaryKey) {
+    return [];
+  }
+  const adversaryKey = agent.adversaryKey;
+  const select = { inheritsModelFrom: true, modelSpec: true } as const;
+  // The order a run resolves it in: the version's own scope, a team's organization, then GLOBAL.
+  const candidates: AgentScopeKey[] = [];
+  if (agent.scope !== 'GLOBAL') {
+    candidates.push({ ...agent, key: adversaryKey });
+  }
+  if (agent.scope === 'TEAM' && agent.teamId) {
+    const team = await prisma.team.findUnique({
+      select: { orgId: true },
+      where: { id: agent.teamId },
+    });
+    if (team?.orgId) {
+      candidates.push({ key: adversaryKey, orgId: team.orgId, scope: 'ORGANIZATION' });
+    }
+  }
+  candidates.push({ key: adversaryKey, scope: 'GLOBAL' });
+  let adversary: { inheritsModelFrom: string | null; modelSpec: string | null } | null = null;
+  for (const candidate of candidates) {
+    adversary = await prisma.agent.findFirst({
+      orderBy: { version: 'desc' },
+      select,
+      where: { ...scopeWhere(candidate), isActive: true },
+    });
+    if (adversary) {
+      break;
+    }
+  }
+  if (!adversary) {
+    return [];
+  }
+  return pairingFamilyWarnings(
+    prisma,
+    await effectiveModelSpec(prisma, agent),
+    await effectiveModelSpec(prisma, adversary)
+  );
+}
+
+/**
  * Advisory warnings for an agent version whose own model no run could call: no
  * credential for its provider is reachable from the agent's scope, or the only
  * ones there lack the apiBase a non-built-in provider needs. Without them the
@@ -853,6 +928,7 @@ export async function createAgent(
   agent: AgentRow;
   catalogWarnings: string[];
   credentialWarnings: string[];
+  pairingWarnings: string[];
   scanWarnings: string[];
 }> {
   if ((await maxVersion(prisma, key)) > 0) {
@@ -868,6 +944,9 @@ export async function createAgent(
         data: {
           adversaryKey: base.adversaryKey ?? null,
           adversaryRounds: base.adversaryRounds ?? null,
+          adversaryRunTests: base.adversaryRunTests ?? false,
+          adversaryTools: base.adversaryTools ?? false,
+          adversaryVerify: base.adversaryVerify ?? false,
           channelId: scopeWhere(key).channelId,
           createdById: actorId,
           credentialId: base.credentialId ?? null,
@@ -919,7 +998,12 @@ export async function createAgent(
     () => agentCredentialWarnings(prisma, agent),
     []
   );
-  return { agent, catalogWarnings, credentialWarnings, scanWarnings };
+  const pairingWarnings = await advisoryWarnings(
+    'adversary pairing',
+    () => adversaryFamilyWarnings(prisma, agent),
+    []
+  );
+  return { agent, catalogWarnings, credentialWarnings, pairingWarnings, scanWarnings };
 }
 
 /**
@@ -936,6 +1020,7 @@ export async function updateAgent(
   agent: AgentRow;
   catalogWarnings: string[];
   credentialWarnings: string[];
+  pairingWarnings: string[];
   scanWarnings: string[];
   /**
    * The activation the write observed under the lineage's lock. A caller that audits the change
@@ -997,6 +1082,9 @@ export async function updateAgent(
         data: {
           adversaryKey: pick(base.adversaryKey, current.adversaryKey),
           adversaryRounds: pick(base.adversaryRounds, current.adversaryRounds),
+          adversaryRunTests: pick(base.adversaryRunTests, current.adversaryRunTests),
+          adversaryTools: pick(base.adversaryTools, current.adversaryTools),
+          adversaryVerify: pick(base.adversaryVerify, current.adversaryVerify),
           channelId: current.channelId,
           createdById: actorId,
           credentialId: pick(base.credentialId, current.credentialId),
@@ -1058,7 +1146,12 @@ export async function updateAgent(
     () => agentCredentialWarnings(prisma, agent),
     []
   );
-  return { agent, catalogWarnings, credentialWarnings, scanWarnings, wasActive };
+  const pairingWarnings = await advisoryWarnings(
+    'adversary pairing',
+    () => adversaryFamilyWarnings(prisma, agent),
+    []
+  );
+  return { agent, catalogWarnings, credentialWarnings, pairingWarnings, scanWarnings, wasActive };
 }
 
 /**

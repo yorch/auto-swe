@@ -40,6 +40,7 @@ import type { CodeResult, RepoWorkRequest } from '@auto-swe/shared/types/workflo
 import { ApplicationFailure, activityInfo } from '@temporalio/activity';
 import { z } from 'zod';
 import { persistActivityTrace } from '../lib/activityContext.js';
+import { markHumanActedOnFindings } from '../lib/adversaryFindings.js';
 import { AgentTracer } from '../lib/agentTracer.js';
 import { feedbackInjectionScreen, fenceCiLogs, fenceReviewFeedback } from '../lib/ciLogGuard.js';
 import { resolveAgentSpec } from '../lib/config/agentSpec.js';
@@ -751,6 +752,16 @@ async function gatherPrFeedbackImpl(request: RepoWorkRequest): Promise<GatherRes
         threadId: thread.threadId,
       });
       briefParts.push(block);
+    }
+    // The adversary's findings on the run that opened this pull request, matched against the
+    // threads a person raised: how often a reviewer's finding is what a human asks about later.
+    // Measurement only; a failure there never changes the round.
+    if (prRow?.runId && briefThreads.length > 0) {
+      await markHumanActedOnFindings({
+        runId: prRow.runId,
+        temporalRunId: prRow.temporalRunId,
+        threads: briefThreads,
+      });
     }
     // ── 7b. A person's `/auto-swe fix` can also address Qodo's open findings. Off by default,
     // and only on a pull request the platform opened. Qodo is read once, without waiting: a
@@ -1692,7 +1703,10 @@ async function runAgentPrFeedbackTaskImpl(input: {
   const { key, version } = parseAgentRef(gather.agentRef);
   // The version the original run used: its `key@version` ref, else its run-start pin.
   const { originalAgentVersion, pinsOf } = await import('../lib/storedAgentChange.js');
-  const { resolutionsOf } = await import('../lib/config/agentResolutions.js');
+  const { followUpReproduction } = await import('../lib/followUpReproduction.js');
+  // The execution that opened the pull request: only its record, runtimes and plugin versions are
+  // reproduced. A row from before the column existed reproduces the record as before.
+  const reproduction = await followUpReproduction(originalRun, prRow?.temporalRunId);
   const originalVersion = originalAgentVersion(gather.agentRef, originalRun?.agentVersions);
   if (!isLaunchableAgentKey(key)) {
     throw ApplicationFailure.nonRetryable(
@@ -1796,9 +1810,11 @@ async function runAgentPrFeedbackTaskImpl(input: {
       ...(models.adversaryRequest ? { request: models.adversaryRequest } : {}),
     },
     originalPins: pinsOf(originalRun?.agentVersions),
-    // The Agent rows the original run resolved, ahead of the pins: an ORGANIZATION override or
-    // an agent created after the original run started is reproduced by row id.
-    originalResolutions: resolutionsOf(originalRun?.agentResolutions),
+    // The Agent rows the original execution resolved (with the parents their models inherit
+    // from), ahead of the pins: an ORGANIZATION override or an agent created after the original
+    // run started is reproduced by row id; and the loop and plugin versions it ran with.
+    originalResolutions: reproduction.resolutions,
+    originalRunPins: reproduction,
     ...(models.modelOverride ? { modelOverride: models.modelOverride } : {}),
     ...(models.fallbacks.length ? { modelFallbacks: models.fallbacks } : {}),
   });

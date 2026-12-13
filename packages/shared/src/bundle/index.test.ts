@@ -481,12 +481,13 @@ describe('schema v4 adversary pairing', () => {
         { adversaryKey: 'b', key: 'a', name: 'A' },
         { adversaryRounds: 2, key: 'a', name: 'A' },
         { adversaryKey: null, key: 'a', name: 'A' },
+        { adversaryRunTests: true, key: 'a', name: 'A' },
+        { adversaryTools: false, key: 'a', name: 'A' },
+        { adversaryVerify: true, key: 'a', name: 'A' },
       ]) {
         const m = { ...build([agent]), bundleSchemaVersion: version };
         expect(() => parseBundle(json(m))).toThrow(BundleSchemaVersionError);
-        expect(() => parseBundle(json(m))).toThrow(
-          /adversaryKey and adversaryRounds need schema 4/
-        );
+        expect(() => parseBundle(json(m))).toThrow(/the adversary fields need schema 4/);
       }
     }
   });

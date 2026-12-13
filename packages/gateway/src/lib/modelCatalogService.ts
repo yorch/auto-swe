@@ -5,6 +5,11 @@ import {
   builtinModelSpec,
 } from '@auto-swe/shared/lib/builtinModels';
 import { pricedSpecs } from '@auto-swe/shared/lib/modelDiscovery';
+import {
+  type FamilyCatalog,
+  modelFamily,
+  sameFamilyWarning,
+} from '@auto-swe/shared/lib/modelFamily';
 import { parseProviderModelSpec } from '@auto-swe/shared/lib/modelSpec';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 
@@ -128,6 +133,49 @@ export async function catalogWarnings(
     warnings.push(`'${spec}' is deprecated in the model catalog.`);
   }
   return warnings;
+}
+
+/** The catalog's `family` for each of `specs`, keyed by canonical spec; rows with none are left out. */
+export async function familyCatalogFor(
+  prisma: PrismaClient,
+  specs: readonly string[]
+): Promise<FamilyCatalog> {
+  const where: Array<{ provider: string; modelId: string }> = [];
+  for (const spec of specs) {
+    try {
+      where.push(parseProviderModelSpec(spec));
+    } catch {
+      // an unparseable spec has no row
+    }
+  }
+  if (where.length === 0) {
+    return new Map();
+  }
+  const rows = await prisma.modelCatalogEntry.findMany({
+    select: { family: true, modelId: true, provider: true },
+    where: { OR: where },
+  });
+  return new Map(rows.map((r) => [`${r.provider}/${r.modelId}`, { family: r.family }]));
+}
+
+/**
+ * Advisory: the worker and its adversary run on the same model family, so the adversary tends to
+ * share the author's blind spots. Empty when either model is unknown or the families differ. Never
+ * blocks a save — a deployment with one provider has no other family to pair with.
+ */
+export async function pairingFamilyWarnings(
+  prisma: PrismaClient,
+  workerSpec: string | null,
+  adversarySpec: string | null
+): Promise<string[]> {
+  if (!(workerSpec && adversarySpec)) {
+    return [];
+  }
+  const catalog = await familyCatalogFor(prisma, [workerSpec, adversarySpec]);
+  const worker = modelFamily(workerSpec, catalog);
+  return worker && worker === modelFamily(adversarySpec, catalog)
+    ? [sameFamilyWarning(worker, workerSpec, adversarySpec)]
+    : [];
 }
 
 export interface UnpricedSpec {

@@ -3002,3 +3002,72 @@ new worker. Nothing is needed to accept the new default.
 
 **Verify.** `GET /api/v1/config/settings/agentRun.maxReviewedDiffChars` (or the platform settings page)
 shows the value you chose.
+
+### Adversary findings are recorded for measurement: migration (`the commit that adds migration 20261213110000_adversary_findings`)
+
+**Affected.** Every deployment, on upgrade.
+
+**What changes.** Two tables are added: `adversary_findings` (one row per finding an adversary reports, removed
+with its run) and `adversary_finding_daily_rollups` (built by the workflow-run rollup sweep). The new worker
+writes the first and the sweep writes the second, and the Prisma client of the new gateway and worker selects
+them in the quality report, so a database without the tables fails the quality report and the rollup sweep
+(recording itself is best effort and only logs). Nothing is backfilled: runs from before the upgrade have no
+findings and add no rows.
+
+**Actions.** Run `yarn db:deploy` (or the migration job of your deployment) before starting the new gateway and
+worker.
+
+**Verify.** `_prisma_migrations` lists `20261213110000_adversary_findings` as finished, and the quality report
+shows an `adversary` section after an agent run with an adversary has finished.
+
+### Model catalog rows carry a family: migration (`the commit that adds migration 20261213100000_model_catalog_family`)
+
+**Affected.** Every deployment, on upgrade.
+
+**What changes.** `model_catalog_entries` gains a nullable `family` column, set to `claude`, `gpt` or `gemini`
+for the built-in Anthropic, OpenAI and Google rows (the migration fills the built-in rows already there; a custom row is left null and classed from its
+spec). The agent library, the agent
+run launch form and response, and the run outcome use it to warn when a worker and its adversary share a family.
+The Prisma client of the new gateway and worker selects the column, so a database without it fails catalog reads.
+
+**Actions.** Run `yarn db:deploy` (or the migration job of your deployment) before starting the new gateway and
+worker. Nothing else is needed; set `family` on a custom model to group it with the family it belongs to.
+
+**Verify.** `_prisma_migrations` lists `20261213100000_model_catalog_family` as finished, and
+`GET /api/v1/platform/model-catalog` shows `"family": "claude"` on the `anthropic` built-in rows.
+
+### Pull requests name the execution that opened them: migration (`the commit that adds migration 20261213120000_pull_request_temporal_run_id`)
+
+**Affected.** Every deployment, on upgrade.
+
+**What changes.** `pull_requests` gains a nullable `temporal_run_id` column. An agent run writes the Temporal run
+id of its execution there when it opens its draft pull request, and names the same id in its result
+(`executionRunId`). A pull-request feedback follow-up and a stored review fix then reproduce the agent rows,
+runtimes and plugin versions of that execution only. The Prisma client of the new gateway and worker selects the
+column, so a database without it fails pull-request reads. Nothing is backfilled: a pull request or stored
+result from before the upgrade names no execution, and its follow-ups behave as before (the recorded rows are
+used whichever execution recorded them, and the runtimes and plugin versions are the follow-up's own).
+
+**Actions.** Run `yarn db:deploy` (or the migration job of your deployment) before starting the new gateway and
+worker.
+
+**Verify.** `_prisma_migrations` lists `20261213120000_pull_request_temporal_run_id` as finished, and a draft pull
+request an agent run opens after the upgrade has a non-null `temporal_run_id`.
+
+### Agent versions carry adversary grounding switches: migration (`the commit that adds migration 20261213130000_agent_adversary_grounding`)
+
+**Affected.** Every deployment, on upgrade.
+
+**What changes.** `agents` gains three boolean columns, `adversary_run_tests`, `adversary_tools` and
+`adversary_verify`, all `NOT NULL DEFAULT false`, so every existing Agent version keeps reviewing as before
+until an administrator turns a switch on in the agent library. The Prisma client of the new gateway and worker
+selects them, so a database without them fails agent reads. The adversary loop also changes for every paired
+agent, with no switch: only `CRITICAL` and `HIGH` findings start a revision and decide approval (the model's
+`approved` is a label), findings carry ids the next review rules on, and the best-reviewed round's tree is
+delivered. A new setting, `agentRun.adversaryMaxSteps` (default 15), bounds an adversary call that has tools.
+
+**Actions.** Run `yarn db:deploy` (or the migration job of your deployment) before starting the new gateway and
+worker. Nothing else is needed.
+
+**Verify.** `_prisma_migrations` lists `20261213130000_agent_adversary_grounding` as finished, and the agent
+library's edit form shows the three switches, off, beside the adversary pairing.

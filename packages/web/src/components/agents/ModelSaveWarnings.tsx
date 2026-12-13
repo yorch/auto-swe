@@ -3,15 +3,18 @@ import { Alert } from '@/components/ui/Alert';
 /**
  * The model-related advisories a saved agent can carry. The agent is saved either way: the
  * catalog says the model is unpriced, deprecated or the wrong kind, and the credential list says
- * nothing reachable can authenticate its provider (or that a custom provider has no `apiBase`).
+ * nothing reachable can authenticate its provider (or that a custom provider has no `apiBase`), and
+ * the pairing says the adversary runs on the same model family as the agent it checks.
  */
 export function ModelSaveWarnings({
   catalogWarnings,
   credentialWarnings,
+  pairingWarnings,
   runtimeWarnings,
 }: {
   catalogWarnings?: string[];
   credentialWarnings?: string[];
+  pairingWarnings?: string[];
   runtimeWarnings?: string[];
 }) {
   return (
@@ -21,6 +24,9 @@ export function ModelSaveWarnings({
       )}
       {credentialWarnings && credentialWarnings.length > 0 && (
         <Alert variant="warning">Credentials: {credentialWarnings.join(' ')}</Alert>
+      )}
+      {pairingWarnings && pairingWarnings.length > 0 && (
+        <Alert variant="warning">Adversary pairing: {pairingWarnings.join(' ')}</Alert>
       )}
       {runtimeWarnings && runtimeWarnings.length > 0 && (
         <Alert variant="warning">

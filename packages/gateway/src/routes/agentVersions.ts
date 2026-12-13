@@ -424,7 +424,13 @@ export const agentVersionRoutes: FastifyPluginAsync = async (fastify) => {
       // The pairing is restored with its version, and must still name an agent the API would accept.
       const adversaryError = await adversarySaveError(
         fastify.prisma,
-        { adversaryKey: source.adversaryKey, adversaryRounds: source.adversaryRounds },
+        {
+          adversaryKey: source.adversaryKey,
+          adversaryRounds: source.adversaryRounds,
+          adversaryRunTests: source.adversaryRunTests,
+          adversaryTools: source.adversaryTools,
+          adversaryVerify: source.adversaryVerify,
+        },
         {
           channelId: anchor.channelId,
           key: anchor.key,
@@ -486,6 +492,9 @@ export const agentVersionRoutes: FastifyPluginAsync = async (fastify) => {
           {
             adversaryKey: source.adversaryKey,
             adversaryRounds: source.adversaryRounds,
+            adversaryRunTests: source.adversaryRunTests,
+            adversaryTools: source.adversaryTools,
+            adversaryVerify: source.adversaryVerify,
             credentialId: source.credentialId,
             description: source.description,
             harnessProfiles: source.harnessProfiles,
@@ -520,7 +529,7 @@ export const agentVersionRoutes: FastifyPluginAsync = async (fastify) => {
         }
         throw err;
       }
-      const { agent, catalogWarnings, credentialWarnings, scanWarnings } = saved;
+      const { agent, catalogWarnings, credentialWarnings, pairingWarnings, scanWarnings } = saved;
       // A restored model can strand harness agents that inherit it: say so, refuse nothing.
       const runtimeWarnings =
         source.modelSpec !== latest.modelSpec
@@ -543,6 +552,7 @@ export const agentVersionRoutes: FastifyPluginAsync = async (fastify) => {
         ...(scanWarnings.length > 0 ? { scanWarnings } : {}),
         ...(catalogWarnings.length > 0 ? { catalogWarnings } : {}),
         ...(credentialWarnings.length > 0 ? { credentialWarnings } : {}),
+        ...(pairingWarnings.length > 0 ? { pairingWarnings } : {}),
         ...(runtimeWarnings.length > 0 ? { runtimeWarnings } : {}),
         ...(inactiveSkills.length > 0
           ? {

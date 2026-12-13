@@ -18,6 +18,8 @@ export interface CatalogEntryInput {
   status?: ModelStatus;
   displayName?: string | null;
   notes?: string | null;
+  /** The model family (`claude`, `gpt`, ...); null lets the spec decide. */
+  family?: string | null;
   /** Multiples of the input price; null clears the override. */
   cacheReadMultiplier?: number | null;
   cacheWrite5mMultiplier?: number | null;

@@ -2335,6 +2335,36 @@ describe('agent adversary pairing', () => {
     await app.close();
   });
 
+  it('stores the grounding switches with a key, off by default', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findFirst.mockImplementation(async ({ where }: { where: { key?: string } }) =>
+      where.key === 'reviewer' ? { id: 'adv' } : null
+    );
+    mockPrisma.agent.create.mockResolvedValue({ id: 'new-1', version: 1 });
+    const res = await create(app, {
+      adversaryKey: 'reviewer',
+      adversaryRunTests: true,
+      adversaryVerify: true,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(mockPrisma.agent.create.mock.calls[0]?.[0].data).toMatchObject({
+      adversaryRunTests: true,
+      adversaryTools: false,
+      adversaryVerify: true,
+    });
+    await app.close();
+  });
+
+  it('refuses a grounding switch without a key', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findFirst.mockResolvedValue(null);
+    const res = await create(app, { adversaryTools: true });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('ADVERSARY_GROUNDING_WITHOUT_KEY');
+    expect(mockPrisma.agent.create).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it('refuses rounds without a key', async () => {
     const { app, mockPrisma } = await buildAdminApp();
     mockPrisma.agent.findFirst.mockResolvedValue(null);
