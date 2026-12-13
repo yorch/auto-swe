@@ -237,7 +237,7 @@ row with a run is the run's, whatever the activity named.
 
 | Runless work | Attributed to |
 |---|---|
-| In-app assistant turn and conversation title (`appAssistant`, `assistantTitler`; workflow `assistant-<conversationId>`) | The user's one active team; nobody when they belong to none or to several |
+| In-app assistant turn and conversation title (`appAssistant`, `assistantTitler`; workflow `assistant-<conversationId>`) | The user's one active team; nobody when they belong to none or to several, when their memberships span more than one organization, or for a platform administrator (the assistant may have read what that team's leads may not see) |
 | Workflow authoring, refinement and explanation (`workflowAuthor`, `workflowExplainer`), including a Slack channel's generate and refine when it runs without a channel run | The team the gateway authorised the request for: the template's owning team, or the channel's team; nobody for a platform-wide template |
 | Repository dependency inference (`repoDependencyInferrer`) | The repository's owning team |
 | Lesson consolidation (`lessonConsolidator`) | The repository's owning team |

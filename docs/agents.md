@@ -2086,8 +2086,11 @@ launch charged its request to an organization (`RunInput.billingOrgId`), is attr
 organization, the one billing names, keeping its channel's or template's team only when that team
 belongs to it. A workflow with no run names its owner itself with
 `withSpendOwner`: authoring and explaining charge the requesting team, lesson consolidation and
-dependency inference the repository's team, and the eval harness the dataset's team (or its
-organization, for an ORGANIZATION-scoped dataset). The in-app assistant and its titler charge the signed-in user (`ownerOfUser`): the user's team and
+dependency inference the repository's team, epic planning its first repository's team, campaign
+planning the campaign's owning team, run-plan generation and routing the requesting team, an
+orchestrator turn the orchestration's team, a run title the run's request (its repository's team,
+else the team or organization its launch was charged to, else its requester), and the eval harness
+the dataset's team (or its organization, for an ORGANIZATION-scoped dataset). The in-app assistant and its titler charge the signed-in user (`ownerOfUser`): the user's team and
 organization when they are a member of exactly one team, so the team's monthly cap counts the spend
 (as runless spend, rows with a `teamId` and no run); the organization alone when they belong to
 several teams in it; nobody when they span several organizations. Only teams that are active
@@ -2102,8 +2105,10 @@ fails attributes the row to nobody.
 A runless row also carries a separate governance team, `attributedTeamId`, which places its security
 events on a team's Governance tab ([autonomy-policies.md §6.1](./autonomy-policies.md#61-a-teams-read-only-view)).
 The activity names it with `withTraceTeam` (`lib/traceTeam.ts`) beside its spend owner, and the two
-are decided apart: the in-app assistant's governance team is the user's one active team whatever
-organizations they belong to, and nothing that counts spend — caps, budgets, billing, the usage
+are decided apart: the in-app assistant's governance team is the user's one active team, and nobody
+for a user whose memberships span more than one organization or for a platform administrator (the
+assistant may have read data that team's leads may not see, and the team feed shows a row's input and
+output), and nothing that counts spend — caps, budgets, billing, the usage
 report — reads it. A row with a run never carries it.
 
 With these columns `AgentTrace` is a tenant-scoped model for the `tenantGuard`: a mass query on it
@@ -2111,8 +2116,7 @@ carries a `teamId`/`orgId` predicate or declares itself with `runUnscoped`.
 
 **Limitations.**
 
-- **Some rows have no owner.** A GLOBAL eval dataset, an epic's planning call (its work request
-  spans repositories), repository-access sync, a memory re-embed, and a run whose template,
+- **Some rows have no owner.** A GLOBAL eval dataset, repository-access sync, a memory re-embed, and a run whose template,
   channel and repositories are all unowned write null `teamId`/`orgId`.
 - **A multi-team user's assistant spend is organization-level.** An assistant conversation names no
   team, so for a user in several teams the rows carry the organization only and count against no

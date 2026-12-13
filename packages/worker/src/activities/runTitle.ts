@@ -87,12 +87,14 @@ export async function nameAgentRun(input: RunTitleInput): Promise<NameAgentRunRe
         ? traceTeamOfConnection(run.connectionId)
         : traceTeamOfTeam(run.billingTeamId)
     ).catch(() => null);
+    // One lookup for the model call and the trace write; a failure is an unowned call.
+    const owner = ownerOfRunInput(run).catch(() => ({}));
     try {
       const spec = await resolveAgentSpec({
         agentKey: AGENT_KEY as ModelBackedAgentKey,
         outputSchema: RunTitleSchema,
       });
-      const result = await withSpendOwner(ownerOfRunInput(run), () =>
+      const result = await withSpendOwner(owner, () =>
         runAgent<z.infer<typeof RunTitleSchema>>(spec, `<prompt>\n${clipped}\n</prompt>`, {
           maxSteps: 1,
           spanName: 'llm.run_title',
@@ -105,7 +107,11 @@ export async function nameAgentRun(input: RunTitleInput): Promise<NameAgentRunRe
       }
       title = normalizeRunTitle(parsed.data.title);
     } finally {
-      await withTraceTeam(traceTeam, () => persistActivityTrace(tracer, AGENT_KEY));
+      // Inside the spend scope too: outside it the rows fall back to the `run-title-…` workflow,
+      // which has no run, and carry no owner at all.
+      await withSpendOwner(owner, () =>
+        withTraceTeam(traceTeam, () => persistActivityTrace(tracer, AGENT_KEY))
+      );
     }
     if (title === '') {
       return 'declined';

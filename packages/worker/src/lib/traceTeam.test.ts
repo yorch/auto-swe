@@ -2,15 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   connection: vi.fn(),
-  memberships: vi.fn(),
   team: vi.fn(),
+  user: vi.fn(),
 }));
 
 vi.mock('@auto-swe/shared/db', () => ({
   prisma: {
     connection: { findUnique: h.connection },
     team: { findUnique: h.team },
-    teamMembership: { findMany: h.memberships },
+    user: { findUnique: h.user },
   },
 }));
 
@@ -27,26 +27,55 @@ beforeEach(() => {
 });
 
 describe('traceTeamOfUser — an assistant conversation’s team', () => {
+  const user = (
+    teams: Array<{ id: string; orgId: string | null }>,
+    over: { orgIds?: string[]; role?: string } = {}
+  ) => ({
+    memberships: teams.map((team) => ({ team })),
+    orgMemberships: (over.orgIds ?? []).map((orgId) => ({ orgId })),
+    role: over.role ?? 'USER',
+  });
+
   it('is the user’s only active team', async () => {
-    h.memberships.mockResolvedValue([{ teamId: 'team-a' }]);
+    h.user.mockResolvedValue(user([{ id: 'team-a', orgId: 'org-1' }], { orgIds: ['org-1'] }));
     await expect(traceTeamOfUser('u1')).resolves.toBe('team-a');
-    expect(h.memberships).toHaveBeenCalledWith({
-      select: { teamId: true },
-      take: 2,
-      where: { team: { isActive: true }, userId: 'u1' },
-    });
+    expect(h.user).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          memberships: expect.objectContaining({ where: { team: { isActive: true } } }),
+        }),
+        where: { id: 'u1' },
+      })
+    );
   });
 
   it('is nobody for a user in several teams: the platform cannot know which one', async () => {
-    h.memberships.mockResolvedValue([{ teamId: 'team-a' }, { teamId: 'team-b' }]);
+    h.user.mockResolvedValue(
+      user([
+        { id: 'team-a', orgId: null },
+        { id: 'team-b', orgId: null },
+      ])
+    );
     await expect(traceTeamOfUser('u1')).resolves.toBeNull();
   });
 
-  it('is nobody for a user in no team, or with no user', async () => {
-    h.memberships.mockResolvedValue([]);
+  it('is nobody for a one-team user who also belongs to another organization', async () => {
+    h.user.mockResolvedValue(user([{ id: 'team-a', orgId: 'org-1' }], { orgIds: ['org-2'] }));
     await expect(traceTeamOfUser('u1')).resolves.toBeNull();
+  });
+
+  it('is nobody for a platform administrator seated in one team', async () => {
+    h.user.mockResolvedValue(user([{ id: 'team-a', orgId: null }], { role: 'ADMIN' }));
+    await expect(traceTeamOfUser('u1')).resolves.toBeNull();
+  });
+
+  it('is nobody for a user in no team, an unknown user, or with no user', async () => {
+    h.user.mockResolvedValue(user([]));
+    await expect(traceTeamOfUser('u1')).resolves.toBeNull();
+    h.user.mockResolvedValue(null);
+    await expect(traceTeamOfUser('u2')).resolves.toBeNull();
     await expect(traceTeamOfUser(undefined)).resolves.toBeNull();
-    expect(h.memberships).toHaveBeenCalledTimes(1);
+    expect(h.user).toHaveBeenCalledTimes(2);
   });
 });
 

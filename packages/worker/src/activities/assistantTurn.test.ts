@@ -8,7 +8,7 @@ const db = vi.hoisted(() => ({
     update: vi.fn(),
     updateMany: vi.fn(),
   },
-  teamMembership: { findMany: vi.fn() },
+  user: { findUnique: vi.fn() },
 }));
 vi.mock('@auto-swe/shared/db', () => ({ prisma: db }));
 vi.mock('@auto-swe/shared/config', () => ({ resolveSetting: vi.fn().mockResolvedValue(7) }));
@@ -64,12 +64,16 @@ beforeEach(() => {
   db.assistantMessage.update.mockResolvedValue({});
   db.assistantMessage.updateMany.mockResolvedValue({ count: 1 });
   db.assistantConversation.update.mockResolvedValue({});
-  db.teamMembership.findMany.mockResolvedValue([]);
+  db.user.findUnique.mockResolvedValue(null);
 });
 
 describe('runAssistantTurn — governance team', () => {
-  async function teamSeenByPersist(memberships: Array<{ teamId: string }>) {
-    db.teamMembership.findMany.mockResolvedValue(memberships);
+  async function teamSeenByPersist(teamIds: string[]) {
+    db.user.findUnique.mockResolvedValue({
+      memberships: teamIds.map((id) => ({ team: { id, orgId: null } })),
+      orgMemberships: [],
+      role: 'USER',
+    });
     let seen: string | null | undefined;
     vi.mocked(persistActivityTrace).mockImplementationOnce(async () => {
       seen = await currentTraceTeam();
@@ -81,14 +85,14 @@ describe('runAssistantTurn — governance team', () => {
   }
 
   it('persists the turn under the user’s only team', async () => {
-    expect(await teamSeenByPersist([{ teamId: 'team-a' }])).toBe('team-a');
-    expect(db.teamMembership.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { team: { isActive: true }, userId: 'user-1' } })
+    expect(await teamSeenByPersist(['team-a'])).toBe('team-a');
+    expect(db.user.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'user-1' } })
     );
   });
 
   it('persists it unattributed for a user in several teams', async () => {
-    expect(await teamSeenByPersist([{ teamId: 'team-a' }, { teamId: 'team-b' }])).toBeNull();
+    expect(await teamSeenByPersist(['team-a', 'team-b'])).toBeNull();
   });
 });
 

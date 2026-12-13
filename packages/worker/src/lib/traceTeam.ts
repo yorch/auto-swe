@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { prisma } from '@auto-swe/shared/db';
+import { isPlatformAdmin } from '@auto-swe/shared/permissions';
 
 /**
  * The team a runless activity's trace rows belong to for governance (`AgentTrace.attributedTeamId`):
@@ -69,7 +70,9 @@ export async function traceTeamOfConnection(
 
 /**
  * The team a user's own work (an in-app assistant conversation) belongs to: the one active team
- * they are a member of, and nobody when they are in none or several.
+ * they are a member of, and nobody when they are in none or several, when their memberships span
+ * more than one organization (an organization-level membership counts), or when they are a platform
+ * administrator.
  *
  * A conversation carries no team of its own. The page context on each message names what the user
  * was looking at, but the browser supplies it and it changes per message, so it is a hint for the
@@ -77,18 +80,36 @@ export async function traceTeamOfConnection(
  * into a team's feed, or keep them out of their own, by choosing the page. Membership is recorded
  * by the platform; with exactly one team there is only one feed the work can belong to, and with
  * several the platform cannot know which one, so it leaves the rows unattributed (the platform feed
- * still shows them) rather than guessing. Membership is read when the turn is persisted, so a user
- * who later joins or leaves a team does not move rows already written.
+ * still shows them) rather than guessing. The organization and administrator rules keep content the
+ * assistant read elsewhere out of one team's feed: a user who also reaches another organization, or
+ * every team, may have the assistant read data that team's leads may not see, and the team feed shows
+ * a row's input and output. Membership is read when the activity starts, so a user who later joins
+ * or leaves a team does not move rows already written.
  */
 export async function traceTeamOfUser(userId: string | null | undefined): Promise<string | null> {
   if (!userId) {
     return null;
   }
-  const memberships = await prisma.teamMembership.findMany({
-    select: { teamId: true },
-    // An inactive team is not a team the user works in (as for the spend owner).
-    take: 2,
-    where: { team: { isActive: true }, userId },
+  const user = await prisma.user.findUnique({
+    select: {
+      // An inactive team is not a team the user works in (as for the spend owner).
+      memberships: {
+        select: { team: { select: { id: true, orgId: true } } },
+        where: { team: { isActive: true } },
+      },
+      orgMemberships: { select: { orgId: true } },
+      role: true,
+    },
+    where: { id: userId },
   });
-  return memberships.length === 1 ? (memberships[0]?.teamId ?? null) : null;
+  if (!user || isPlatformAdmin({ role: user.role })) {
+    return null;
+  }
+  const orgIds = new Set<string | null>([
+    ...user.orgMemberships.map((m) => m.orgId),
+    ...user.memberships.map((m) => m.team.orgId),
+  ]);
+  const teams = new Set(user.memberships.map((m) => m.team.id));
+  const [only] = teams;
+  return teams.size === 1 && orgIds.size <= 1 && only ? only : null;
 }
