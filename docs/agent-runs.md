@@ -251,7 +251,8 @@ edit cuts a new version and a restore carries them. They are **not inherited** a
 `400` when the key is malformed (`ADVERSARY_KEY_INVALID`), is not launchable
 (`ADVERSARY_NOT_LAUNCHABLE`) or names no active agent reachable from the version's scope
 (`ADVERSARY_NOT_FOUND`), when the rounds are outside 1 to 5 (`ADVERSARY_ROUNDS_INVALID`), or when rounds
-are given without a key (`ADVERSARY_ROUNDS_WITHOUT_KEY`).
+are given without a key (`ADVERSARY_ROUNDS_WITHOUT_KEY`). A bundle carries the pairing of the agents it
+exports, and its install applies the same rules ([bundles.md](./bundles.md#adversary-pairing)).
 
 The seeded persona `adversarialReviewer` (inherits its model from `reviewer`, no tools) is the default
 adversary. Its prompt critiques a task, the worker's final text and its diff, and returns a structured
@@ -298,9 +299,35 @@ can change between launch and start):
 
 A re-run keeps the stored `model` and `adversary` and re-validates them against the allowlist and the
 agent as they are now. An orchestration's child runs take the agent's own pairing and model: the
-child launch seam does not accept the fields. A launch through MCP (`start_agent_run`) cannot choose
-models either. A pull-request feedback follow-up (section 12) and a stored review fix run no
-adversary; a stored fix keeps the source run's worker model.
+child launch seam does not accept the fields. A launch through MCP (`start_agent_run`) takes the same
+`model` and `adversary {model?, rounds?}` and passes them to this launch route unchanged, so the same
+allowlist, rounds and runtime checks apply; the tool result's `effective` echoes the `model` and
+`adversary` that took effect. `get_agent_run_limits` lists the `selectableModels` and `list_agents`
+gives each agent's pairing.
+
+### Follow-ups
+
+A stored review fix and a pull-request feedback follow-up (section 12) run the adversary loop too. Each
+re-plans it from the original launch: the stored `model` and `adversary` request plus the agent version
+the original run used at GLOBAL scope (its `key@version` ref, else its run-start pin in
+`WorkflowRun.agentVersions`; see [Limitations](#limitations) for an ORGANIZATION override), with the same rounds. The follow-up resolves that version for the worker too, so a pairing or default
+rounds changed after the original run do not change the follow-up. The adversary agent resolves at
+the version the original run pinned for its key (an adversary that is the worker's own key keeps the
+worker's version). When either version no longer resolves (deleted or deactivated), that side runs
+the version that resolves now; each fallback is logged, recorded as an `agent_run.version_fallback`
+activity event and in the outcome's `versionFallbacks` (with its `side`), and named in the
+**Adversarial review** section and on the outcome card. Both models are re-checked against
+`models.selectableAllowlist` for the repository's team as it is now, and a follow-up is not refused for
+an override that is no longer allowed: that side (worker or adversary) falls back to the agent's own
+default model. An original launch that added `adversarialReviewer` by naming its model keeps that
+adversary on its default model. Each fallback is logged, recorded as an `agent_run.model_fallback`
+activity event, listed in the outcome's `modelFallbacks`, and named in the **Adversarial review**
+section of the pull request body or reply and on the outcome card. A plain re-run is still refused
+with `MODEL_NOT_ALLOWED`.
+
+A stored fix's verdict is part of its outcome like any `deliver: none` run's. A feedback follow-up's
+verdict goes into the summary comment the round already posts on the pull request, and stays there
+when a CI update re-renders that comment.
 
 ### The loop
 
@@ -312,7 +339,12 @@ paused and resumed run.
 2. The adversary reads the task, the worker's final text and its diff, each fenced as untrusted data,
    and returns one structured verdict through a single model call with no tools: `approved`, a
    `summary`, and up to 30 findings (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, each with a title, detail and
-   optional path).
+   optional path). A diff over 300,000 characters is split with the [code review](./code-review.md)
+   splitter (by file, then by hunk) into parts of at most 300,000 characters, and each part gets its
+   own call, at most two at once. Each call is told it sees part *i* of *N* and is given the fenced list
+   of every changed file. The parts' verdicts merge into one: approved only when every part's verdict
+   is, findings combined with duplicates dropped and the 30 most severe kept, summaries joined under
+   their part numbers.
 3. **Approval is decided in code**: a review approves only when the verdict says `approved` and carries
    no `CRITICAL` or `HIGH` finding.
 4. If not approved and reviews remain, the worker takes a **revision turn** in the same container: the
@@ -327,7 +359,8 @@ resumes in that round.
 ### Status
 
 The outcome's `adversary` field (`agentKey`, `modelSpec`, `workerModelSpec`, `roundsRun`,
-`roundsAllowed`, `status`, `reason`, `summary`, bounded `findings`) carries one status:
+`roundsAllowed`, `status`, `reason`, `summary`, bounded `findings`, and when they apply `chunks`, the
+parts the last review's diff was split into, `modelFallbacks` and `versionFallbacks`) carries one status:
 
 | Status | Meaning |
 |---|---|
@@ -336,11 +369,11 @@ The outcome's `adversary` field (`agentKey`, `modelSpec`, `workerModelSpec`, `ro
 | `incomplete` | The loop stopped after at least one review, or while the worker was at a cap, with `reason` set |
 | `skipped` | No review was made, with `reason` set |
 
-Reasons: `diff_too_large` (the diff is over the gate's 300,000-character cap, so it is not shown to the
-adversary), `no_output` (the worker produced neither text nor a change), `max_steps` and `wall_clock`
-(the shared caps ran out), and `adversary_error` (the review call failed). A failed review call
-degrades the run to `skipped` or `incomplete` with `adversary_error` and delivers the worker's change
-anyway; a refusal such as `BUDGET_EXCEEDED` still stops the run as anywhere else.
+Reasons: `diff_too_large` (the diff is over the review splitter's 900,000-character hard cap, so it is
+not shown to the adversary), `no_output` (the worker produced neither text nor a change), `max_steps`
+and `wall_clock` (the shared caps ran out), and `adversary_error` (the review call, or the call for any
+one part of a split diff, failed). A failed review call degrades the run to `skipped` or `incomplete`
+with `adversary_error` and delivers the worker's change anyway; a refusal such as `BUDGET_EXCEEDED` still stops the run as anywhere else.
 
 ### What delivery does with the verdict
 
@@ -355,8 +388,10 @@ that commit.
 
 ### Tracing and cost
 
-Each review is one `agent_run.adversary` activity event on the run (round, counts by severity, whether
-the model and the code approved, tokens, cost); a failed review records the same event with the error.
+Each review call is one `agent_run.adversary` activity event on the run (round, counts by severity,
+whether the model and the code approved, tokens, cost, and for a split diff the part and the number of
+parts); a failed review records the same event with the error. The parts of a split diff are each
+priced, and a part reviewed before another part failed is still charged.
 A review is priced at the adversary's own model and debited to the run's ledger, and the worker is
 priced at its own, so both models are charged to the run's tier budget and the organization's usage.
 The budget is re-checked before every review.
@@ -573,7 +608,10 @@ round follows up with *the same agent*: the original task plus the fenced feedba
 the prompt, resolved at GLOBAL and ORGANIZATION scope, run in a container it cannot push
 from, gated in a fresh trusted container and pushed to the pull request's branch. The
 agent-run ceilings and kill switch apply; the concurrency admission does not — a follow-up
-takes no new slot.
+takes no new slot. The follow-up keeps the original run's worker and adversary agent versions
+(each falling back to the current one when it no longer resolves) and worker model, and runs its
+adversary loop. The models are re-checked against the allowlist and fall back to the agent's default
+when no longer allowed (section 5, Follow-ups). The verdict is added to the round's summary comment.
 
 ---
 
@@ -681,17 +719,21 @@ takes no new slot.
   be published: the push policy and the security gate are unchanged and run after it.
 - **The adversary sees the task, the worker's text and the diff, not the repository.** It cannot check
   a claim about code outside the diff, and it runs no tests.
-- **A diff over 300,000 characters gets no adversarial review** (`skipped`, `diff_too_large`). It is
-  not chunked, as the [code review](./code-review.md) network chunks one.
+- **A diff over 900,000 characters gets no adversarial review** (`skipped`, `diff_too_large`).
+- **A split diff is judged in parts.** Each call sees one part of a diff over 300,000 characters plus
+  the list of changed files, so a problem that only shows across parts can be missed or reported as
+  missing. A delivering run's gate still refuses a diff over 300,000 characters (section 4.1), so a
+  split review matters for `deliver: none` runs and stored fixes, whose diffs the gate does not cap.
+- **A follow-up reproduces the original run's GLOBAL versions only.** The run-start pins name GLOBAL
+  versions; a worker or adversary the original run resolved from an ORGANIZATION override is followed
+  up by that override's latest active version, and an adversary agent created after the original run
+  started has no pin and resolves its current version. An original version that no longer resolves
+  falls back to the current one.
 - **Each revision is a new turn.** The worker keeps its files in the container, not its earlier
   conversation; the findings in the prompt are all it knows of the review.
 - **The adversary reads an approximate diff.** Fencing rewrites `<` and `>` to `‹` and `›` so the text
   cannot close its own fence.
 - **A failed review call does not fail the run.** It degrades to `skipped` or `incomplete` with the
   reason `adversary_error` and the change is delivered unreviewed.
-- **Bundles do not carry the pairing.** `adversaryKey` and `adversaryRounds` are not in the bundle
-  agent schema, so an exported agent installs without its adversary.
 - **The allowlist is not a data-residency control on its own.** Every listed model receives the
   repository's code; list only providers you are willing to send code to.
-- **MCP launches cannot choose models.** `start_agent_run` takes neither `model` nor `adversary`; a
-  run it starts uses the agent's own model and pairing.

@@ -4,7 +4,11 @@ const m = vi.hoisted(() => ({ feedback: vi.fn(), source: vi.fn() }));
 vi.mock('@auto-swe/shared/db', () => ({ prisma: { workflowRun: { findUnique: m.source } } }));
 vi.mock('./reviewFeedback.js', () => ({ readReviewFeedback: m.feedback }));
 
-import { loadStoredAgentChange, storedFixInput } from './storedAgentChange.js';
+import {
+  loadStoredAgentChange,
+  originalAgentVersion,
+  storedFixInput,
+} from './storedAgentChange.js';
 
 const baseSha = 'a'.repeat(40);
 const reviewed = () => ({
@@ -40,6 +44,7 @@ describe('stored source evidence', () => {
     expect(await storedFixInput('review', 'repo', 'docsMaintainer')).toEqual({
       baseSha,
       diff: 'stored diff',
+      sourcePins: {},
     });
   });
   it('keeps orchestrationId and pathScopes of the source payload', async () => {
@@ -89,7 +94,30 @@ describe('stored source evidence', () => {
     m.feedback.mockResolvedValueOnce({ ...reviewed(), status: 'RUNNING' });
     const result = storedFixInput('review', 'repo', 'docsMaintainer');
     await vi.advanceTimersByTimeAsync(1000);
-    expect(await result).toEqual({ baseSha, diff: 'stored diff' });
+    expect(await result).toEqual({ baseSha, diff: 'stored diff', sourcePins: {} });
     expect(m.feedback).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('the version a source run used', () => {
+  it('is its key@version ref, else its run-start pin for the key', () => {
+    expect(originalAgentVersion('docsMaintainer@2', { docsMaintainer: 5 })).toBe(2);
+    expect(originalAgentVersion('docsMaintainer', { docsMaintainer: 5, other: 1 })).toBe(5);
+    expect(originalAgentVersion('docsMaintainer', { other: 1 })).toBeUndefined();
+    expect(originalAgentVersion('docsMaintainer', { docsMaintainer: 'x' })).toBeUndefined();
+    expect(originalAgentVersion('docsMaintainer', null)).toBeUndefined();
+  });
+
+  it('is returned with a stored fix input, from the source run’s pins', async () => {
+    m.source.mockResolvedValue({
+      ...(await m.source()),
+      agentVersions: { docsMaintainer: 4 },
+    });
+    expect(await storedFixInput('review', 'repo', 'docsMaintainer')).toEqual({
+      baseSha,
+      diff: 'stored diff',
+      sourcePins: { docsMaintainer: 4 },
+      sourceVersion: 4,
+    });
   });
 });

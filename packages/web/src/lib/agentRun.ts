@@ -493,6 +493,30 @@ function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
     return null;
   }
   const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const fallbacks = (Array.isArray(raw.modelFallbacks) ? raw.modelFallbacks : [])
+    .filter(isRecord)
+    .flatMap((f) =>
+      (f.side === 'worker' || f.side === 'adversary') && str(f.requested)
+        ? [{ requested: str(f.requested) as string, side: f.side as 'worker' | 'adversary' }]
+        : []
+    );
+  const versionFallbacks = (Array.isArray(raw.versionFallbacks) ? raw.versionFallbacks : [])
+    .filter(isRecord)
+    .flatMap((f) =>
+      (f.side === 'worker' || f.side === 'adversary') &&
+      str(f.key) &&
+      count(f.requested) > 0 &&
+      count(f.resolved) > 0
+        ? [
+            {
+              key: str(f.key) as string,
+              requested: count(f.requested),
+              resolved: count(f.resolved),
+              side: f.side as 'worker' | 'adversary',
+            },
+          ]
+        : []
+    );
   return {
     agentKey: typeof raw.agentKey === 'string' ? raw.agentKey : '',
     findings: (Array.isArray(raw.findings) ? raw.findings : []).filter(isRecord).map(parseFinding),
@@ -503,6 +527,9 @@ function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
     status,
     ...(str(raw.summary) ? { summary: str(raw.summary) as string } : {}),
     workerModelSpec: typeof raw.workerModelSpec === 'string' ? raw.workerModelSpec : '',
+    ...(count(raw.chunks) > 1 ? { chunks: count(raw.chunks) } : {}),
+    ...(fallbacks.length > 0 ? { modelFallbacks: fallbacks } : {}),
+    ...(versionFallbacks.length > 0 ? { versionFallbacks } : {}),
   };
 }
 

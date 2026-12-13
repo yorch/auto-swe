@@ -303,7 +303,9 @@ vi.mock('../lib/pauseSnapshot.js', async (importOriginal) => ({
 
 import { __resetReconcileCacheForTests } from '@auto-swe/shared/lib/agentRunAdmission';
 import { resolveAgent } from '../lib/config/agentResolver.js';
+import { ConfigMissingError } from '../lib/config/resolver.js';
 import { QUESTIONS, resumeInputFor } from '../lib/pauseResumeFixtures.js';
+import { mergeAdversaryVerdicts, planAdversary, planFollowUpModels } from './agentRunAdversary.js';
 import { runAgentTask, runAgentTaskCore } from './runAgentTask.js';
 import { createWorkspace } from './workspace.js';
 
@@ -469,19 +471,7 @@ describe('agent runs with no adversary', () => {
     );
   });
 
-  it('runs no adversary on a stored review fix, though its payload names one', async () => {
-    m.adversaryKey = 'adversarialReviewer';
-    const r = await runAgentTask({
-      request: withAdversary({
-        adversary: { model: 'anthropic/opus-adv' },
-        reviewFixOfRunId: '11111111-1111-4111-8111-111111111111',
-      }),
-    });
-    expect(adversaryCalls()).toHaveLength(0);
-    expect(r).not.toHaveProperty('adversary');
-  });
-
-  it('runs no adversary for a caller of the core that does not ask for one (PR feedback)', async () => {
+  it('runs no adversary for a caller of the core that does not ask for one', async () => {
     m.adversaryKey = 'adversarialReviewer';
     vi.mocked(createWorkspace)
       .mockReset()
@@ -622,11 +612,11 @@ describe('the adversary loop', () => {
     expect(body).toContain('**Approved** in review 1 of 2, by `anthropic/adv-default`.');
   });
 
-  it('skips a diff too large to review, and makes no adversary call', async () => {
+  it('skips a diff over the review hard cap, and makes no adversary call', async () => {
     m.agentWs.execCapture.mockResolvedValue({
       exitCode: 0,
       stderr: '',
-      stdout: `diff --git a/x b/x\n+${'y'.repeat(300_001)}\n`,
+      stdout: `diff --git a/x b/x\n+${'y'.repeat(900_001)}\n`,
     });
     const r = await runAgentTask({ request: withAdversary() });
     expect(adversaryCalls()).toHaveLength(0);
@@ -935,5 +925,446 @@ describe('pausing in a revision round', () => {
     };
     expect(JSON.stringify(r.needsInput.resume.surface).length).toBeLessThan(16_384);
     expect(r.needsInput.resume.surface.adversaryFindings.length).toBeGreaterThan(0);
+  });
+});
+
+/** Two files of `size` characters each: one diff the splitter puts in two parts past 300k. */
+const twoFileDiff = (size = 200_000) =>
+  `diff --git a/a.ts b/a.ts\n+${'a'.repeat(size)}\ndiff --git a/b.ts b/b.ts\n+${'b'.repeat(size)}\n`;
+
+/** The `agent_run.*` events the run's tracer held when it was persisted. */
+function eventsNamed(name: string): Array<{ error?: string; outputJson: Record<string, unknown> }> {
+  const tracer = m.persist.mock.calls[0]?.[0] as
+    | { records: Array<{ error?: string; toolName: string; outputJson: Record<string, unknown> }> }
+    | undefined;
+  return (tracer?.records ?? []).filter((e) => e.toolName === name);
+}
+
+describe('a diff too large for one review', () => {
+  beforeEach(() => {
+    m.adversaryKey = 'adversarialReviewer';
+    m.adversaryRounds = 1;
+    m.agentWs.execCapture.mockResolvedValue({ exitCode: 0, stderr: '', stdout: twoFileDiff() });
+  });
+
+  it('reviews each part in its own call, told which part it sees and given every file', async () => {
+    m.verdicts = [verdict(true, [], 'part one fine'), verdict(true, [LOW], 'part two fine')];
+    const r = await runAgentTask({ request: withAdversary({ deliver: 'draft_pr' }) });
+    const calls = adversaryCalls();
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.[1]).toContain('You see part 1 of 2');
+    expect(calls[1]?.[1]).toContain('You see part 2 of 2');
+    for (const [, message] of calls) {
+      expect(message).toMatch(
+        /<untrusted_changed_files>\na\.ts\nb\.ts\n<\/untrusted_changed_files>/
+      );
+      expect(message.length).toBeLessThan(310_000);
+    }
+    expect(calls[0]?.[1]).toContain('a'.repeat(1000));
+    expect(calls[0]?.[1]).not.toContain('b'.repeat(1000));
+    expect(r.adversary).toMatchObject({
+      chunks: 2,
+      findings: [{ severity: 'LOW' }],
+      roundsRun: 1,
+      status: 'approved',
+      summary: 'Part 1/2: part one fine\nPart 2/2: part two fine',
+    });
+    expect(eventsNamed('agent_run.adversary').map((e) => e.outputJson.chunk)).toEqual([1, 2]);
+    const body = String((m.createPr.mock.calls[0]?.[0] as { body?: string } | undefined)?.body);
+    expect(body).toContain('The diff was reviewed in 2 parts.');
+  });
+
+  it('is not approved when one part is not, and the parts’ findings are merged once', async () => {
+    m.verdicts = [verdict(true, [LOW]), verdict(false, [LOW, HIGH])];
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(r.adversary).toMatchObject({ chunks: 2, status: 'not_approved' });
+    expect(r.adversary?.findings.map((f) => f.severity)).toEqual(['HIGH', 'LOW']);
+  });
+
+  it('is not approved when every part says so but one carries a HIGH finding', async () => {
+    m.verdicts = [verdict(true), verdict(true, [HIGH])];
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(r.adversary?.status).toBe('not_approved');
+  });
+
+  it('degrades like any failed review when one part’s call fails, counting what the others cost', async () => {
+    let n = 0;
+    m.runAgent.mockImplementation(async (spec: { outputSchema?: unknown }) => {
+      if (!spec.outputSchema) {
+        return { costUsd: 0.5, stepCount: 4, text: 'done' };
+      }
+      n += 1;
+      if (n === 2) {
+        throw new Error('provider 500');
+      }
+      return { costUsd: 0.1, object: verdict(true) };
+    });
+    const r = await runAgentTask({ request: withAdversary({ deliver: 'branch' }) });
+    expect(m.push).toHaveBeenCalledTimes(1);
+    expect(r.adversary).toMatchObject({ reason: 'adversary_error', status: 'skipped' });
+    expect(r.costUsd).toBeCloseTo(0.6);
+  });
+
+  it('stops the run when one part’s call is refused (BUDGET_EXCEEDED)', async () => {
+    let n = 0;
+    m.runAgent.mockImplementation(async (spec: { outputSchema?: unknown }) => {
+      if (!spec.outputSchema) {
+        return { costUsd: 0.5, stepCount: 4, text: 'done' };
+      }
+      n += 1;
+      if (n === 2) {
+        throw ApplicationFailure.nonRetryable('over budget', 'BUDGET_EXCEEDED');
+      }
+      return { costUsd: 0.1, object: verdict(true) };
+    });
+    await expect(runAgentTask({ request: withAdversary() })).rejects.toMatchObject({
+      type: 'BUDGET_EXCEEDED',
+    });
+  });
+
+  it('makes at most two part calls at once', async () => {
+    m.agentWs.execCapture.mockResolvedValue({
+      exitCode: 0,
+      stderr: '',
+      stdout: [0, 1, 2, 3]
+        .map((i) => `diff --git a/f${i} b/f${i}\n+${String(i).repeat(200_000)}\n`)
+        .join(''),
+    });
+    let running = 0;
+    let peak = 0;
+    m.runAgent.mockImplementation(async (spec: { outputSchema?: unknown }) => {
+      if (!spec.outputSchema) {
+        return { costUsd: 0.5, stepCount: 4, text: 'done' };
+      }
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return { costUsd: 0.1, object: verdict(true) };
+    });
+    const r = await runAgentTask({ request: withAdversary() });
+    expect(adversaryCalls()).toHaveLength(4);
+    expect(peak).toBe(2);
+    expect(r.adversary).toMatchObject({ chunks: 4, status: 'approved' });
+  });
+});
+
+describe('mergeAdversaryVerdicts', () => {
+  const f = (severity: string, title: string) => ({ detail: 'd', severity, title }) as never;
+
+  it('keeps the most severe findings up to the cap, once each', () => {
+    const merged = mergeAdversaryVerdicts([
+      {
+        approved: true,
+        findings: Array.from({ length: 25 }, (_, i) => f('LOW', `low ${i}`)),
+        summary: '',
+      },
+      {
+        approved: true,
+        findings: [
+          f('LOW', 'low 0'),
+          ...Array.from({ length: 10 }, (_, i) => f('CRITICAL', `c ${i}`)),
+        ],
+        summary: 'two',
+      },
+    ]);
+    expect(merged.findings).toHaveLength(30);
+    expect(merged.findings.slice(0, 10).every((x) => x.severity === 'CRITICAL')).toBe(true);
+    expect(merged.findings.filter((x) => x.title === 'low 0')).toHaveLength(1);
+    expect(merged.approved).toBe(true);
+    expect(merged.summary).toBe('Part 2/2: two');
+  });
+
+  it('is not approved when any part is not', () => {
+    expect(
+      mergeAdversaryVerdicts([
+        { approved: true, findings: [], summary: '' },
+        { approved: false, findings: [], summary: '' },
+      ]).approved
+    ).toBe(false);
+  });
+});
+
+describe('planning a follow-up’s models', () => {
+  const allow = ['openai/gpt-cheap', 'anthropic/opus-adv'];
+
+  it('keeps overrides still allowed', () => {
+    expect(
+      planFollowUpModels(
+        { adversary: { model: 'anthropic/opus-adv', rounds: 1 }, model: 'openai/gpt-cheap' },
+        allow
+      )
+    ).toEqual({
+      adversaryRequest: { model: 'anthropic/opus-adv', rounds: 1 },
+      fallbacks: [],
+      followUp: { adversaryModelFellBack: false },
+      modelOverride: 'openai/gpt-cheap',
+    });
+  });
+
+  it('falls back per side for an override no longer allowed, keeping the rounds', () => {
+    expect(
+      planFollowUpModels(
+        { adversary: { model: 'deepseek/gone', rounds: 2 }, model: 'openai/gone' },
+        allow
+      )
+    ).toEqual({
+      adversaryRequest: { rounds: 2 },
+      fallbacks: [
+        { requested: 'openai/gone', side: 'worker' },
+        { requested: 'deepseek/gone', side: 'adversary' },
+      ],
+      followUp: { adversaryModelFellBack: true },
+    });
+  });
+
+  it('treats an unreadable stored value as absent', () => {
+    expect(planFollowUpModels({ adversary: { bogus: 1 }, model: 42 }, 'not a list')).toEqual({
+      fallbacks: [],
+      followUp: { adversaryModelFellBack: false },
+    });
+  });
+
+  it('keeps the default adversary of a launch that added it by model, after the model fell back', () => {
+    const resolved = { adversaryKey: null, adversaryRounds: null, key: 'contentWriter' };
+    expect(planAdversary(resolved, { rounds: 1 }, { adversaryModelFellBack: true })).toEqual({
+      agentKey: 'adversarialReviewer',
+      rounds: 1,
+    });
+    // Nothing to keep: no pairing, no model, no fallback — no adversary, and no refusal.
+    expect(
+      planAdversary(resolved, { rounds: 1 }, { adversaryModelFellBack: false })
+    ).toBeUndefined();
+  });
+
+  it('never refuses a follow-up’s rounds', () => {
+    const resolved = {
+      adversaryKey: 'adversarialReviewer',
+      adversaryRounds: 1,
+      key: 'contentWriter',
+    };
+    expect(planAdversary(resolved, { rounds: 3 }, { adversaryModelFellBack: false })).toEqual({
+      agentKey: 'adversarialReviewer',
+      rounds: 3,
+    });
+  });
+});
+
+describe('a stored review fix', () => {
+  const fix = (over: Record<string, unknown> = {}) =>
+    withAdversary({ reviewFixOfRunId: '11111111-1111-4111-8111-111111111111', ...over });
+
+  it('runs the adversary its source run was launched with, on the source’s models', async () => {
+    m.adversaryKey = 'adversarialReviewer';
+    m.adversaryRounds = 2;
+    m.verdicts = [verdict(true)];
+    const r = await runAgentTask({
+      request: fix({
+        adversary: { model: 'anthropic/opus-adv', rounds: 1 },
+        model: 'openai/gpt-cheap',
+      }),
+    });
+    expect(workerCalls()[0]?.[0].modelSpec).toBe('openai/gpt-cheap');
+    expect(adversaryCalls()[0]?.[0].modelSpec).toBe('anthropic/opus-adv');
+    expect(r.adversary).toMatchObject({ roundsAllowed: 1, status: 'approved' });
+    expect(r.adversary).not.toHaveProperty('modelFallbacks');
+  });
+
+  it('falls back to the agents’ defaults for models no longer allowed, and records it', async () => {
+    m.verdicts = [verdict(true)];
+    m.settings['models.selectableAllowlist'] = [];
+    const r = await runAgentTask({
+      request: fix({ adversary: { model: 'anthropic/opus-adv' }, model: 'openai/gpt-cheap' }),
+    });
+    expect(workerCalls()[0]?.[0].modelSpec).toBe('anthropic/x');
+    // The source added the default adversary by naming its model: it still runs, on its default.
+    expect(adversaryCalls()[0]?.[0].modelSpec).toBe('anthropic/adv-default');
+    expect(r.adversary).toMatchObject({
+      modelFallbacks: [
+        { requested: 'openai/gpt-cheap', side: 'worker' },
+        { requested: 'anthropic/opus-adv', side: 'adversary' },
+      ],
+      roundsAllowed: 2,
+      status: 'approved',
+    });
+    expect(eventsNamed('agent_run.model_fallback').map((e) => e.outputJson)).toEqual([
+      { modelSpec: 'anthropic/x', requested: 'openai/gpt-cheap', side: 'worker' },
+      { modelSpec: 'anthropic/adv-default', requested: 'anthropic/opus-adv', side: 'adversary' },
+    ]);
+  });
+
+  it('runs no adversary when its source had none', async () => {
+    const r = await runAgentTask({ request: fix() });
+    expect(adversaryCalls()).toHaveLength(0);
+    expect(r).not.toHaveProperty('adversary');
+  });
+
+  it('still refuses a plain re-run whose stored model is no longer allowed', async () => {
+    m.settings['models.selectableAllowlist'] = [];
+    const err = await failureOf(
+      runAgentTask({ request: withAdversary({ model: 'openai/gpt-cheap' }) })
+    );
+    expect(err.type).toBe('MODEL_NOT_ALLOWED');
+  });
+});
+
+describe('a follow-up resolves the version its original run used', () => {
+  const fix = () => withAdversary({ reviewFixOfRunId: '11111111-1111-4111-8111-111111111111' });
+  /** Version 2 pairs the adversary for one review; the current version 3 has no pairing. */
+  const byVersion = (missing: boolean) =>
+    vi.mocked(resolveAgent).mockImplementation((async (
+      key: string,
+      ctx?: { agentVersions?: Record<string, number> }
+    ) => {
+      const base = await defaultResolveAgent(key);
+      if (key !== 'contentWriter') {
+        return base;
+      }
+      const pin = ctx?.agentVersions?.contentWriter;
+      if (pin === 2) {
+        if (missing) {
+          throw new ConfigMissingError('No active Agent found');
+        }
+        return { ...base, adversaryKey: 'adversarialReviewer', adversaryRounds: 1, version: 2 };
+      }
+      return { ...base, adversaryKey: null, adversaryRounds: null, version: 3 };
+    }) as never);
+
+  it('plans the adversary from the source run’s version, not the current one', async () => {
+    m.storedInput.mockResolvedValue({ baseSha: 'a'.repeat(40), diff: 'd', sourceVersion: 2 });
+    byVersion(false);
+    m.verdicts = [verdict(true)];
+    const r = await runAgentTask({ request: fix() });
+    expect(
+      vi.mocked(resolveAgent).mock.calls.find((c) => c[0] === 'contentWriter')?.[1]
+    ).toMatchObject({ agentVersions: { contentWriter: 2 } });
+    expect(r.adversary).toMatchObject({ roundsAllowed: 1, status: 'approved' });
+    expect(r.adversary).not.toHaveProperty('versionFallbacks');
+  });
+
+  it('falls back to the current version when the source’s no longer resolves, and records it', async () => {
+    m.storedInput.mockResolvedValue({ baseSha: 'a'.repeat(40), diff: 'd', sourceVersion: 2 });
+    byVersion(true);
+    m.verdicts = [verdict(true)];
+    const r = await runAgentTask({
+      request: withAdversary({
+        adversary: { model: 'anthropic/opus-adv' },
+        reviewFixOfRunId: '11111111-1111-4111-8111-111111111111',
+      }),
+    });
+    expect(r.adversary?.status).toBe('approved');
+    expect(r.adversary?.versionFallbacks).toEqual([
+      { key: 'contentWriter', requested: 2, resolved: 3, side: 'worker' },
+    ]);
+    expect(eventsNamed('agent_run.version_fallback').map((e) => e.outputJson)).toEqual([
+      { key: 'contentWriter', requested: 2, resolved: 3, side: 'worker' },
+    ]);
+  });
+
+  it('passes on any other resolution failure', async () => {
+    m.storedInput.mockResolvedValue({ baseSha: 'a'.repeat(40), diff: 'd', sourceVersion: 2 });
+    vi.mocked(resolveAgent).mockRejectedValue(new Error('db down'));
+    await expect(runAgentTask({ request: fix() })).rejects.toThrow('db down');
+  });
+});
+
+describe('a follow-up resolves its adversary at the version its original run used', () => {
+  const fix = () => withAdversary({ reviewFixOfRunId: '11111111-1111-4111-8111-111111111111' });
+  /** The adversary's version 5 exists unless `missing`; this run's own pin resolves version 7. */
+  const adversaryVersions = (missing: boolean) =>
+    vi.mocked(resolveAgent).mockImplementation((async (
+      key: string,
+      ctx?: { agentVersions?: Record<string, number> }
+    ) => {
+      const base = await defaultResolveAgent(key);
+      if (key === 'contentWriter') {
+        return base;
+      }
+      const pin = ctx?.agentVersions?.[key];
+      if (pin === 5) {
+        if (missing) {
+          throw new ConfigMissingError('No active Agent found');
+        }
+        return { ...base, model: { ...base.model, spec: 'anthropic/adv-v5' }, version: 5 };
+      }
+      return { ...base, version: 7 };
+    }) as never);
+
+  beforeEach(() => {
+    m.adversaryKey = 'adversarialReviewer';
+    m.adversaryRounds = 1;
+    m.verdicts = [verdict(true)];
+  });
+
+  it('resolves the adversary at the source run’s pin for it', async () => {
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: { adversarialReviewer: 5, contentWriter: 3 },
+      sourceVersion: 3,
+    });
+    adversaryVersions(false);
+    const r = await runAgentTask({ request: fix() });
+    expect(
+      vi.mocked(resolveAgent).mock.calls.find((c) => c[0] === 'adversarialReviewer')?.[1]
+    ).toMatchObject({ agentVersions: { adversarialReviewer: 5 } });
+    expect(adversaryCalls()[0]?.[0].modelSpec).toBe('anthropic/adv-v5');
+    expect(r.adversary).toMatchObject({ modelSpec: 'anthropic/adv-v5', status: 'approved' });
+    expect(r.adversary).not.toHaveProperty('versionFallbacks');
+  });
+
+  it('falls back to the current adversary version when the source’s no longer resolves', async () => {
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: { adversarialReviewer: 5 },
+    });
+    adversaryVersions(true);
+    const r = await runAgentTask({ request: fix() });
+    expect(r.adversary).toMatchObject({
+      status: 'approved',
+      versionFallbacks: [
+        { key: 'adversarialReviewer', requested: 5, resolved: 7, side: 'adversary' },
+      ],
+    });
+    expect(eventsNamed('agent_run.version_fallback').map((e) => e.outputJson)).toEqual([
+      { key: 'adversarialReviewer', requested: 5, resolved: 7, side: 'adversary' },
+    ]);
+  });
+
+  it('resolves the adversary at this run’s pins on a launch, whatever a pin map says', async () => {
+    adversaryVersions(false);
+    await runAgentTask({ request: withAdversary() });
+    expect(
+      vi.mocked(resolveAgent).mock.calls.find((c) => c[0] === 'adversarialReviewer')?.[1]
+    ).not.toMatchObject({ agentVersions: { adversarialReviewer: 5 } });
+  });
+
+  it('records both sides when neither original version resolves', async () => {
+    m.storedInput.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      diff: 'd',
+      sourcePins: { adversarialReviewer: 5 },
+      sourceVersion: 2,
+    });
+    vi.mocked(resolveAgent).mockImplementation((async (
+      key: string,
+      ctx?: { agentVersions?: Record<string, number> }
+    ) => {
+      const pin = ctx?.agentVersions?.[key];
+      if (pin === 2 || pin === 5) {
+        throw new ConfigMissingError('No active Agent found');
+      }
+      return { ...(await defaultResolveAgent(key)), version: key === 'contentWriter' ? 3 : 7 };
+    }) as never);
+    const r = await runAgentTask({ request: fix() });
+    expect(r.adversary?.versionFallbacks).toEqual([
+      { key: 'contentWriter', requested: 2, resolved: 3, side: 'worker' },
+      { key: 'adversarialReviewer', requested: 5, resolved: 7, side: 'adversary' },
+    ]);
+    const body = (await import('./agentRunAdversary.js')).adversaryPrSection(r.adversary as never);
+    expect(body).toContain(
+      'Version 5 of the adversary agent `adversarialReviewer`, which the original run used, no longer resolves, so version 7 ran instead.'
+    );
   });
 });
