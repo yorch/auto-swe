@@ -33,31 +33,45 @@ export type SessionCheck =
   | { status: 'unavailable'; detail: string };
 
 /**
- * How long a server-side access check waits for the gateway. A render that gates on the answer
- * must not hang behind a gateway that accepted the connection but never answers: past this, the
- * check reads as `unavailable` (the page says it could not verify access and offers a reload),
- * never as allowed and never as a 403 refusal.
+ * How long one request's server-side access checks wait for the gateway, together. A render that
+ * gates on the answer must not hang behind a gateway that accepted the connection but never
+ * answers: past this, the check reads as `unavailable` (the page says it could not verify access and
+ * offers a reload), never as allowed and never as a 403 refusal.
  */
 export const GATEWAY_CHECK_TIMEOUT_MS = 5_000;
 
+type Unavailable = { status: 'unavailable'; detail: string };
+
+const TIMED_OUT: Unavailable = {
+  detail: 'The gateway did not answer in time.',
+  status: 'unavailable',
+};
+
 /**
- * GET a gateway route with the caller's bearer, bounded by {@link GATEWAY_CHECK_TIMEOUT_MS}. The
- * signal also bounds reading the body. A failure to connect or a timeout is returned as an
+ * One deadline per request, started by its first gateway read and shared by the rest (the session,
+ * then the permissions or usage scopes), so the checks together wait at most
+ * {@link GATEWAY_CHECK_TIMEOUT_MS}, not that much each.
+ */
+const requestDeadline = cache((): AbortSignal => AbortSignal.timeout(GATEWAY_CHECK_TIMEOUT_MS));
+
+/**
+ * GET a gateway route with the caller's bearer, bounded by the request's deadline. The signal also
+ * bounds reading the body ({@link readJson}). A failure to connect or a timeout is returned as an
  * `unavailable` result rather than thrown.
  */
 async function gatewayGet(
   path: string,
   token: string | undefined
-): Promise<Response | { status: 'unavailable'; detail: string }> {
+): Promise<Response | Unavailable> {
   try {
     return await fetch(`${apiInternalUrl()}${path}`, {
       cache: 'no-store',
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(GATEWAY_CHECK_TIMEOUT_MS),
+      signal: requestDeadline(),
     });
   } catch (err) {
     return isTimeout(err)
-      ? { detail: 'The gateway did not answer in time.', status: 'unavailable' }
+      ? TIMED_OUT
       : { detail: 'The gateway is unreachable.', status: 'unavailable' };
   }
 }
@@ -66,9 +80,16 @@ function isTimeout(err: unknown): boolean {
   return err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
 }
 
-/** Parse a JSON body; null when it is not JSON or the deadline elapsed while it was read. */
-async function readJson<T>(res: Response): Promise<T | null> {
-  return (await res.json().catch(() => null)) as T | null;
+/**
+ * Parse a JSON body: `{ body }`, with `body` null when it is not JSON, or the timeout's
+ * `unavailable` when the deadline elapsed while it was read.
+ */
+async function readJson<T>(res: Response): Promise<{ body: T | null } | Unavailable> {
+  try {
+    return { body: (await res.json()) as T };
+  } catch (err) {
+    return isTimeout(err) ? TIMED_OUT : { body: null };
+  }
 }
 
 // Memoized per request: a layout and a page below it both ask, and the gateway is asked once.
@@ -99,7 +120,10 @@ export const checkSession = cache(async (): Promise<SessionCheck> => {
   }
 
   const json = await readJson<{ data?: unknown }>(res);
-  const user = json?.data as SessionUser | undefined;
+  if ('status' in json) {
+    return json;
+  }
+  const user = json.body?.data as SessionUser | undefined;
 
   if (!user || typeof user.role !== 'string') {
     return { detail: 'The gateway returned an unexpected response.', status: 'unavailable' };
@@ -163,7 +187,11 @@ export async function requireAccess(access: Access): Promise<AccessCheck> {
   if (!res.ok) {
     return { detail: `The gateway answered HTTP ${res.status}.`, status: 'unavailable' };
   }
-  const perms = await readJson<Permissions>(res);
+  const read = await readJson<Permissions>(res);
+  if ('status' in read) {
+    return read;
+  }
+  const perms = read.body;
   if (!perms || !Array.isArray(perms.platformCapabilities)) {
     return { detail: 'The gateway returned an unexpected response.', status: 'unavailable' };
   }
@@ -217,7 +245,10 @@ export async function requireUsageScope(): Promise<RoleCheck> {
   const json = await readJson<{
     data?: { platform?: boolean; teams?: unknown[]; orgs?: unknown[] };
   }>(res);
-  const scopes = json?.data;
+  if ('status' in json) {
+    return json;
+  }
+  const scopes = json.body?.data;
   if (!scopes) {
     return { detail: 'The gateway returned an unexpected response.', status: 'unavailable' };
   }

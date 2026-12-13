@@ -191,11 +191,13 @@ usePlatformAdmin()                          // the person holds every capability
   answer already given keeps showing it rather than a loading state. Their **Check again** action
   re-reads on demand, and on the access-denied page also
   re-renders the route on the server, whose check reads the gateway afresh.
-- The server-side checks behind `AccessLayout` (the session and the permissions read) wait at most
-  five seconds for the gateway (`GATEWAY_CHECK_TIMEOUT_MS` in `web/src/lib/auth.server.ts`). A
-  gateway that does not answer in time, like one that is down or answers 5xx, gives "could not
-  verify your access" with a reload hint: the page is not shown, and the person is not told they
-  lack access.
+- The server-side checks in `web/src/lib/auth.server.ts` — the session read every gate makes, the
+  permissions read behind `AccessLayout` (`requireAccess`), and the
+  `/api/v1/platform/usage/scopes` read behind `requireUsageScope` — share one deadline per request:
+  together they wait at most five seconds for the gateway (`GATEWAY_CHECK_TIMEOUT_MS`), reading the
+  response bodies included. A gateway that does not answer in time, like one that is down or
+  answers 5xx, gives "could not verify your access" with a reload hint: the page is not shown, and
+  the person is not told they lack access.
 - The role selects offer the roles up to the person's effective rank on the team: all three for
   authority held through the organization or the platform, the person's own team role and below for
   authority held through a team role. The gateway applies the same rule and refuses the rest.

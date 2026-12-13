@@ -104,6 +104,47 @@ describe('checkSession', () => {
 });
 
 describe('requireAccess', () => {
+  it('shares one deadline between the session and the permissions read', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith('/api/v1/auth/me')
+        ? json({ data: user })
+        : json({ orgs: [], platformCapabilities: [], teams: [] })
+    );
+    await requireAccess('platform-admin');
+    expect(timeout).toHaveBeenCalledTimes(1);
+    const [me, perms] = fetchMock.mock.calls.map((c) => (c[1] as RequestInit).signal);
+    expect(me).toBeInstanceOf(AbortSignal);
+    expect(perms).toBe(me);
+  });
+
+  it('reads a deadline that elapses while the body is read as a timeout', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v1/auth/me')) {
+        return json({ data: user });
+      }
+      const res = json({ platformCapabilities: [] });
+      vi.spyOn(res, 'json').mockRejectedValue(
+        new DOMException('The operation timed out.', 'TimeoutError')
+      );
+      return res;
+    });
+    expect(await requireAccess('platform-admin')).toEqual({
+      detail: 'The gateway did not answer in time.',
+      status: 'unavailable',
+    });
+  });
+
+  it('still reads a body that is not JSON as an unexpected response', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith('/api/v1/auth/me') ? json({ data: user }) : new Response('<html>')
+    );
+    expect(await requireAccess('platform-admin')).toEqual({
+      detail: 'The gateway returned an unexpected response.',
+      status: 'unavailable',
+    });
+  });
+
   it('fails closed on a permissions read that times out: unavailable, not allowed or denied', async () => {
     const controller = new AbortController();
     vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
