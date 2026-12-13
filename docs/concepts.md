@@ -253,7 +253,18 @@ these rules:
   never judged on one. It blocks `PLACEHOLDER_REPOSITORY`, the sample `your-org/your-repo`
   connection the database seed creates, and `NO_GIT_CREDENTIAL`, a GitHub repository for which
   neither the platform credential of its host (a PAT, or an App with an installation) nor the
-  launcher's own saved token is usable, decided in the worker's order. A credential that could not
+  launcher's own saved token is usable, decided in the worker's order. The instance's platform
+  credential may live only in the worker's environment (`GITHUB_TOKEN`, or `GITHUB_APP_ID` with
+  `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_INSTALLATION_ID`), which the gateway cannot read, so each
+  worker reports it on its heartbeat row (`worker_egress_capabilities`): one presence flag each for
+  the PAT, the App id and key, and the installation id, plus the API host it resolves, and never any
+  part of a value. The row is written at start-up, refreshed every 10 minutes and deleted on a clean
+  shutdown; a report counts while it is under 30 minutes old, so a crashed worker's report stops
+  counting within that window. Any one fresh report for the instance's API host is enough, and it
+  fills only what the stored configuration leaves unset, the way the worker's own fallback does. A
+  worker starting with no environment credential clears the reports of earlier rows on its host and
+  task queue, so its predecessor's report does not outlive it; a live peer there restores its own at
+  its next refresh. A report never counts for another host's credential. A credential that could not
   be checked (a failed lookup, a saved token that cannot be decrypted) is the warning
   `GIT_CREDENTIAL_UNVERIFIED` and never refuses. A caller who holds `platform.integrations.manage`
   is told where to add the credential; anyone else is told to ask a platform admin, or to save their
@@ -407,9 +418,13 @@ Guided paths build on those pieces:
   repository is chosen.
 - **Launch preflight checks configuration, not GitHub.** It does not mint a token or ask GitHub
   whether the repository exists, so an App whose token request fails, a revoked PAT, or a renamed
-  repository still fail in the worker. It reads the gateway's own GitHub configuration, so an
-  environment-variable fallback (`GITHUB_TOKEN`) set on the worker but not on the gateway refuses
-  launches the worker could run. Runs a
+  repository still fail in the worker. A worker's environment credential counts only while a worker
+  reports it: with every worker stopped, or none refreshed in 30 minutes, launches that only that
+  credential could run are refused. `GITHUB_AUTH_MODE` and `GITHUB_API_URL` are read from the
+  gateway's own configuration, so a worker whose environment sets a different auth mode or API host
+  is judged by the gateway's (a report for another API host is ignored). A worker restarting beside a
+  live peer on the same host and task queue clears the peer's report until the peer's next refresh,
+  up to 10 minutes. Runs a
   workflow starts by itself are not checked on their own: an epic's children (started by the epic
   workflow) and a legacy campaign's children (the campaign workflow before the reconciler) are judged
   only through the launch that started their parent, so a credential removed after that launch still

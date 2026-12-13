@@ -401,6 +401,8 @@ function harness(
       }),
       delete: vi.fn(async () => ({})),
     },
+    // No running worker reports an environment GitHub credential.
+    workerEgressCapability: { findMany: vi.fn(async () => []) },
     workflowTemplate: {
       findFirst: vi.fn(async () =>
         opts.template === undefined

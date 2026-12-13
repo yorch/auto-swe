@@ -78,7 +78,42 @@ import {
   templateRunPreflightTarget,
 } from './launchPreflight.js';
 
-const prisma = {} as FastifyInstance['prisma'];
+// Running workers' heartbeat rows, filtered the way the database would filter them.
+interface HeartbeatRow {
+  githubApiHost: string | null;
+  githubEnvApp: boolean;
+  githubEnvAppInstallation: boolean;
+  githubEnvToken: boolean;
+  reportedAt: Date;
+}
+const heartbeats = vi.hoisted(() => ({ fail: false, rows: [] as HeartbeatRow[] }));
+const prisma = {
+  workerEgressCapability: {
+    findMany: vi.fn(
+      async (args: { where: { githubApiHost: string; reportedAt: { gte: Date } } }) => {
+        if (heartbeats.fail) {
+          throw new Error('database unavailable');
+        }
+        return heartbeats.rows.filter(
+          (r) =>
+            r.githubApiHost === args.where.githubApiHost &&
+            r.reportedAt.getTime() >= args.where.reportedAt.gte.getTime()
+        );
+      }
+    ),
+  },
+} as unknown as FastifyInstance['prisma'];
+
+function heartbeat(overrides: Partial<HeartbeatRow> = {}): HeartbeatRow {
+  return {
+    githubApiHost: 'api.github.com',
+    githubEnvApp: false,
+    githubEnvAppInstallation: false,
+    githubEnvToken: true,
+    reportedAt: new Date(),
+    ...overrides,
+  };
+}
 
 function repo(overrides: Partial<PreflightRepository> = {}): PreflightRepository {
   return {
@@ -116,6 +151,8 @@ beforeEach(() => {
   userCredential.result = null;
   userCredential.throws = null;
   hostCredential.value = null;
+  heartbeats.fail = false;
+  heartbeats.rows = [];
 });
 
 describe('evaluateLaunchPreflight', () => {
@@ -316,6 +353,76 @@ describe('resolveGitCredentialState', () => {
     expect(await resolveGitCredentialState(prisma, repo(), 'user-1')).toEqual({
       kind: 'unknown',
       reason: 'launcher-token-unreadable',
+    });
+  });
+
+  it("counts a running worker's fresh report of an environment PAT for the instance host", async () => {
+    github.config.token = null;
+    heartbeats.rows = [heartbeat()];
+    expect(await resolveGitCredentialState(prisma, repo(), null)).toEqual({
+      kind: 'available',
+      source: 'worker-environment',
+    });
+  });
+
+  it('is available when any one of several workers reports the credential', async () => {
+    github.config.token = null;
+    heartbeats.rows = [heartbeat({ githubApiHost: null, githubEnvToken: false }), heartbeat()];
+    expect((await resolveGitCredentialState(prisma, repo(), null)).kind).toBe('available');
+  });
+
+  it('ignores a stale report, a report for another host, and a report of nothing', async () => {
+    github.config.token = null;
+    heartbeats.rows = [
+      heartbeat({ reportedAt: new Date(Date.now() - 31 * 60_000) }),
+      heartbeat({ githubApiHost: 'ghe.example.com' }),
+      heartbeat({ githubEnvToken: false }),
+    ];
+    expect(await resolveGitCredentialState(prisma, repo(), null)).toMatchObject({
+      kind: 'missing',
+      reason: 'not-configured',
+    });
+  });
+
+  it('completes an App credential from the worker environment the way the worker would', async () => {
+    github.config.token = null;
+    heartbeats.rows = [heartbeat({ githubEnvApp: true, githubEnvToken: false })];
+    // App id and key, but no installation id anywhere: still no usable credential.
+    expect((await resolveGitCredentialState(prisma, repo(), null)).kind).toBe('missing');
+    // The repository's own installation completes it.
+    expect(
+      (
+        await resolveGitCredentialState(
+          prisma,
+          repo({ installation: { host: '', installationId: '42' } }),
+          null
+        )
+      ).kind
+    ).toBe('available');
+    // So does an installation id the gateway's own configuration stores.
+    github.config.appInstallationId = '7';
+    expect((await resolveGitCredentialState(prisma, repo(), null)).kind).toBe('available');
+  });
+
+  it('never counts a worker report for another host family', async () => {
+    heartbeats.rows = [heartbeat({ githubApiHost: 'ghe.example.com' })];
+    const state = await resolveGitCredentialState(
+      prisma,
+      repo({
+        githubApiUrl: 'https://ghe.example.com/api/v3',
+        githubUrl: 'https://ghe.example.com',
+      }),
+      null
+    );
+    expect(state).toMatchObject({ kind: 'missing', reason: 'host-without-credential' });
+  });
+
+  it('is unknown, not missing, when the worker reports cannot be read', async () => {
+    github.config.token = null;
+    heartbeats.fail = true;
+    expect(await resolveGitCredentialState(prisma, repo(), null)).toEqual({
+      kind: 'unknown',
+      reason: 'lookup-failed',
     });
   });
 

@@ -10,6 +10,7 @@ import {
   resolveUserCredential,
   resolveUserCredentialPolicy,
 } from './connectionCredential.js';
+import { EGRESS_REPORT_MAX_AGE_MS } from './egressPolicy.js';
 import { resolvePlatformCredential } from './githubHostCredential.js';
 import { hostKey, isGitHubRepository } from './githubHostScope.js';
 import { type ResolvedGitHubConfig, resolveGitHubConfig } from './systemConfig.js';
@@ -29,7 +30,7 @@ export interface PreflightRepository {
 /** Whether a run on the repository will hold a credential it can clone and push with. */
 export type GitCredentialState =
   /** The platform credential for the host, or the launcher's own saved token, is usable. */
-  | { kind: 'available'; source: 'platform' | 'launcher' }
+  | { kind: 'available'; source: 'platform' | 'worker-environment' | 'launcher' }
   /** Nothing the run could use: the worker would fail at its first git or GitHub call. */
   | {
       kind: 'missing';
@@ -50,6 +51,65 @@ export type GitCredentialState =
    * does not judge another provider's.
    */
   | { kind: 'not-applicable' };
+
+/**
+ * Which GitHub credential a worker's environment supplies (the `GITHUB_*` fallbacks of
+ * `resolveGitHubConfig`), as the worker reports it on its heartbeat row
+ * (`WorkerEgressCapability`). Presence flags only: no part of a token or key is ever reported.
+ */
+export interface WorkerGitHubEnvReport {
+  githubEnvToken: boolean;
+  githubEnvApp: boolean;
+  githubEnvAppInstallation: boolean;
+  /** The instance API host the credential is for; null when none is reported. */
+  githubApiHost: string | null;
+}
+
+/** A worker's report of `env`, for the instance whose API URL it resolves as `apiUrl`. */
+export function workerGitHubEnvReport(
+  env: Record<string, string | undefined>,
+  apiUrl: string
+): WorkerGitHubEnvReport {
+  const set = (name: string) => Boolean(env[name]?.trim());
+  const report = {
+    githubEnvApp: set('GITHUB_APP_ID') && set('GITHUB_APP_PRIVATE_KEY'),
+    githubEnvAppInstallation: set('GITHUB_APP_INSTALLATION_ID'),
+    githubEnvToken: set('GITHUB_TOKEN'),
+  };
+  const any = report.githubEnvToken || report.githubEnvApp || report.githubEnvAppInstallation;
+  return { ...report, githubApiHost: any ? hostKey(apiUrl) : null };
+}
+
+/**
+ * How old a worker's report may be and still count: the heartbeat's own freshness window. A
+ * worker refreshes its row every 10 minutes and deletes it on a clean shutdown, so a stopped or
+ * crashed worker's credential stops counting at most this long after its last refresh.
+ */
+export const WORKER_GITHUB_REPORT_MAX_AGE_MS = EGRESS_REPORT_MAX_AGE_MS;
+
+/**
+ * What the fresh reports of running workers supply for the instance API host `apiHost`: each part
+ * is present when any one worker reports it. Throws on a database failure, which the caller reads
+ * as an uncertain lookup.
+ */
+export async function workerEnvGitHubCredential(
+  prisma: Pick<PrismaClient, 'workerEgressCapability'>,
+  apiHost: string,
+  now: Date = new Date()
+): Promise<{ token: boolean; app: boolean; appInstallation: boolean }> {
+  const rows = await prisma.workerEgressCapability.findMany({
+    select: { githubEnvApp: true, githubEnvAppInstallation: true, githubEnvToken: true },
+    where: {
+      githubApiHost: apiHost,
+      reportedAt: { gte: new Date(now.getTime() - WORKER_GITHUB_REPORT_MAX_AGE_MS) },
+    },
+  });
+  return {
+    app: rows.some((r) => r.githubEnvApp),
+    appInstallation: rows.some((r) => r.githubEnvAppInstallation),
+    token: rows.some((r) => r.githubEnvToken),
+  };
+}
 
 /** What is wrong when no credential is usable, in plain words: the same text every path shows. */
 export function missingGitCredentialMessage(
@@ -122,6 +182,23 @@ export async function resolveGitCredentialState(
       platformTokenConfigured(credential.config, repo.installation?.installationId ?? null)
     ) {
       return { kind: 'available', source: 'platform' };
+    }
+    // The instance's credential may come from the worker's own environment, which this process
+    // cannot read: a fresh worker report fills what the stored configuration leaves unset, as the
+    // worker's `resolveGitHubConfig` fills it from its environment.
+    if (credential.scope === 'instance') {
+      const env = await workerEnvGitHubCredential(prisma, hostKey(credential.config.apiUrl));
+      const placeholder = (present: boolean) => (present ? 'reported-by-worker' : null);
+      const merged = {
+        ...credential.config,
+        appId: credential.config.appId ?? placeholder(env.app),
+        appInstallationId: credential.config.appInstallationId ?? placeholder(env.appInstallation),
+        appPrivateKey: credential.config.appPrivateKey ?? placeholder(env.app),
+        token: credential.config.token ?? placeholder(env.token),
+      };
+      if (platformTokenConfigured(merged, repo.installation?.installationId ?? null)) {
+        return { kind: 'available', source: 'worker-environment' };
+      }
     }
     if (launcherId) {
       try {

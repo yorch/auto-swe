@@ -14,7 +14,11 @@ import { activitySpanInterceptor } from './lib/activitySpans.js';
 import { assertConfigReady } from './lib/config/assertReady.js';
 import { ignoredPriceOverrideVars } from './lib/costTracking.js';
 import { assertGlobalEgressReady } from './lib/egressBoot.js';
-import { probeEgressCapability, startEgressReporting } from './lib/egressCapability.js';
+import {
+  probeEgressCapability,
+  probeGitHubEnvCredential,
+  startEgressReporting,
+} from './lib/egressCapability.js';
 import { activityHttpCaptureInterceptor, installHttpCapture } from './lib/httpCapture.js';
 import { startLivenessFile } from './lib/livenessFile.js';
 import { initMetrics } from './lib/metrics.js';
@@ -174,7 +178,10 @@ async function run() {
   const stopEgressReporting = await startEgressReporting(
     prisma,
     capability,
-    'engineering-workflow'
+    'engineering-workflow',
+    // Whether this worker's environment supplies the instance's GitHub credential, so launch
+    // preflight does not refuse a run only the worker's environment can authenticate.
+    await probeGitHubEnvCredential()
   );
   // The image's HEALTHCHECK reads this file's mtime; it is refreshed only while
   // the worker is RUNNING, so a stopped or wedged worker goes unhealthy.

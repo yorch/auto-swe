@@ -4538,6 +4538,9 @@ model FigmaConfig {
   @@map("figma_config")
 }
 
+/// One running worker process's heartbeat: what it can enforce for egress, and which GitHub
+/// credential its environment supplies. Written at start-up, refreshed every 10 minutes, deleted
+/// on a clean shutdown; a row not refreshed for 30 minutes is stale and read by nobody.
 model WorkerEgressCapability {
   id            String   @id
   backend       String
@@ -4546,6 +4549,16 @@ model WorkerEgressCapability {
   networkLock   Boolean  @map("network_lock")
   detail        String
   reportedAt    DateTime @map("reported_at")
+  /// Whether `GITHUB_TOKEN` is set in the worker's environment. A presence flag only: no part of
+  /// the token is ever stored. Launch preflight counts it as the instance's platform PAT.
+  githubEnvToken           Boolean @default(false) @map("github_env_token")
+  /// Whether `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` are both set in the environment.
+  githubEnvApp             Boolean @default(false) @map("github_env_app")
+  /// Whether `GITHUB_APP_INSTALLATION_ID` is set in the environment.
+  githubEnvAppInstallation Boolean @default(false) @map("github_env_app_installation")
+  /// The API host (`api.github.com`, a GHE host) the worker resolves as the instance's: the host
+  /// family its environment credential is for. Null when it reports no environment credential.
+  githubApiHost            String? @map("github_api_host")
 
   @@index([reportedAt])
   @@map("worker_egress_capabilities")

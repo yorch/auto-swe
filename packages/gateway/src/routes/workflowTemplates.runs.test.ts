@@ -229,6 +229,8 @@ function buildHarness(opts?: {
         return opts?.memberships ?? [];
       },
     },
+    // No running worker reports an environment GitHub credential.
+    workerEgressCapability: { findMany: async () => [] },
     workflowRun: {
       // The first lookup is the stops; the second, the runs after one.
       findMany: async () => {

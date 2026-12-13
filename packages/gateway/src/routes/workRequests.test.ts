@@ -259,6 +259,8 @@ describe('POST /api/v1/work-requests', () => {
         delete: async () => ({}),
         findUnique: async () => priorRunInput,
       },
+      // No running worker reports an environment GitHub credential.
+      workerEgressCapability: { findMany: async () => [] },
       // The first lookup is the stops; the second, the runs after one.
       workflowRun: {
         findMany: async () => {

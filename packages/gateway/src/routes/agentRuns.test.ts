@@ -251,6 +251,8 @@ describe('POST /api/v1/agent-runs', () => {
         findUnique: async () => s.prevRun,
       },
       user: { findUnique: async () => ({ id: USER, isActive: true, role: s.role }) },
+      // No running worker reports an environment GitHub credential.
+      workerEgressCapability: { findMany: async () => [] },
       workflowTemplate: {
         findFirst: async ({ where }: { where: Record<string, unknown> }) => {
           if (where.id !== undefined) {
@@ -1152,6 +1154,8 @@ describe('POST /api/v1/agent-runs/:id/rerun', () => {
       },
       teamMembership: { findUnique: async () => ({ role: 'LEAD' }) },
       user: { findUnique: async () => ({ id: 'user-2', isActive: true, role: 'ENGINEER' }) },
+      // No running worker reports an environment GitHub credential.
+      workerEgressCapability: { findMany: async () => [] },
       workflowRun: {
         findFirst: async ({ where }: { where: unknown }) => {
           runLookups.push(where);
