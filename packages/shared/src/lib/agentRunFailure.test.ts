@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { classifyAgentRunFailure, failureNextStep, failureTypeCode } from './agentRunFailure.js';
+import {
+  classifyAgentRunFailure,
+  failureNextStep,
+  failureTypeCode,
+  retryCannotHelpReason,
+} from './agentRunFailure.js';
 
 const none = () => false;
 const all = () => true;
@@ -52,5 +57,29 @@ describe('explanations', () => {
       const view = classifyAgentRunFailure(`${code}: x`);
       expect(view?.explanation).not.toMatch(/\/admin|platform admin adds|Add the model's price/);
     }
+  });
+});
+
+describe('retryCannotHelpReason', () => {
+  it.each([
+    'CONFIG_MISSING',
+    'CREDENTIAL_UNREADABLE',
+    'REPO_CREDENTIAL_HOST_MISMATCH',
+    'AGENT_RUNS_DISABLED',
+    'EGRESS_POLICY_UNENFORCEABLE',
+    'MODEL_UNPRICED',
+  ])('names why a retry of %s cannot help', (code) => {
+    expect(retryCannotHelpReason(`${code}: x`)).toMatch(/another attempt/);
+  });
+
+  it.each([
+    'AGENT_RUN_PUSH_POLICY: x',
+    'SECURITY_GATE_FAILURE: x',
+    'BUDGET_EXCEEDED: x',
+    'TEST_INTEGRITY_GUARD: x',
+    'tests failed',
+    null,
+  ])('keeps retry for %s', (error) => {
+    expect(retryCannotHelpReason(error)).toBeNull();
   });
 });

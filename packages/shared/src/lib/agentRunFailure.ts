@@ -188,3 +188,52 @@ export function failureNextStep(
     ? { capability: fix.capability, href: fix.href, linkLabel: fix.linkLabel, text: fix.fixer }
     : { capability: fix.capability, text: fix.others };
 }
+
+/**
+ * Error types a retry with the same configuration cannot get past: missing or unusable
+ * configuration and credentials, a run the platform refuses to start, and a policy the run cannot
+ * be held to. Each one fails the next attempt the same way, whatever instructions it carries.
+ * Agent, test, model-output and transient failures are absent on purpose: another attempt, or
+ * instructions to the agent, can change their outcome.
+ */
+const NOT_FIXED_BY_RETRY: Record<string, string> = {
+  AGENT_NOT_LAUNCHABLE:
+    'This agent cannot be launched as an agent run, so another attempt is refused the same way.',
+  AGENT_RUNS_DISABLED:
+    'Agent runs are switched off for this team or the platform, so another attempt is refused until they are switched back on.',
+  CONFIG_MISSING:
+    'The platform is missing configuration this run needs, so another attempt fails the same way until it is added.',
+  CREDENTIAL_UNREADABLE:
+    'A saved credential for this repository cannot be read, so another attempt fails the same way until it is saved again.',
+  EGRESS_POLICY_UNENFORCEABLE:
+    "The team's network policy cannot be enforced on this workspace, so another attempt is refused the same way.",
+  HARNESS_POLICY_UNENFORCEABLE:
+    "The agent's harness cannot enforce the run's policy, so another attempt is refused the same way.",
+  HARNESS_UNSUPPORTED_MODEL:
+    "The agent's harness does not support its model, so another attempt fails the same way until the agent is changed.",
+  MODEL_CONFIG_INVALID:
+    'The model configuration is invalid, so another attempt fails the same way until it is corrected.',
+  MODEL_UNPRICED:
+    'The model has no price while a USD budget applies, so another attempt fails the same way until it is priced.',
+  PLUGIN_NOT_ENABLED:
+    'The run needs a plugin that is not enabled, so another attempt fails the same way until it is.',
+  REPO_CREDENTIAL_HOST_MISMATCH:
+    "No platform credential is configured for the repository's host, so another attempt fails the same way until one is.",
+  REPO_HOST_MISCONFIGURED:
+    "The repository's URLs are on different hosts, so another attempt fails the same way until they are corrected.",
+  REPO_NOT_VISIBLE_TO_INSTALLATION:
+    'The GitHub App installation cannot see this repository, so another attempt fails the same way until it is given access.',
+  SCM_PROVIDER_UNSUPPORTED:
+    "The repository's provider is not supported for this step, so another attempt fails the same way.",
+  WORKSPACE_BACKEND_UNSUPPORTED:
+    'The workspace backend does not support what this run needs, so another attempt fails the same way.',
+};
+
+/**
+ * Why another attempt cannot help, or null when it can (or the error is not one this knows).
+ * Keyed on the recorded TYPE token only, like {@link classifyAgentRunFailure}.
+ */
+export function retryCannotHelpReason(error: string | null | undefined): string | null {
+  const code = failureTypeCode(error);
+  return (code && NOT_FIXED_BY_RETRY[code]) || null;
+}

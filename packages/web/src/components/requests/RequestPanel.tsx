@@ -1,9 +1,10 @@
 'use client';
 
+import { retryCannotHelpReason } from '@auto-swe/shared/lib/agentRunFailure';
 import type { WorkflowRunDetail } from '@auto-swe/shared/types/api';
 import { parseWorkflowSpec } from '@auto-swe/shared/workflow';
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { UNSAFE_PortalProvider } from 'react-aria';
 import { createPortal } from 'react-dom';
 import { RunSummary } from '@/components/runs/RunSummary';
@@ -319,6 +320,10 @@ function AttemptContent({
     }
   }, [started.runId, onStarted]);
   const failedStep = findFailedStep(run.status, run.steps);
+  // A failure the platform's configuration or policy causes fails the next attempt the same way,
+  // whatever instructions it carries: say so instead of offering a retry that cannot help.
+  const retryBlocked = retryCannotHelpReason(failedStep?.error);
+  const retryBlockedId = useId();
   const approvalQuery = useApprovals('ALL', 'requestedAt:desc', false, run.id);
   const pending = (approvalQuery.data ?? []).filter((step) => step.status === 'PENDING');
   // Answered steps stay visible so the requester sees who decided and what they said.
@@ -394,7 +399,19 @@ function AttemptContent({
         run={run}
         variant="compact"
       />
-      {canRetry && !retryOpen && (
+      {canRetry && !retryOpen && retryBlocked && (
+        <div className="space-y-2">
+          <Button aria-describedby={retryBlockedId} disabled>
+            <Icon name="refresh" size={14} />
+            Retry with instructions
+          </Button>
+          <p className="text-sm text-paper-400" id={retryBlockedId}>
+            {retryBlocked} Instructions to the agent cannot change that. Once it is fixed, re-run
+            from the run page.
+          </p>
+        </div>
+      )}
+      {canRetry && !retryOpen && !retryBlocked && (
         <Button onClick={() => setRetryOpen(true)}>
           <Icon name="refresh" size={14} />
           Retry with instructions

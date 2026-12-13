@@ -157,6 +157,17 @@ attempt history. The panel fills narrow screens and offers the full run page for
 Technical logs and the diagram are behind a disclosure; trace payloads are fetched when opened.
 The engineer can retry eligible finished attempts with optional additional instructions. Each
 attempt preserves the request identity, while an agent attempt allocates a fresh delivery branch.
+**Retry with instructions** is disabled, with the reason beside it, when the attempt failed on
+something another attempt cannot get past whatever it is told: missing or unusable configuration or
+credentials (`CONFIG_MISSING`, `CREDENTIAL_UNREADABLE`, `REPO_CREDENTIAL_HOST_MISMATCH`,
+`REPO_HOST_MISCONFIGURED`, `REPO_NOT_VISIBLE_TO_INSTALLATION`, `MODEL_UNPRICED`,
+`MODEL_CONFIG_INVALID`, `PLUGIN_NOT_ENABLED`), a run the platform refuses to start
+(`AGENT_NOT_LAUNCHABLE`, `AGENT_RUNS_DISABLED`) or a policy the run cannot be held to
+(`EGRESS_POLICY_UNENFORCEABLE`, `HARNESS_POLICY_UNENFORCEABLE`, `HARNESS_UNSUPPORTED_MODEL`,
+`SCM_PROVIDER_UNSUPPORTED`, `WORKSPACE_BACKEND_UNSUPPORTED`). The list is
+`retryCannotHelpReason` in `@auto-swe/shared/lib/agentRunFailure`, keyed on the recorded error type.
+Agent, test, model-output, push-policy and budget failures keep the retry, since instructions can
+change their outcome. Once the cause is fixed, **Re-run** on the run page starts another attempt.
 Retrying a request that ran a workflow template applies the checks a fresh launch applies: the
 template must be `ACTIVE` and visible to the caller through team membership, and a recorded run
 input is validated against the template's input schema. This holds whether the request targeted a
