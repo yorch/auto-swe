@@ -24,6 +24,7 @@ import { loadAgentSkills } from '../lib/config/agentSkills.js';
 import { currentRequestContext } from '../lib/config/contextLookup.js';
 import { joinSkillPrompts } from '../lib/config/skillPrompt.js';
 import { ownerOfTeam, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfTeam, withTraceTeam } from '../lib/traceTeam.js';
 import { loadStoredUpstream, mergeStoredDependencies } from './planEpic.js';
 
 /**
@@ -122,8 +123,11 @@ export async function planCampaignBriefs(input: {
     return { edges: 0, planned: targets.length };
   }
   try {
-    return await withSpendOwner(ownerOfTeam(campaign.ownerTeamId), () =>
-      planImpl(campaignId, campaign, planable, targets)
+    // The campaign's owning team governs the planning call as it pays for it.
+    return await withTraceTeam(traceTeamOfTeam(campaign.ownerTeamId), () =>
+      withSpendOwner(ownerOfTeam(campaign.ownerTeamId), () =>
+        planImpl(campaignId, campaign, planable, targets)
+      )
     );
   } catch (err) {
     // Every attempt records; a later attempt that succeeds clears it in the plan write.

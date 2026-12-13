@@ -178,13 +178,53 @@ with `{ linked }`, audited). GLOBAL datasets are linked by a platform ADMIN only
 repository named, setup runs with no secrets, and a setup that names one fails with
 `WORKSPACE_SETUP_FAILED`. Deleting the repository clears the link.
 
+**A dataset may belong to a team.** The create body (`POST /api/v1/platform/evals`) and the edit
+route (`PATCH /api/v1/platform/evals/:id`, which also changes the name and description) take an
+optional `teamId`. Naming a team makes the dataset a TEAM dataset of that team; leaving it unset
+keeps it platform-wide (GLOBAL), and clearing a TEAM dataset's team makes it GLOBAL again. Both
+routes, like every eval route, need `platform.catalog.manage`: it is a platform-scoped capability,
+so whoever holds it may give a dataset any active team, and the dashboard's New dataset dialog and
+the dataset page's **Team** picker offer every team. The team must exist and be active
+(`TEAM_NOT_FOUND`, `TEAM_INACTIVE`); a team with a scope other than `TEAM` is refused
+(`DATASET_SCOPE_MISMATCH`), and so is a `TEAM` scope with no team (`DATASET_TEAM_REQUIRED`). A
+dataset that reads another team's repository's setup secrets cannot move to a new team until the
+link is cleared (`REPO_NOT_IN_DATASET_TEAM`), and one that reads any repository's setup secrets
+cannot become platform-wide (`DATASET_SETUP_SECRETS_LINKED`): a GLOBAL dataset is linked only from
+the platform page, so the repository's team could no longer see or clear the link. Lessons travel
+with the dataset, so a dataset whose corpus was imported from repository memory moves only to the
+team owning every source repository; one whose source lesson or repository is gone does not move
+until its corpus is replaced (`LESSONS_NOT_IN_DATASET_TEAM`). A TEAM dataset likewise imports
+lessons only from its own team's repositories (`REPO_NOT_IN_DATASET_TEAM`). A TEAM dataset created
+with no team becomes GLOBAL when its team is cleared. The edit, the platform setup-secrets link and
+the repository panel's link each write only if the dataset still has the team, scope and link they
+checked; one that changed in between answers `409 DATASET_CHANGED`. Each change is audited. The dataset list and detail
+(`GET /api/v1/platform/evals`, `GET …/:id`) carry `teamId` and `teamName`; they are platform-only
+like the rest of the eval API, so a team member reads no dataset there, and a dataset's existence is
+not shown to another team. A team's own admins see its TEAM datasets only in its repositories'
+**Eval datasets using these secrets** panel, which lists the datasets of that one team.
+
+**A team dataset charges its team.** A dataset's team is what its runs are charged to
+(`ownerOfDataset`): every model call of its harness runs writes `AgentTrace.teamId` and the team's
+organization, so the spend counts in the team's monthly spend (`teamMonthSpend`) and in its
+organization's, and the call is held to the team's monthly USD cap and the organization's. A team
+already at its cap stops its dataset's runs at their next model call with a non-retryable
+`BUDGET_EXCEEDED`: before any case completed the run fails, after one it ends partial with
+`partial.reason` `team_budget` (below). No launch check refuses the run first. A platform-wide
+dataset is charged to no team and held to no team cap, and so is a dataset whose team was
+deactivated after it was given one: a retired team is charged nothing, and neither is its
+organization. Embedding the lesson corpus (`replaceEvalLessons`) is charged to the same owner. The
+nightly regression run picks only a GLOBAL dataset with the configured slug (the oldest, when
+several share it), so it never charges a team. The harness reads the dataset's team once,
+when its activity starts, so changing a dataset's team moves only runs whose harness starts
+afterwards; a run already going keeps the owner and the attributed team it read.
+
 **A run is attributed to the team of what it evaluates.** When the harness starts it writes
 `EvalRun.attributedTeamId`: the dataset's own team, else the team owning its setup-secrets
 repository, else nothing. Every trace row the run's cases write carries the run
 (`AgentTrace.evalRunId`), so their security events reach that team's Governance tab
-([autonomy-policies.md](./autonomy-policies.md)) as well as the platform feed. Spend is separate
-and unchanged: a run's trace rows are charged to the dataset's owner (its team, else its
-organization, else nobody), never to the attributed team.
+([autonomy-policies.md](./autonomy-policies.md)) as well as the platform feed. Spend is separate: a run's trace rows are charged to the dataset's owner (its team, else its
+organization, else nobody), never to a team the run is attributed to only through the setup-secrets
+repository.
 
 **Only flake-screened cases are scored.** A case is scored once its reference passed every run of
 its flake screen (§4). A case never screened, or whose screen failed, is skipped — as is a case
@@ -268,8 +308,9 @@ API carry `partial: true` for it, and the dataset page's run list and the run pa
 read `SUCCESS (partial)` or `REGRESSION (partial)` in amber instead of a plain verdict. `auto-swe evals run` prints the partial line and exits 2 for a partial
 `SUCCESS`, so a nightly gate never passes on a prefix; a partial `REGRESSION` still exits 1. A cap
 reached before any case completed fails the run. The same early end applies when the organization's
-monthly USD cap refuses a call: the summary's `partial.reason` is then `org_budget` rather than
-`budget`, and the run page names the organization budget.
+monthly USD cap refuses a call, or the dataset's team's cap does: the summary's `partial.reason`
+is then `org_budget` or `team_budget` rather than `budget`, and the run page names the organization
+budget or the dataset team's budget.
 
 Execution is durable: `EvalRunWorkflow` runs the dataset on Temporal, so a long benchmark survives
 restarts like any other run.
@@ -279,7 +320,9 @@ restarts like any other run.
 ## 4. Scheduling and canary
 
 **Nightly regression.** `ScheduledEvalWorkflow` runs on a Temporal Schedule configured per
-deployment at `/admin/workflow-defaults`.
+deployment at `/admin/workflow-defaults`. It runs the GLOBAL dataset with the configured slug, the
+oldest when several share it; a team's or organization's dataset with that slug is never picked, and
+a slug no GLOBAL dataset has makes the fire a no-op.
 
 **Golden-set re-validation.** `ScheduledRevalidationWorkflow` fans out over datasets due for
 re-validation and quarantines cases that have gone stale, so the benchmark does not silently decay
@@ -372,8 +415,8 @@ verdicts into trends per template, model, and prompt version.
 
 | Surface | Where |
 |---|---|
-| Dashboard | `/admin/evals` — each scorer's daily mean over a 7, 30, or 90-day UTC window or a custom span of up to 366 days, charted by week above 90 days (`since` / `until` on `GET /api/v1/platform/evals/trends`); every captured result, paginated and filterable by scorer and source, linked to the run or harness run it scored; the datasets; the judge rubrics, with a form to create a global one |
-| Dataset detail | `/admin/evals/datasets/[id]` — the cases with their stability (flake-screen) state, a re-check of every case or of one already checked, the lesson corpus with an import from a repository's recorded lessons, and the dataset's harness runs, each side with its runtime override |
+| Dashboard | `/admin/evals` — each scorer's daily mean over a 7, 30, or 90-day UTC window or a custom span of up to 366 days, charted by week above 90 days (`since` / `until` on `GET /api/v1/platform/evals/trends`); every captured result, paginated and filterable by scorer and source, linked to the run or harness run it scored; the datasets, each with its team; the judge rubrics, with a form to create a global one |
+| Dataset detail | `/admin/evals/datasets/[id]` — the dataset's team (changed after a confirmation that names the budget effect), the cases with their stability (flake-screen) state, a re-check of every case or of one already checked, the lesson corpus with an import from a repository's recorded lessons, and the dataset's harness runs, each side with its runtime override |
 | Harness run detail | `/admin/evals/runs/[id]` — the paired verdict, overall and per tag, the runtimes each side ran on, the cases left unscored for want of a passing screen, why a run is inconclusive, and that run's results with the runtime of each |
 | Run detail | The eval panel on `/runs/[id]` |
 | REST | `/api/v1/platform/evals` (datasets, cases, runs, rubrics, `results`, `trends` — one bounded aggregate per UTC day — and `rescreen`) |
@@ -444,10 +487,18 @@ CLI equivalents are `--candidate-memory=on` and `--against-memory=off` on `evals
   dataset create API behind it) takes the dataset with all its cases, each with a prompt, repository
   URL, baseline commit, golden test, optional expectations text, optional `stack` and tags. No
   route adds a case to an existing dataset or edits a stored case's other fields, so a new case
-  means a new dataset. The dialog creates global datasets only: the create body carries no team or
-  organization, and it has no per-case judge-rubric reference. A stored case's stack can be changed
+  means a new dataset. A dataset gets a team or none (§3), never an organization: no route sets
+  an ORGANIZATION dataset's organization, and the dialog has no per-case judge-rubric reference. A stored case's stack can be changed
   from the dataset page and by the case route, which resets that case's stability check and
   quarantine. The `gate` scorer is unaffected: it runs on the repository's own executor image.
+- **Only a platform admin authors or reads datasets.** A dataset can belong to a team, but every
+  eval route needs `platform.catalog.manage`, so a team's own members cannot create, edit, list or
+  run their team's datasets; they see its runs only through the Governance tab and the spend.
+- **A lesson import is not conditional on the dataset's team.** The import route checks a TEAM
+  dataset's team and then starts the corpus replacement on Temporal; a team change committed between
+  the two leaves another team's lessons in the moved dataset. Both are platform-admin actions.
+- **A team dataset's runs are not refused at launch.** `POST /api/v1/platform/evals/runs` and the
+  scheduled regression run check no budget; a team at its cap stops them at their first model call.
 - **Historical replay is not built.** Replaying real production tickets against their original
   repository states would need snapshot infrastructure the platform does not have. The regression
   gate rests on the frozen benchmark plus online scoring and canary instead.

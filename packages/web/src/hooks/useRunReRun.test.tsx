@@ -180,6 +180,45 @@ describe('useRunReRun', () => {
     });
   });
 
+  it('re-runs as it was, with no instructions, and words a preflight refusal from the gateway', async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'PREFLIGHT_FAILED',
+              details: {
+                issues: [
+                  {
+                    action: 'Ask a platform admin to add it.',
+                    code: 'GITHUB_NOT_CONFIGURED',
+                    message: 'No GitHub credential is configured.',
+                  },
+                ],
+              },
+              message: 'Launch preflight failed',
+            },
+          }),
+          { headers: { 'content-type': 'application/json' }, status: 422 }
+        );
+      })
+    );
+    for (const run of [agentRun('none'), { ...agentRun('none'), isAgentRun: false }]) {
+      const { result } = renderHook(() => useRunReRun(run), { wrapper: wrapper() });
+      act(() => result.current.request());
+      await waitFor(() => expect(result.current.errorView).not.toBeNull());
+      expect(result.current.errorView).toMatchObject({
+        hint: 'Ask a platform admin to add it.',
+        message: 'No GitHub credential is configured.',
+        title: "This run can't start",
+      });
+    }
+    expect(bodies).toEqual([{}, {}]);
+  });
+
   it('locks after a started re-run so a second click cannot launch another', async () => {
     const calls = stubFetch(() =>
       ok({ data: { temporalWorkflowId: 'w2', workRequestId: 'wr-2' } })

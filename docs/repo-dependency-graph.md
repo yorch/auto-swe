@@ -147,6 +147,11 @@ handing an agent a repo's full source is not the same as naming it.
 
 ## Limitations
 
+- **Inference rows reach the repository's team feed only from the attribution onwards.** An
+  inference call keeps no run, so its security events reach the repository's owning team through
+  `AgentTrace.attributedTeamId`, fixed when the row is written; rows written before that column
+  existed, and rows of a repository later moved to another team, stay where they were (see
+  [autonomy-policies.md §6.1](./autonomy-policies.md#61-a-teams-read-only-view)).
 - **One hop, no transitivity.** The resolver walks direct neighbours only; it does not follow a
   dependency chain further. Neighbours are capped per direction, so a hub repo depended on by dozens
   shows only its highest-confidence edges.

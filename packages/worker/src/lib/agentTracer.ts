@@ -340,6 +340,8 @@ export class AgentTracer {
       assistantMessageId?: string;
       /** The offline eval run whose harness wrote these rows (`withEvalRunTraces`). */
       evalRunId?: string;
+      /** The governance team of a runless batch (`withTraceTeam`); never spend. */
+      attributedTeamId?: string;
     },
     nodeId: string,
     agentKey: string,
@@ -364,6 +366,7 @@ export class AgentTracer {
           agentVersion: r.agent?.version ?? null,
           assistantMessageId: ids.assistantMessageId ?? null,
           attempt,
+          attributedTeamId: ids.attributedTeamId ?? null,
           costUsd: r.costUsd ?? null,
           createdAt: r.createdAt,
           durationMs: r.durationMs,

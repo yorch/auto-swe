@@ -24,6 +24,7 @@ vi.mock('../lib/config/agentSpec.js', () => ({
 vi.mock('./runAgent.js', () => ({ runAgent: vi.fn() }));
 
 import { resolveAgentSpec } from '../lib/config/agentSpec.js';
+import { currentTraceTeam } from '../lib/traceTeam.js';
 import { generateWorkflowSpec } from './generateWorkflowSpec.js';
 import { runAgent } from './runAgent.js';
 
@@ -52,6 +53,21 @@ beforeEach(() => {
 });
 
 describe('generateWorkflowSpec', () => {
+  it('runs under the template’s (or channel’s) team for governance, and nobody without one', async () => {
+    teamFindUnique.mockResolvedValue({ id: 'team-1', shellImageAllowlist: [] });
+    const seen: Array<string | null> = [];
+    const answer = async () => {
+      seen.push(await currentTraceTeam());
+      return out(JSON.stringify(VALID_SPEC));
+    };
+    mockedRunAgent.mockImplementationOnce(answer).mockImplementationOnce(answer);
+
+    await generateWorkflowSpec({ prompt: 'x', teamId: 'team-1' });
+    await generateWorkflowSpec({ prompt: 'x', teamId: null });
+
+    expect(seen).toEqual(['team-1', null]);
+  });
+
   it('returns the validated spec on a valid first attempt', async () => {
     mockedRunAgent.mockResolvedValueOnce(out(JSON.stringify(VALID_SPEC)));
 

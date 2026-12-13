@@ -40,6 +40,10 @@ reaches only the teams and organizations its owner belongs to, as a member's wou
 auto-swe tokens create deploy-ci --expires-in-days=90 --scopes=read,runs:launch
 ```
 
+`GET /users/lookup` (the platform user directory) is refused to a `read`-scoped token by design, even
+for a team lead: a platform-wide directory is a wider read than any team's data, so adding members
+needs an unscoped token or a session.
+
 A scoped token cannot list, create or revoke tokens. A command its token's scopes do not cover fails
 with exit `2` and `INSUFFICIENT_SCOPE`, naming the scope it needs, or `SCOPED_TOKEN_NOT_ALLOWED` when
 no scope covers it (submitting a work request with `run --ticket`, for one) and only a full-access

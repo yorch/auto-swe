@@ -62,6 +62,7 @@ import { logWarn } from '../lib/activityLog.js';
 import { resolveAgentSpec } from '../lib/config/agentSpec.js';
 import type { ModelBackedAgentKey } from '../lib/config/types.js';
 import { ownerOfTeam, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfTeam, withTraceTeam } from '../lib/traceTeam.js';
 import { runAuthorLoop } from './specAuthorLoop.js';
 
 export interface GenerateRunPlanSpecInput {
@@ -194,7 +195,9 @@ export async function generateRunPlanSpec(
   input: GenerateRunPlanSpecInput
 ): Promise<GenerateRunPlanSpecResult> {
   // No run row: the spend is the requesting team's.
-  return withSpendOwner(ownerOfTeam(input.teamId), () => generateRunPlanSpecImpl(input));
+  return withTraceTeam(traceTeamOfTeam(input.teamId), () =>
+    withSpendOwner(ownerOfTeam(input.teamId), () => generateRunPlanSpecImpl(input))
+  );
 }
 
 async function generateRunPlanSpecImpl(

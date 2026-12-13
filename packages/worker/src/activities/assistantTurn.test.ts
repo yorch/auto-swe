@@ -8,6 +8,7 @@ const db = vi.hoisted(() => ({
     update: vi.fn(),
     updateMany: vi.fn(),
   },
+  user: { findUnique: vi.fn() },
 }));
 vi.mock('@auto-swe/shared/db', () => ({ prisma: db }));
 vi.mock('@auto-swe/shared/config', () => ({ resolveSetting: vi.fn().mockResolvedValue(7) }));
@@ -33,6 +34,7 @@ vi.mock('./runAgent.js', () => ({ runAgent: vi.fn() }));
 
 import { persistActivityTrace } from '../lib/activityContext.js';
 import { resolveAgentSpec } from '../lib/config/agentSpec.js';
+import { currentTraceTeam } from '../lib/traceTeam.js';
 import { nameAssistantConversation } from './assistantTitle.js';
 import { failAssistantReply, ReplyWriter, runAssistantTurn } from './assistantTurn.js';
 import { runAgent } from './runAgent.js';
@@ -62,6 +64,36 @@ beforeEach(() => {
   db.assistantMessage.update.mockResolvedValue({});
   db.assistantMessage.updateMany.mockResolvedValue({ count: 1 });
   db.assistantConversation.update.mockResolvedValue({});
+  db.user.findUnique.mockResolvedValue(null);
+});
+
+describe('runAssistantTurn — governance team', () => {
+  async function teamSeenByPersist(teamIds: string[]) {
+    db.user.findUnique.mockResolvedValue({
+      memberships: teamIds.map((id) => ({ team: { id, orgId: null } })),
+      orgMemberships: [],
+      role: 'USER',
+    });
+    let seen: string | null | undefined;
+    vi.mocked(persistActivityTrace).mockImplementationOnce(async () => {
+      seen = await currentTraceTeam();
+      return true;
+    });
+    mockedRunAgent.mockResolvedValueOnce({ text: 'Done' });
+    expect(await runAssistantTurn(INPUT)).toEqual({ status: 'COMPLETE' });
+    return seen;
+  }
+
+  it('persists the turn under the user’s only team', async () => {
+    expect(await teamSeenByPersist(['team-a'])).toBe('team-a');
+    expect(db.user.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'user-1' } })
+    );
+  });
+
+  it('persists it unattributed for a user in several teams', async () => {
+    expect(await teamSeenByPersist(['team-a', 'team-b'])).toBeNull();
+  });
 });
 
 describe('runAssistantTurn', () => {

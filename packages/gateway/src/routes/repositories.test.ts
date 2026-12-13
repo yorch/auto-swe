@@ -108,6 +108,7 @@ async function buildApp() {
             evalDataset: {
               findUnique: (...args: unknown[]) => mockPrisma.evalDataset.findUnique(...args),
               update: (...args: unknown[]) => mockPrisma.evalDataset.update(...args),
+              updateMany: (...args: unknown[]) => mockPrisma.evalDataset.updateMany(...args),
             },
             knowledgeItem: {
               count: (...args: unknown[]) => mockPrisma.knowledgeItem.count(...args),
@@ -131,7 +132,7 @@ async function buildApp() {
       update: vi.fn(),
     },
     connectionTeamShare: { deleteMany: vi.fn() },
-    evalDataset: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+    evalDataset: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     gitHubInstallation: { findMany: vi.fn().mockResolvedValue([]), findUnique: vi.fn() },
     knowledgeItem: { count: vi.fn().mockResolvedValue(0) },
     organizationMembership: {
@@ -3136,7 +3137,7 @@ describe('repositoryRoutes', () => {
         teamId: TEAM_ID,
         type: 'git_repo',
       });
-      ctx.mockPrisma.evalDataset.update.mockResolvedValue({});
+      ctx.mockPrisma.evalDataset.updateMany.mockResolvedValue({ count: 1 });
     });
     const asOrgAdmin = () => {
       asTeamMember('LEAD');
@@ -3222,9 +3223,9 @@ describe('repositoryRoutes', () => {
       dataset({ orgId: ORG_ID, scope: 'ORGANIZATION', teamId: null });
       const res = await link(true);
       expect(res.statusCode).toBe(200);
-      expect(ctx.mockPrisma.evalDataset.update).toHaveBeenCalledWith({
+      expect(ctx.mockPrisma.evalDataset.updateMany).toHaveBeenCalledWith({
         data: { setupSecretsConnectionId: REPO_ID },
-        where: { id: DATASET },
+        where: expect.objectContaining({ id: DATASET }),
       });
       expect(ctx.mockPrisma.configAuditLog.create).toHaveBeenCalled();
     });
@@ -3239,7 +3240,7 @@ describe('repositoryRoutes', () => {
       expect((await link(true)).statusCode).toBe(404);
       dataset();
       expect((await link(true)).statusCode).toBe(404);
-      expect(ctx.mockPrisma.evalDataset.update).not.toHaveBeenCalled();
+      expect(ctx.mockPrisma.evalDataset.updateMany).not.toHaveBeenCalled();
     });
 
     it('refuses an ORG_MEMBER', async () => {
@@ -3255,9 +3256,9 @@ describe('repositoryRoutes', () => {
       const res = await link(true);
       expect(res.statusCode).toBe(200);
       expect(res.json().data).toEqual({ linked: true });
-      expect(ctx.mockPrisma.evalDataset.update).toHaveBeenCalledWith({
+      expect(ctx.mockPrisma.evalDataset.updateMany).toHaveBeenCalledWith({
         data: { setupSecretsConnectionId: REPO_ID },
-        where: { id: DATASET },
+        where: expect.objectContaining({ id: DATASET }),
       });
       expect(ctx.mockPrisma.configAuditLog.create).toHaveBeenCalled();
     });
@@ -3266,14 +3267,14 @@ describe('repositoryRoutes', () => {
       asTeamMember('ADMIN');
       dataset({ setupSecretsConnectionId: REPO_ID });
       expect((await link(false)).json().data).toEqual({ linked: false });
-      expect(ctx.mockPrisma.evalDataset.update).toHaveBeenCalledWith({
+      expect(ctx.mockPrisma.evalDataset.updateMany).toHaveBeenCalledWith({
         data: { setupSecretsConnectionId: null },
-        where: { id: DATASET },
+        where: expect.objectContaining({ id: DATASET }),
       });
-      ctx.mockPrisma.evalDataset.update.mockClear();
+      ctx.mockPrisma.evalDataset.updateMany.mockClear();
       dataset({ setupSecretsConnectionId: OTHER_REPO });
       expect((await link(false)).statusCode).toBe(200);
-      expect(ctx.mockPrisma.evalDataset.update).not.toHaveBeenCalled();
+      expect(ctx.mockPrisma.evalDataset.updateMany).not.toHaveBeenCalled();
     });
 
     it("refuses another team's or organization's dataset and GLOBAL datasets", async () => {
@@ -3283,7 +3284,7 @@ describe('repositoryRoutes', () => {
       expect((await link(true)).statusCode).toBe(404);
       dataset({ orgId: 'org-1', scope: 'ORGANIZATION', teamId: null });
       expect((await link(true)).statusCode).toBe(404);
-      expect(ctx.mockPrisma.evalDataset.update).not.toHaveBeenCalled();
+      expect(ctx.mockPrisma.evalDataset.updateMany).not.toHaveBeenCalled();
     });
 
     it('refuses a team member who is neither a team nor an organization admin, and lists nothing', async () => {
@@ -3294,7 +3295,28 @@ describe('repositoryRoutes', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json().data).toEqual([]);
       expect(ctx.mockPrisma.evalDataset.findMany).not.toHaveBeenCalled();
-      expect(ctx.mockPrisma.evalDataset.update).not.toHaveBeenCalled();
+      expect(ctx.mockPrisma.evalDataset.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('links only the tenant it checked: a dataset moved meanwhile answers 409, unaudited', async () => {
+      asTeamMember('ADMIN');
+      dataset({ setupSecretsConnectionId: null });
+      ctx.mockPrisma.evalDataset.updateMany.mockResolvedValue({ count: 0 });
+      ctx.mockPrisma.configAuditLog.create.mockClear();
+      const res = await link(true);
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error.code).toBe('DATASET_CHANGED');
+      expect(ctx.mockPrisma.evalDataset.updateMany).toHaveBeenCalledWith({
+        data: { setupSecretsConnectionId: REPO_ID },
+        where: {
+          id: DATASET,
+          orgId: undefined,
+          scope: 'TEAM',
+          setupSecretsConnectionId: null,
+          teamId: TEAM_ID,
+        },
+      });
+      expect(ctx.mockPrisma.configAuditLog.create).not.toHaveBeenCalled();
     });
   });
 

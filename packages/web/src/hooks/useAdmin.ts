@@ -1034,22 +1034,50 @@ export interface CreateEvalDatasetInput {
   description?: string | null;
   name: string;
   slug: string;
+  /** The team the dataset belongs to (a TEAM dataset); omitted or null for a platform-wide one. */
+  teamId?: string | null;
 }
 
 /**
- * Create a GLOBAL dataset together with its cases (ADMIN). Cases can only be supplied here: the
- * API has no route that adds one to an existing dataset.
+ * Create a dataset together with its cases (ADMIN): a TEAM dataset when a team is named, else a
+ * GLOBAL one. Cases can only be supplied here: the API has no route that adds one to an existing
+ * dataset.
  */
 export function useCreateEvalDataset() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: CreateEvalDatasetInput) =>
+    mutationFn: ({ teamId, ...input }: CreateEvalDatasetInput) =>
       api
-        .post<{ data: EvalDatasetSummary }>('/api/v1/platform/evals', { ...input, scope: 'GLOBAL' })
+        .post<{ data: EvalDatasetSummary }>(
+          '/api/v1/platform/evals',
+          teamId ? { ...input, scope: 'TEAM', teamId } : { ...input, scope: 'GLOBAL' }
+        )
         .then((r) => r.data),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['eval-datasets'] });
       void qc.invalidateQueries({ queryKey: ['eval-suite-health'] });
+    },
+  });
+}
+
+export interface UpdateEvalDatasetInput {
+  description?: string | null;
+  name?: string;
+  /** A team makes it that team's dataset; null makes a team dataset platform-wide. */
+  teamId?: string | null;
+}
+
+/** Edit a dataset's name, description or team (ADMIN). */
+export function useUpdateEvalDataset(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateEvalDatasetInput) =>
+      api
+        .patch<{ data: EvalDatasetSummary }>(`/api/v1/platform/evals/${id}`, input)
+        .then((r) => r.data),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['eval-datasets'] });
+      void qc.invalidateQueries({ queryKey: ['eval-dataset', id] });
     },
   });
 }

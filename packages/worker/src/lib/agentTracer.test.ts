@@ -122,6 +122,23 @@ describe('AgentTracer.persist', () => {
     expect(createManyMock.mock.calls[1]?.[0].data[0]).toMatchObject({ evalRunId: null });
   });
 
+  it('stamps the governance team it is given beside, not instead of, the spend team', async () => {
+    const tracer = new AgentTracer();
+    tracer.addLlmResponse({ agent: null, durationMs: 5, role: 'r' });
+    await tracer.persist(
+      { attributedTeamId: 'gov', runId: undefined, teamId: 'spend', workflowId: 'w' },
+      'n',
+      'r'
+    );
+    tracer.addLlmResponse({ agent: null, durationMs: 5, role: 'r' });
+    await tracer.persist({ runId: undefined, workflowId: 'w' }, 'n', 'r');
+    expect(createManyMock.mock.calls[0]?.[0].data[0]).toMatchObject({
+      attributedTeamId: 'gov',
+      teamId: 'spend',
+    });
+    expect(createManyMock.mock.calls[1]?.[0].data[0]).toMatchObject({ attributedTeamId: null });
+  });
+
   it('records the spec node, recording id and step attempt it was given', async () => {
     const tracer = new AgentTracer();
     tracer.addActivityEvent({ name: 'e' });

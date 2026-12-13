@@ -1,7 +1,7 @@
 import { CATALOG, isCapabilityKey } from '@auto-swe/shared/permissions/client';
 import type { Access } from '@/lib/capabilities';
 import { capabilityGranters, capabilityHoldersPhrase, joinOr } from '@/lib/capabilityHolders';
-import { knownPageTitle } from '@/lib/navigation';
+import { activeNavHref, knownPageTitle, NAV_ITEMS } from '@/lib/navigation';
 
 /** What a page's access means in plain words, and whom a refused person can ask. */
 export interface AccessRequirement {
@@ -45,8 +45,22 @@ export function accessRequirement(access: Access): AccessRequirement {
 }
 
 /**
- * A signed-in person who opens a page they lack access to sees the access-denied page in place
- * (`AccessLayout`). Home still explains a denial it is sent: an inactive account, no usage scope,
+ * What `path` needs, from the navigation entry that owns it. The entry's `access` is kept equal to
+ * its route's `AccessLayout` (a test walks the layouts), so `forbidden.tsx`, which receives no
+ * props, can say what the page needs without being told. A path no entry owns is `'any'`, which
+ * `accessRequirement` words as "more access than your account has".
+ */
+export function accessForPath(path: string | null): Access {
+  if (!path) {
+    return 'any';
+  }
+  const href = activeNavHref(path.split('?')[0], NAV_ITEMS);
+  return NAV_ITEMS.find((item) => item.href === href)?.access ?? 'any';
+}
+
+/**
+ * A signed-in person who opens a page they lack access to gets HTTP 403 and `app/forbidden.tsx`
+ * (`AccessLayout` calls `forbidden()`). Home still explains a denial it is sent: an inactive account, no usage scope,
  * or a link that carries `?denied=<path>&need=<access>`.
  */
 

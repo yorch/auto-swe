@@ -384,11 +384,11 @@ export async function runCaseDefault(
 /**
  * Set on a run's summary when a budget stopped it before every case ran: the
  * verdict covers only the `completedCases` that did. `reason` is `budget` for
- * the runless cap and `org_budget` when the organization's monthly USD cap
- * refused the next call.
+ * the runless cap, `org_budget` when the organization's monthly USD cap refused
+ * the next call, and `team_budget` when the dataset's team's monthly cap did.
  */
 export interface PartialRunSummary {
-  reason: 'budget' | 'org_budget';
+  reason: 'budget' | 'org_budget' | 'team_budget';
   /** The `BUDGET_EXCEEDED` message that stopped the run. */
   error: string;
   completedCases: number;
@@ -412,10 +412,16 @@ export interface InconclusiveRunSummary {
 const isBudgetExceeded = (err: unknown) =>
   err instanceof ApplicationFailure && err.type === 'BUDGET_EXCEEDED';
 
-/** `BUDGET_EXCEEDED` raised by the organization's monthly USD cap, not the runless cap. */
-const isOrgBudgetStop = (err: unknown) =>
-  err instanceof ApplicationFailure &&
-  (err.details?.[0] as { cap?: unknown } | undefined)?.cap === 'organization';
+/** Which monthly USD cap raised a `BUDGET_EXCEEDED`; undefined for the runless cap. */
+const budgetCapOf = (err: unknown) =>
+  err instanceof ApplicationFailure
+    ? (err.details?.[0] as { cap?: unknown } | undefined)?.cap
+    : undefined;
+
+const partialReason = (err: unknown): PartialRunSummary['reason'] => {
+  const cap = budgetCapOf(err);
+  return cap === 'organization' ? 'org_budget' : cap === 'team' ? 'team_budget' : 'budget';
+};
 
 /**
  * Run the harness. Persists per-case rows + the run verdict; returns the
@@ -504,7 +510,7 @@ export async function runEvalHarness(input: HarnessInput, deps: HarnessDeps) {
           completedCases: pairs.length,
           error: failure instanceof Error ? failure.message : String(failure),
           notRunCaseIds: cases.slice(index).map((r) => r.id),
-          reason: isOrgBudgetStop(failure) ? 'org_budget' : 'budget',
+          reason: partialReason(failure),
           totalCases: cases.length,
         };
         break;

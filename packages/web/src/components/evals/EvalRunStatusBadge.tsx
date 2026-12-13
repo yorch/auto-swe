@@ -29,7 +29,8 @@ const MEANING: Record<string, string> = {
 /**
  * An offline harness run's status: RUNNING | SUCCESS | FAILED | REGRESSION | INCONCLUSIVE, shown in
  * plain words with the meaning on hover. A `partial` verdict covers only the cases the
- * runless budget or the organization cap (`reason: 'org_budget'`) let run, so it is
+ * runless budget, the organization cap (`reason: 'org_budget'`) or the dataset team's cap
+ * (`reason: 'team_budget'`) let run, so it is
  * labelled as such and drawn amber rather than as a plain pass.
  */
 export function EvalRunStatusBadge({ status, partial }: { status: string; partial?: boolean }) {

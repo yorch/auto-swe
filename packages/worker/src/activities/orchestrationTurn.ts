@@ -23,6 +23,7 @@ import type {
   RunOrchestratorTurnResult,
 } from '../lib/orchestrationTypes.js';
 import { ownerOfTeam, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfTeam, withTraceTeam } from '../lib/traceTeam.js';
 import { runAgent } from './runAgent.js';
 
 /**
@@ -119,51 +120,54 @@ export async function runOrchestratorTurn(
   });
 
   try {
-    return await withSpendOwner(ownerOfTeam(orch.teamId), async () => {
-      try {
-        const { deferredIds, message, shownIds } = await buildTurnMessage(input, orch);
-        const spec = await resolveAgentSpec(
-          { agentKey: AGENT_KEY as ModelBackedAgentKey, availableTools: {} as AgentTools },
-          ctx
-        );
-        // The Agent row grants no tools (`toolKeys: []`); the four intent-recording tools are
-        // bound here, in code, as the channel assistant binds `delegateTask`.
-        spec.tools = createOrchestratorTools(collector) as unknown as AgentTools;
-        const result = await runAgent(spec, message, {
-          ctx,
-          maxSteps: MAX_STEPS,
-          perStepAccounting: true,
-          spanName: 'llm.orchestrator',
-          tracer,
-        });
-        const text = redactString(result.text ?? '').trim();
-        if (text) {
-          await prisma.orchestrationMessage.create({
-            data: {
-              body: text,
-              kind: 'TEXT',
-              orchestrationId: orch.id,
-              // `turn` is what the turn count is recovered from; a gateway-written message to a child
-              // is also ORCHESTRATOR text but carries no `turn`, so it never counts as one.
-              payload: { turn: input.turn, turnKey: input.turnKey },
-              role: 'ORCHESTRATOR',
-            },
+    // The orchestration's team governs the turn's rows as it pays for them.
+    return await withTraceTeam(traceTeamOfTeam(orch.teamId), () =>
+      withSpendOwner(ownerOfTeam(orch.teamId), async () => {
+        try {
+          const { deferredIds, message, shownIds } = await buildTurnMessage(input, orch);
+          const spec = await resolveAgentSpec(
+            { agentKey: AGENT_KEY as ModelBackedAgentKey, availableTools: {} as AgentTools },
+            ctx
+          );
+          // The Agent row grants no tools (`toolKeys: []`); the four intent-recording tools are
+          // bound here, in code, as the channel assistant binds `delegateTask`.
+          spec.tools = createOrchestratorTools(collector) as unknown as AgentTools;
+          const result = await runAgent(spec, message, {
+            ctx,
+            maxSteps: MAX_STEPS,
+            perStepAccounting: true,
+            spanName: 'llm.orchestrator',
+            tracer,
           });
+          const text = redactString(result.text ?? '').trim();
+          if (text) {
+            await prisma.orchestrationMessage.create({
+              data: {
+                body: text,
+                kind: 'TEXT',
+                orchestrationId: orch.id,
+                // `turn` is what the turn count is recovered from; a gateway-written message to a child
+                // is also ORCHESTRATOR text but carries no `turn`, so it never counts as one.
+                payload: { turn: input.turn, turnKey: input.turnKey },
+                role: 'ORCHESTRATOR',
+              },
+            });
+          }
+          await markChildResultsSeen(orch.id, shownIds);
+          await touch(orch.id);
+          const load = await countOrchestrationLoad(orch.id);
+          return {
+            ...(deferredIds.length > 0 ? { deferredChildIds: deferredIds } : {}),
+            intents: collector.intents,
+            pendingApprovals: load.pendingApprovals,
+            runningChildren: load.runningChildren,
+            status: 'COMPLETE' as const,
+          };
+        } finally {
+          await persistActivityTrace(tracer, AGENT_KEY);
         }
-        await markChildResultsSeen(orch.id, shownIds);
-        await touch(orch.id);
-        const load = await countOrchestrationLoad(orch.id);
-        return {
-          ...(deferredIds.length > 0 ? { deferredChildIds: deferredIds } : {}),
-          intents: collector.intents,
-          pendingApprovals: load.pendingApprovals,
-          runningChildren: load.runningChildren,
-          status: 'COMPLETE' as const,
-        };
-      } finally {
-        await persistActivityTrace(tracer, AGENT_KEY);
-      }
-    });
+      })
+    );
   } catch (err) {
     logError('[orchestratorTurn] turn failed', {
       err: err instanceof Error ? err.message : String(err),

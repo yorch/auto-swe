@@ -3132,3 +3132,58 @@ full-access token, so keep it to where that is acceptable). Tokens are listed at
 **Verify.** With an administrator's `read` token, `GET /api/v1/me/permissions` returns
 `"platformRole": "USER"`, and `GET /api/v1/teams/<id>/members` for a team the owner does not belong
 to answers `403`.
+
+### An MCP token no longer carries platform-admin standing outside the admin tier (`this PR (see the merge commit)`)
+
+**Affected.** Deployments with `mcp.enabled` on where a platform administrator has connected an MCP
+client (an MCP OAuth grant listed under **Settings → Connected apps**). Other users' MCP clients are
+unaffected.
+
+**What changes.** A tool call now acts as its user would without platform `ADMIN`, as a scoped
+personal access token does, on every tool except the four admin-tier tools (`list_agent_library`,
+`list_agent_versions`, `list_skills`, `get_budget_report`, which need `mcp:admin`). Before, an
+administrator's MCP client read every team's runs, work requests, repositories, human steps, pull
+requests, epics, schedules, orchestrations and reports, and could launch or cancel on any team. Now
+those tools return only what the administrator's own team and organization memberships reach, and
+`get_run` on another team's run answers as for a run that does not exist. Nothing is
+stored differently; grants, consents and tokens are unchanged. An orchestration launched through MCP,
+including one already running at the upgrade, acts on its later spawns without the administrator's
+standing too, so one that spawns on a team its administrator does not belong to has those spawns
+refused. An orchestration an administrator launched with a scoped personal access token before the
+upgrade keeps their full standing until it ends.
+
+**Actions.** An administrator whose MCP client reads or acts on teams they do not belong to joins
+those teams, or uses the dashboard or the REST API for that work. To remove the standing of a running
+orchestration an administrator launched with a scoped personal access token, end it.
+
+**Verify.** With an administrator's MCP client, `list_teams` returns only the teams the administrator
+belongs to, and `get_run` on a run of another team answers `Run not found.`
+
+### An eval dataset given a team charges its runs to that team (`this PR (see the merge commit)`)
+
+**Affected.** Deployments whose teams set a monthly budget cap (`Team.monthlyBudgetUsdCents`) and
+whose platform administrators run offline evals (`EvalRunWorkflow`, the scheduled regression run).
+Nothing changes on upgrade: no existing dataset is given a team, and existing datasets stay as they
+are, so their runs are charged and capped exactly as before.
+
+**What changes.** Creating or editing a dataset (`POST`/`PATCH /api/v1/platform/evals[/:id]`, the
+New dataset dialog, the dataset page's **Team** picker) can now give it a team. From then on every
+harness run of that dataset started afterwards is charged to that team: its model spend counts in
+the team's and its organization's monthly spend, it is held to the team's monthly USD cap, and its
+security events reach the team. A team already at its cap stops those runs at their first model call
+(`BUDGET_EXCEEDED`; a run that completed some cases ends partial with `partial.reason`
+`team_budget`). Runs already going keep their previous owner. A `POST /api/v1/platform/evals` with
+`scope: "TEAM"` and no `teamId` now answers `400 DATASET_TEAM_REQUIRED` instead of creating a TEAM
+dataset with no team. The nightly regression schedule now runs only a GLOBAL dataset with its
+configured slug (the oldest, if several share it); before, it took any dataset with that slug, in no
+set order. A schedule whose slug names only a TEAM or ORGANIZATION dataset now does nothing on each
+fire. A dataset whose team is later deactivated is charged to nobody.
+
+**Actions.** Before giving a dataset a team, check that team's cap leaves room for the benchmark (the
+team's budget page, `GET /api/v1/teams/:id/budget`), or leave the dataset platform-wide. A client
+that created TEAM datasets with no team sends a `teamId`, or creates them GLOBAL. Check that the
+slug at `/admin/workflow-defaults` → nightly regression names a GLOBAL dataset
+(`GET /api/v1/platform/evals` shows each dataset's scope).
+
+**Verify.** `GET /api/v1/platform/evals` lists `teamId: null` for every existing dataset. After
+giving a dataset a team and running it, `GET /api/v1/teams/<id>/budget` includes the run's spend.

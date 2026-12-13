@@ -2956,13 +2956,32 @@ export const repositoryRoutes: FastifyPluginAsync = async (fastify) => {
         const before = ds.setupSecretsConnectionId;
         const after = linked ? repoId : before === repoId ? null : before;
         if (after !== before) {
-          await tx.evalDataset.update({
+          // Conditional on the tenant checked above: a dataset moved to another team or
+          // organization between the read and this write is not linked to this repository.
+          const { count } = await tx.evalDataset.updateMany({
             data: { setupSecretsConnectionId: after },
-            where: { id: ds.id },
+            where: {
+              id: ds.id,
+              orgId: ds.orgId,
+              scope: ds.scope,
+              setupSecretsConnectionId: before,
+              teamId: ds.teamId,
+            },
           });
+          if (count === 0) {
+            return 'changed' as const;
+          }
         }
         return { after, before, id: ds.id };
       });
+      if (result === 'changed') {
+        return sendError(
+          reply,
+          409,
+          'DATASET_CHANGED',
+          'The dataset changed while this link was checked; reload and try again'
+        );
+      }
       if (!result) {
         return sendError(
           reply,

@@ -278,6 +278,14 @@ const VIEW_ONLY_LAUNCH_ERROR: LaunchErrorView = {
   title: 'View only',
 };
 
+/**
+ * The heading of the alert over a refused as-is re-run, worded the same on the run page
+ * ("Re-run") and the request panel ("Retry"): the verb, then the gateway's reason.
+ */
+export function launchFailureTitle(verb: 'Re-run' | 'Retry', view: { title: string }): string {
+  return `${verb} failed: ${view.title}`;
+}
+
 /** Explains a failed launch (or re-run) by the gateway's error code. */
 export function describeLaunchError(err: unknown): LaunchErrorView {
   const message = err instanceof Error ? err.message : 'The launch failed';

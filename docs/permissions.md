@@ -140,6 +140,11 @@ decide(standing, capability, resource?)    // Decision, with no database
   organization memberships they hold, and `GET /me/permissions` reports that standing. Platform-scoped
   capabilities are refused to any scoped token besides. An unscoped token and a session keep the
   administrator's standing ([architecture.md §5](./architecture.md#5-authentication)).
+- An **MCP OAuth token** follows the same rule: on a bridged tool call the gateway sets an
+  administrator's `request.user.role` to `USER` on every route except the admin tier (routes that
+  declare `mcpScope: 'admin'`, reached only with the separately consented `mcp:admin` scope), so a read
+  or write tool sees only the caller's own teams and organizations, and a platform-scoped capability
+  check refuses it ([mcp-server.md](./mcp-server.md#how-a-tool-is-authorized)).
 - The gateway caches a decision for the life of a request and never across requests. Memberships
   are read on each check.
 
@@ -171,10 +176,15 @@ usePlatformAdmin()                          // the person holds every capability
 - Server pages (`AccessLayout`) gate on the same answer: a platform admin, a capability held
   anywhere, or any signed-in person where the API narrows what the page shows. The navigation
   entries carry the same access, so a page is offered to exactly the people its layout admits.
-  A signed-in person who opens a page they lack access to stays at that address and sees an
-  access-denied page instead: which page, what it needs in plain words (the platform admin role, a
-  settings grant, or the roles that confer the capability, read from the catalog), and whom to ask.
-  An inactive account is still sent Home, which explains it.
+  A signed-in person who opens a page they lack access to stays at that address, and the response is
+  HTTP 403 (`AccessLayout` calls Next's `forbidden()`, enabled by `experimental.authInterrupts`).
+  `app/forbidden.tsx` renders the access-denied page: which page, what it needs in plain words (the
+  platform admin role, a settings grant, or the roles that confer the capability, read from the
+  catalog), and whom to ask. A `forbidden.tsx` receives no props, so it reads the path the proxy
+  forwards and takes the requirement from the navigation entry that owns it; a test keeps those
+  entries equal to the layouts' guards. A team space's Manage, Governance and Settings tabs are not
+  among them: they explain themselves in the browser with status 200 ([teams.md](./teams.md)). An
+  inactive account is still sent Home, which explains it.
 - The role selects offer the roles up to the person's effective rank on the team: all three for
   authority held through the organization or the platform, the person's own team role and below for
   authority held through a team role. The gateway applies the same rule and refuses the rest.
@@ -323,7 +333,7 @@ _Generated from `packages/shared/src/permissions/catalog/` by `scripts/gen-permi
 | `team.sandbox-policy.manage` | team | sensitive | — | — | yes | yes | Set a team's shell image allowlist and egress allowlist. Platform admin only. |
 | `team.sandbox-policy.read` | team | read | MEMBER | — | yes | no | Read a team's shell image allowlist and egress allowlist. |
 | `team.secrets.manage` | team | sensitive | ADMIN | — | yes | yes | Create, rotate and delete a team's secrets. |
-| `team.security-events.read` | team | read | LEAD | — | yes | no | Read the security events of a team's runs: scanner blocks and warnings, suspicious input and output, memory refusals. |
+| `team.security-events.read` | team | read | LEAD | — | yes | no | Read the security events of a team's runs and of the runless work attributed to it: scanner blocks and warnings, suspicious input and output, memory refusals. |
 | `team.service-principals.manage` | team | sensitive | LEAD | — | yes | yes | Create service principals and mint, rotate and revoke their tokens. |
 | `team.settings.manage` | team | governance | LEAD | ADMIN | yes | yes | Change a team's name, description and settings. |
 | `team.skills.assign` | team | operation | ADMIN | — | yes | yes | Assign skills to a team’s agents. |

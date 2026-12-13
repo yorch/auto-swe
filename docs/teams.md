@@ -256,10 +256,11 @@ The Manage, Governance and Settings tabs are hidden from everyone else. Someone 
 but opens one of their addresses is told what the tab needs (the roles that confer its capability,
 read from the catalog), their own role on the team, and whom to ask, not that the page does not
 exist. The address of a team the person cannot see at all answers not found, so a team's existence
-is not revealed. The gateway answers the same way: a capability refusal on a team management route
-is `403 FORBIDDEN`, and only a route that reads a team the caller has no standing on answers `404`.
-Which sections of the Overview appear is decided by the server from the team role ([§2](#the-view-is-decided-by-the-team-role)),
-never by the tabs.
+is not revealed. Both are drawn in the browser by the team space's own layout, so the response
+status is `200` ([Limitations](#limitations)). The gateway answers the same way: a capability
+refusal on a team management route is `403 FORBIDDEN`, and only a route that reads a team the caller
+has no standing on answers `404`. Which sections of the Overview appear is decided by the server
+from the team role ([§2](#the-view-is-decided-by-the-team-role)), never by the tabs.
 
 ### Manage
 
@@ -516,7 +517,9 @@ mid-run guard covers them. The children of a campaign, including an epic launche
 exception: the gateway re-runs the launch decision, caps included, before every attempt starts
 ([campaigns.md](./campaigns.md#113-starting-an-attempt)).
 Pull-request evaluation starts and eval screens check neither cap at launch either, and are held
-only by the mid-run guard.
+only by the mid-run guard. So are offline eval runs of a dataset that belongs to the team: their
+spend counts in the team's monthly spend, and a team at its cap stops them at their next model call
+([evals.md](./evals.md#3-offline-harness)); a platform-wide dataset is charged to no team.
 
 ---
 
@@ -1098,6 +1101,12 @@ The keys are declared in the setting registry and edited at `/admin/platform-set
 
 ## Limitations
 
+- **A refused team tab answers HTTP 200.** The team space's layout is a client component that
+  resolves the team and the person's permissions in the browser, so the server cannot see a refusal
+  before it starts streaming, and a refusal raised by a layout shared by every tab would outlive a
+  client-side navigation to another tab. The explanation (and the not-found page for a team the
+  person cannot see) therefore carries status `200`. Pages guarded by `AccessLayout` answer `403`
+  ([permissions.md](./permissions.md)).
 - **A skipped notification is never sent later.** `SKIPPED` is final and only `FAILED` rows can be
   retried. A row skipped as `transport_not_configured` (no SMTP or Resend, or no Slack bot token), or as
   `notifications_disabled`, stays skipped after an operator configures the transport or turns the setting

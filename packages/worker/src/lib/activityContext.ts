@@ -6,6 +6,7 @@ import { currentNodeTag } from './activityNodeTag.js';
 import type { AgentTracer } from './agentTracer.js';
 import { takePersistingUsage } from './runlessBudget.js';
 import { currentSpendOwner } from './spendOwner.js';
+import { currentTraceTeam } from './traceTeam.js';
 import { currentTranscriptRecorder } from './transcriptRecorder.js';
 
 /**
@@ -298,8 +299,18 @@ async function writeActivityTrace(
   const { input, output } = tracer.llmTokenTotals();
   const restore = takePersistingUsage(workflowId, temporalRunId, input, output);
   const evalRunId = evalRunScope.getStore();
+  // Governance, not spend: only a runless row needs it, since a run's rows reach their team
+  // through the run (`withTraceTeam`).
+  const attributedTeamId = ids.runId === undefined ? await currentTraceTeam() : null;
   const written = await tracer.persist(
-    { ...ids, ...tags, ...(evalRunId ? { evalRunId } : {}), temporalRunId, workflowId },
+    {
+      ...ids,
+      ...tags,
+      ...(evalRunId ? { evalRunId } : {}),
+      ...(attributedTeamId ? { attributedTeamId } : {}),
+      temporalRunId,
+      workflowId,
+    },
     currentActivityType(),
     agentKey,
     currentAttempt(),

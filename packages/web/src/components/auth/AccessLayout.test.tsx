@@ -5,10 +5,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccessLayout } from './AccessLayout';
 
 const access = vi.hoisted(() => ({ result: null as unknown }));
+const forbidden = vi.hoisted(() =>
+  vi.fn(() => {
+    throw new Error('NEXT_HTTP_ERROR_FALLBACK;403');
+  })
+);
 vi.mock('@/lib/auth.server', () => ({ requireAccess: async () => access.result }));
-vi.mock('@/components/SupportContact', () => ({ SupportContact: () => null }));
+vi.mock('next/navigation', () => ({ forbidden }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  forbidden.mockClear();
+});
 
 const user = { email: 'm@example.com', id: 'u', isActive: true, role: 'USER' };
 
@@ -21,34 +29,20 @@ describe('AccessLayout', () => {
     access.result = { status: 'ok', user };
     await renderLayout();
     expect(screen.getByText('secret page')).toBeTruthy();
+    expect(forbidden).not.toHaveBeenCalled();
   });
 
-  it('says in place what the page needs and whom to ask, instead of the page', async () => {
-    access.result = { access: 'platform-admin', path: '/admin/users', status: 'denied', user };
-    await renderLayout();
+  it('answers forbidden() (HTTP 403) instead of rendering the page or a 200 denial', async () => {
+    access.result = { access: 'platform-admin', status: 'denied', user };
+    await expect(renderLayout()).rejects.toThrow('NEXT_HTTP_ERROR_FALLBACK;403');
+    expect(forbidden).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('secret page')).toBeNull();
-    expect(screen.getByRole('heading', { name: "You don't have access to Users" })).toBeTruthy();
-    expect(screen.getByText(/Users needs the platform admin role\./)).toBeTruthy();
-    expect(screen.getByText(/Ask a platform admin/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: /Go home/ }).getAttribute('href')).toBe('/');
-  });
-
-  it('names a capability page by who holds it', async () => {
-    access.result = {
-      access: 'org.baselines.read',
-      path: '/admin/baselines',
-      status: 'denied',
-      user,
-    };
-    await renderLayout();
-    expect(
-      screen.getByText(/needs to be a member of the organization or a platform admin/)
-    ).toBeTruthy();
   });
 
   it('reports an outage rather than a refusal', async () => {
     access.result = { detail: 'The gateway is unreachable.', status: 'unavailable' };
     await renderLayout();
     expect(screen.getByText(/Could not verify your access/)).toBeTruthy();
+    expect(forbidden).not.toHaveBeenCalled();
   });
 });

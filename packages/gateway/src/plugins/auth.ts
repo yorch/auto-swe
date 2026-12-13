@@ -40,6 +40,7 @@ import {
 import { assertHandlerChecked, enforceCapability } from '../lib/authz.js';
 import { MCP_BRIDGE_HEADER } from '../lib/mcp/bridge.js';
 import { MCP_SCOPE_ADMIN, MCP_SCOPE_READ, MCP_SCOPE_WRITE } from '../lib/mcpOAuth.js';
+import { launchedWithoutPlatformAdmin } from '../lib/orchestrationInput.js';
 import { admitScopedPat } from '../lib/patScopes.js';
 
 // ── JWT Configuration ──
@@ -150,6 +151,14 @@ declare module 'fastify' {
      * alone (`verifyPatPayload`).
      */
     patScopes?: readonly string[];
+    /**
+     * Set when the credential acts without the person's platform-admin standing
+     * (`withoutPlatformAdmin`): a scoped personal access token, an MCP token on a route outside the
+     * admin tier, or an orchestration token of an orchestration such a credential launched. A
+     * launch that outlives the request (an orchestration) records it, so the authority it later
+     * acts with is never more than the request that created it had.
+     */
+    platformAdminWithheld?: true;
     /**
      * How `requireAuth` admitted this request, for the audit log's `context.via`. Absent on a
      * route that never ran `requireAuth`, and on a request authenticated some other way (a signed
@@ -929,7 +938,8 @@ const MCP_ROLES: readonly string[] = PLATFORM_ROLES;
  * 4. the shared MCP verifier must accept it, which re-reads consent, client and user (else 401);
  * 5. its effective scopes must cover the route's `mcpScope` (else 403 `INSUFFICIENT_SCOPE`).
  *
- * The caller is the verified token's user, with their current role.
+ * The caller is the verified token's user, with their current role, less platform `ADMIN` on every
+ * route outside the admin tier (`withoutPlatformAdmin`, as for a scoped personal access token).
  */
 async function authenticateBridgedCall(
   request: FastifyRequest,
@@ -974,12 +984,19 @@ async function authenticateBridgedCall(
     };
   }
   request.mcpBridge = { clientId: authInfo.clientId, consentId, scopes: authInfo.scopes };
+  if (mcpScope !== 'admin') {
+    request.platformAdminWithheld = true;
+  }
   const now = Math.floor(Date.now() / 1000);
   return {
     payload: {
       exp: authInfo.expiresAt ?? now + 60,
       iat: now,
-      role: role as PlatformRole,
+      // Like a scoped personal access token, an MCP token carries no platform-admin standing: a
+      // leaked token of an administrator reads and writes only what a member of the same teams
+      // could. The one exception is the admin tier (`mcpScope: 'admin'`), which a token reaches
+      // only with `mcp:admin`, consented to separately, and whose routes are the operator's.
+      role: (mcpScope === 'admin' ? role : withoutPlatformAdmin(role)) as PlatformRole,
       sub: userId,
     },
   };
@@ -1417,7 +1434,8 @@ type OrchestrationRefusal = { status: 401 | 403 | 503; code: string; message: st
  * 403); the route's `:id` is the orchestration the token names (else 403); the orchestration is
  * ACTIVE or WAITING (else 401, so ending an orchestration revokes its tokens); its launcher is
  * still active (a person) or enabled and still holding `runs:agent` (a principal). The request
- * then acts as the launcher, with their current role, like any other credential.
+ * then acts as the launcher, with their current role, like any other credential, less platform
+ * `ADMIN` when the orchestration was launched without it (`launchedWithoutPlatformAdmin`).
  */
 async function admitOrchestrationToken(
   request: FastifyRequest,
@@ -1451,7 +1469,12 @@ async function admitOrchestrationToken(
   const prisma = request.server.prisma;
   const orchestration = await prisma.orchestration
     .findFirst({
-      select: { launchedById: true, serviceId: true, status: true },
+      select: {
+        launchedById: true,
+        serviceId: true,
+        status: true,
+        workRequest: { select: { payload: true } },
+      },
       where: { id: claims.orchestrationId },
     })
     .catch((err: unknown) => {
@@ -1539,12 +1562,19 @@ async function admitOrchestrationToken(
   if (!user?.isActive) {
     return { code: 'TOKEN_INVALID', message: new TokenUserRevokedError().message, status: 401 };
   }
+  // An orchestration launched by a credential without platform-admin standing (an MCP token, a
+  // scoped personal access token) never acts with it: the launcher's current role, less `ADMIN`.
+  // Without the flag (a session or full-access token launched it) the current role stands.
+  const withheld = launchedWithoutPlatformAdmin(orchestration.workRequest?.payload);
+  if (withheld) {
+    request.platformAdminWithheld = true;
+  }
   const now = Math.floor(Date.now() / 1000);
   return {
     payload: {
       exp: now + 60,
       iat: now,
-      role: user.role,
+      role: withheld ? withoutPlatformAdmin(user.role) : user.role,
       ...(user.slackId ? { slackId: user.slackId } : {}),
       sub: orchestration.launchedById as string,
     },
@@ -1704,6 +1734,7 @@ export function requireAuth(options: RBACOptions = {}) {
             }
             if (resolved.scopes.length > 0) {
               request.patScopes = resolved.scopes;
+              request.platformAdminWithheld = true;
             }
             payload = resolved.user;
             method = 'pat';

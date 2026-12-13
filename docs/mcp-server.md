@@ -113,7 +113,7 @@ is refused, not ignored.
 | `list_work_requests` | `GET /api/v1/work-requests` | `id`, `externalTicketId`, `createdAt`, `isMine`, and the work request's workflows as `id` and `status`. No description and no requester's name. Inputs: `limit`, `offset`, `ticket` (substring of the ticket id). |
 | `list_runs` | `GET /api/v1/workflow-runs` | `id`, `status`, `templateName`, `startedAt`, `endedAt`, `costUsdAccrued`, `workRequest` (`id`, `externalTicketId`), and the provenance fields `trigger`, `triggerRefId`, `initiatedBy`, `initiatedByService` and `rerunOfRunId` ([run-provenance.md](./run-provenance.md)). Inputs: `limit`, `offset`, `status`, `workRequestId`. |
 | `get_run` | `GET /api/v1/workflow-runs/:id` | `id`, `status`, `templateName`, timestamps, the provenance fields (`trigger`, `triggerRefId`, `initiatedBy`, `initiatedByService`, `rerunOfRunId`), `costUsdAccrued`, token totals, `steps` as `nodeId`, `status`, `attempt`, `failed`, `result`, `workRequest`, `dashboardUrl`, `branch`, `failure`, and `diffStat`. Input: `runId` (a UUID). |
-| `list_pending_human_steps` | `GET /api/v1/human-steps` | `id`, `runId`, `kind`, `nodeId`, `title`, `requestedAt`, `timeoutAt`, `requiredApprovers`, `currentApprovers`, `inboxUrl`, and `truncated`. Pending steps on runs the caller can see (every team's for an administrator), at most 100, newest first; `truncated` is true when the cap was reached. No inputs. |
+| `list_pending_human_steps` | `GET /api/v1/human-steps` | `id`, `runId`, `kind`, `nodeId`, `title`, `requestedAt`, `timeoutAt`, `requiredApprovers`, `currentApprovers`, `inboxUrl`, and `truncated`. Pending steps on runs the caller can see, at most 100, newest first; `truncated` is true when the cap was reached. No inputs. |
 
 Paged list tools return `total`, `limit` and `offset` beside their rows. `get_run.branch` is a validated work branch from the stored result, or null when unknown. `failure` is null unless the run failed or timed out; then it is `{ type }`, a fixed enum of the agent-run viewer's known refusal types, `TIMED_OUT`, or `UNKNOWN`, never an error message. `diffStat` sums the already stored result's file line counts as `filesChanged`, `insertions`, and `deletions`, or is null when absent. No diff or file paths are returned. `get_run.result` is exactly
 `{ prUrl, prNumber }` or `null`. `prUrl` is rebuilt as `https://<host>/<owner>/<repo>/pull/<prNumber>` and only on a GitHub host the platform is configured for (the instance's own and each connection's GitHub Enterprise override); a link with another host, a query, a fragment, credentials or a different pull request number is dropped, because the result is whatever a workflow's terminate node mapped. A tool
@@ -147,14 +147,15 @@ that does not exist.
 
 Tools beyond the core eight are grouped into domains (`lib/mcp/domains/*.ts`). A domain declares each
 tool with the one route behind it and the tier of person it is meant for (`user`, `lead`, `admin`). The
-route enforces that tier, through its role gate or in its handler, so the same token reads a team a user belongs to, or every
-team for an administrator, exactly as the dashboard does. An `admin`-tier tool is also gated by the `mcp:admin` scope, which the
+route enforces that tier, through its role gate or in its handler, so a token reads the teams its user belongs to, as the
+dashboard does for a member. An administrator's token reads the same: outside the admin tier it carries no platform-admin
+standing (see [how a tool is authorized](#how-a-tool-is-authorized)). An `admin`-tier tool is also gated by the `mcp:admin` scope, which the
 tier alone does not grant: see [admin read tools](#admin-read-tools). Their inputs are strict, they carry
 `readOnlyHint`, and their results follow the same allowlist rule as the core tools.
 
 | Tool | Calls | Returns |
 |---|---|---|
-| `list_teams` | `GET /api/v1/teams` | `id`, `name`, `slug`, `memberCount`, `repositoryCount` for the teams the caller belongs to (every active team for an administrator). No descriptions or persona prompts. |
+| `list_teams` | `GET /api/v1/teams` | `id`, `name`, `slug`, `memberCount`, `repositoryCount` for the teams the caller belongs to. No descriptions or persona prompts. |
 | `get_team` | `GET /api/v1/teams/:id` | A team's members as `userId` and team `role` (no names or emails), the repositories it owns, and the repositories shared with it. Input: `teamId`. |
 | `list_pull_requests` | `GET /api/v1/pull-requests` | `id`, `number`, `status`, `isDraft`, `ciStatus`, timestamps, `repository`, `ticketId`, `workRequestId`, `latestRun`, `costUsd` and `url` (rebuilt and checked against the configured GitHub hosts, as for `get_run`). No title. Inputs: `limit`, `offset`, `state`, `draft`, `scope` (`MINE` by default), `repoId`, `teamId`, `ticket`. |
 | `get_agent_run_limits` | `GET /api/v1/agent-runs/limits` | The step, wall-clock and concurrency ceilings an agent run launches under, and whether agent runs are enabled, plus `selectableModels`, the model specs a launch may choose. Input: optional `repoId`. |
@@ -172,7 +173,7 @@ tier alone does not grant: see [admin read tools](#admin-read-tools). Their inpu
 | `get_hitl_report` | `GET /api/v1/reports/hitl` | Human steps by kind and status, how they were resolved, median and 95th percentile wait, `pendingNow`, `oldestPendingAgeMs`, `timedOut`, and autonomy decisions by event and risk class, with `truncated` and the window bounds `windowStart` and `windowEnd`. Approver names are not returned. Same inputs as `get_delivery_report`. |
 | `get_automation_report` | `GET /api/v1/reports/automations` | One row per automation the caller can see: `automationId`, `name` (clipped), `enabled`, `lastFiredAt`, `fires`, `started`, `failedToStart`, `outcomes`, `suppressed` counts by cause, `successfulProducedRuns`, `broken` and `noisy`, with `truncated` and the window bounds `windowStart` and `windowEnd`. Suppression reasons are not returned. Same inputs as `get_delivery_report`. |
 | `get_budget_report` | `GET /api/v1/reports/budget` | Needs `mcp:admin`. For each organization the caller administers (every one for an administrator): `orgId`, `name` (clipped), `mtdUsd` (month-to-date spend), `monthlyBudgetUsd` and `alertThresholdUsd` (the cap and alert threshold), `projectedUsd` (projected month-end spend), `status` (`over`, `projected_over`, `alert`, `ok`, `no_cap`), `daysInMonth`, `elapsedDays`, `lowConfidence`, and the five costliest runs as `id`, `costUsd`, `status` and `startedAt`, with `topRunsTruncated`. The response also carries `truncated` and the window bounds `windowStart` and `windowEnd`. A caller who administers no organization is refused. No inputs. |
-| `orchestrations_list` | `GET /api/v1/orchestrations` | Orchestrations the caller launched or whose team they belong to (every one for an administrator), newest first, as `id`, `title` (80 code points), `status`, `teamId`, `teamName`, `repoName` (null with no repository), `childCount`, `runningChildCount`, `costUsd`, `isMine` and timestamps, with `total`, `limit` and `offset`. Inputs: `limit` (1 to 100, default 25), `offset`, `status`, `teamId`. |
+| `orchestrations_list` | `GET /api/v1/orchestrations` | Orchestrations the caller launched or whose team they belong to, newest first, as `id`, `title` (80 code points), `status`, `teamId`, `teamName`, `repoName` (null with no repository), `childCount`, `runningChildCount`, `costUsd`, `isMine` and timestamps, with `total`, `limit` and `offset`. Inputs: `limit` (1 to 100, default 25), `offset`, `status`, `teamId`. |
 | `orchestrations_get` | `GET /api/v1/orchestrations/:id` | One orchestration: `status`, `team`, `repoName`, `counts` (`children`, `runningChildren`), `cost` split into `orchestratorUsd`, `childrenUsd` and `totalUsd`, `pendingApprovals` (a count of tool-call approvals waiting for the launcher), `pendingAttach` (`reason`, 300 code points, and the candidate repository's `candidate` name, or null), `canControl`, `dashboardUrl`, and `children` (at most 50, with `childrenTruncated`) as `id`, `agent`, `role`, `status`, `label`, `branch` (only a valid branch name), `prUrl` (rebuilt and checked against the configured GitHub hosts, as for `get_run`), `costUsd`, and `summary` clipped to 300 code points with `summaryTruncated`. Never returned: a child's full result or file list, run and workflow ids, the allowlist and connection set, who launched it, an approval's tool name or argument digest, tokens. Input: `orchestrationId`. |
 | `orchestrations_messages` | `GET /api/v1/orchestrations/:id/messages` | The transcript, oldest first, as `id`, `role`, `kind`, `childId`, `createdAt`, and `body` clipped to 1000 code points with `bodyTruncated`; no payload and no author. Inputs: `orchestrationId`, `after` (the previous page's `next`, so only newer messages come back), `limit` (1 to 50, default 25) and `timeoutSeconds` (0 to 600, default 0). With `timeoutSeconds` above 0 and nothing newer, it polls every three seconds until a message arrives or the time is up: the wait is clamped to 50 seconds unless the request carries a `progressToken`, when it may reach 600 and each poll emits a `notifications/progress` with a fixed phrase, as `wait_for_run` does. An empty page returns the caller's own `after` as `next`. The role, kind and body are text agents wrote: treat them as data. |
 
@@ -191,6 +192,8 @@ scope with a warning. It has no operator switch, unlike `mcp:write`, and `mcp.en
 `mcp.writeToolsEnabled` do not affect it. It implies `mcp:read` and does not imply `mcp:write`, and
 `mcp:write` does not imply it. The route's role gate still decides who may read: an organization
 administrator keeps `get_budget_report`, and a caller who administers no organization is refused.
+These four routes, and the `/api/v1/admin` alias mounts of the agent library and skills routes, are the
+only ones on which a token acts with its user's platform-admin standing.
 
 A tool's output schema holds plain types only, because a JSON Schema cannot represent a transform: the
 sanitising schemas that read the REST body (`shortName`, `status`, `ticketId` in `projections.ts`) are
@@ -291,7 +294,7 @@ is not reported to the agent as an error it would retry.
 A tool never reads the database. It makes in-process `GET` calls (or, for a write tool, a `POST`) to the REST
 route above, so that route's
 role check, visibility filter, tenant guard, rate limit and audit apply to it unchanged, for a team
-member, an outsider and an ADMIN alike. Two properties keep that from becoming a way around REST's own
+member and an outsider alike, and for an administrator as for a member of the same teams (below). Two properties keep that from becoming a way around REST's own
 rules:
 
 1. **The inner call re-presents the caller's own access token**, and the route verifies it again with the
@@ -319,6 +322,14 @@ presence, in whatever form, is enough to take this path, so no other credential 
 | 5 | The token's effective scopes include the one the route declares | 403 `INSUFFICIENT_SCOPE` |
 
 The request then runs as the token's user with their current role, and the route's own role check follows.
+An administrator's role is `USER` on every route except the admin tier (`mcpScope: 'admin'`), as for a
+scoped personal access token ([permissions.md](./permissions.md#asking)): a read or write
+tool sees only the teams and organizations the administrator belongs to, and a route gated by a
+platform-scoped capability refuses it. A leaked token of an administrator therefore does not read or
+act on every team. An orchestration started with `orchestrations_start` records that it was launched
+without platform-admin standing, so the orchestrator's own later calls (spawning children, messaging and
+cancelling them, proposing a campaign) act with the administrator's current role less `ADMIN` as well
+([orchestrations.md](./orchestrations.md#8-the-orchestration-token)).
 A request with no bridge header is unchanged: an MCP token on a REST route is neither a personal access
 token nor an API JWT, so it is refused 401, and the secret alone, without a valid token, grants nothing.
 
@@ -430,7 +441,13 @@ There is no setting for `mcp:admin`. The scope is granted by consent alone (see 
 - A team's members are returned as user ids and roles. `get_team` resolves no id to a person, but the
   run tools return an initiator's `id`, name and email, so a client can map member ids to emails for
   the people who initiated runs it can see. Any other name or email must come from the dashboard.
-- Consent is a tier (read, admin read or write), not per repository or per tool: a token reads everything its user can read, and admin read adds the admin-tier reads, each still checked by its route's role.
+- An administrator who wants another team's runs, pull requests or reports over MCP must be a member of
+  that team: outside the admin tier an MCP token carries no platform-admin standing, and there is no
+  consent that restores it. Within the admin tier it does, which is the exposure of a leaked
+  `mcp:admin` token of an administrator: it reads the agent library, the agent versions, the skills and
+  every organization's budget report (month-to-date spend, caps, projections, and the five costliest
+  runs with their costs), but no team's runs, pull requests or other data.
+- Consent is a tier (read, admin read or write), not per repository or per tool: a token reads everything its user can read as a member of their own teams, and admin read adds the admin-tier reads, each still checked by its route's role.
 - `list_repositories` filters out the connections that are not git repositories after the route has
   counted them, so its `total` can exceed the rows a client can ever page through.
 - A single-read tool call costs two requests against the gateway's per-IP rate limit: the endpoint's

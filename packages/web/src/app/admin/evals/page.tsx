@@ -395,6 +395,9 @@ function EvalsWorkspace() {
                         <Badge tone="muted" variant="outline">
                           {d.scope.charAt(0) + d.scope.slice(1).toLowerCase()}
                         </Badge>
+                        {d.teamName && (
+                          <span className="truncate text-xs text-paper-400">{d.teamName}</span>
+                        )}
                       </span>
                       <span className="shrink-0 text-xs text-paper-500 tabular-nums">
                         {d.caseCount} case{d.caseCount === 1 ? '' : 's'}

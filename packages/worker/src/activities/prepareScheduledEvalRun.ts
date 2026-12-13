@@ -16,9 +16,13 @@ import type { HarnessInput } from './evalHarness.js';
 export async function prepareScheduledEvalRun(
   input: ScheduledEvalInput
 ): Promise<HarnessInput | null> {
+  // Slugs are not unique. The schedule is a platform setting, so it runs only a platform-wide
+  // dataset: a team's dataset sharing the slug would otherwise be charged to that team and stop
+  // on its cap. Oldest first, so the same dataset is picked on every fire.
   const dataset = await prisma.evalDataset.findFirst({
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { id: true },
-    where: { slug: input.datasetSlug },
+    where: { scope: 'GLOBAL', slug: input.datasetSlug, teamId: null },
   });
   if (!dataset) {
     return null;

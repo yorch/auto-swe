@@ -353,6 +353,52 @@ describe('GET /api/v1/teams/:id/security-events', () => {
     const [scope] = where.AND as Array<{ OR: unknown[] }>;
     expect(scope.OR[1]).toEqual({ evalRun: { attributedTeamId: TEAM }, runId: null });
   });
+
+  it('includes the other runless rows attributed to the team, and only runless ones', async () => {
+    const { prisma, res } = await get(
+      {
+        roles: { [TEAM]: 'LEAD' },
+        traces: [
+          {
+            createdAt: new Date('2026-06-02T10:00:00Z'),
+            error: null,
+            id: 't2',
+            inputJson: {},
+            nodeId: 'runAssistantTurn',
+            outputJson: { findings: [] },
+            run: null,
+            runId: null,
+            toolName: 'llm.suspicious_output',
+            type: 'activity_event',
+            workflowId: 'assistant-0b1c2d3e',
+          },
+        ],
+      },
+      `${EVENTS_URL}?type=LLM_SUSPICIOUS`
+    );
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().data).toEqual([
+      expect.objectContaining({
+        eventType: 'LLM_SUSPICIOUS',
+        runId: null,
+        workflowId: 'assistant-0b1c2d3e',
+      }),
+    ]);
+    const { where } = prisma.agentTrace.findMany.mock.calls[0][0];
+    const [scope] = where.AND as Array<{ OR: unknown[] }>;
+    expect(scope.OR).toHaveLength(3);
+    expect(scope.OR[2]).toEqual({ attributedTeamId: TEAM, runId: null });
+    expect(prisma.agentTrace.count).toHaveBeenCalledWith({ where });
+  });
+
+  it('refuses the feed, runless rows included, to a member without the capability', async () => {
+    const asOutsider: Record<string, 'MEMBER'> = {};
+    for (const roles of [asOutsider, { [TEAM]: 'MEMBER' as const }]) {
+      const { prisma, res } = await get({ roles, traces: [] }, EVENTS_URL);
+      expect(res.statusCode).toBe(403);
+      expect(prisma.agentTrace.findMany).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe('an administrator’s scoped access token reads the security feed as a member would', () => {

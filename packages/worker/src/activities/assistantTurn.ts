@@ -16,6 +16,7 @@ import { resolveAgentSpec } from '../lib/config/agentSpec.js';
 import type { ModelBackedAgentKey } from '../lib/config/types.js';
 import { redactToken } from '../lib/redactToken.js';
 import { ownerOfUser, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfUser, withTraceTeam } from '../lib/traceTeam.js';
 import { nameAssistantConversation } from './assistantTitle.js';
 import { runAgent } from './runAgent.js';
 
@@ -180,6 +181,11 @@ function failureText(err: unknown): string {
 }
 
 export async function runAssistantTurn(input: AssistantTurnInput): Promise<AssistantTurnResult> {
+  // No run row: the turn's rows reach a team's security feed through the user's only team.
+  return withTraceTeam(traceTeamOfUser(input.userId), () => runAssistantTurnImpl(input));
+}
+
+async function runAssistantTurnImpl(input: AssistantTurnInput): Promise<AssistantTurnResult> {
   const reply = await prisma.assistantMessage.findFirst({
     select: { createdAt: true, id: true, status: true },
     where: {

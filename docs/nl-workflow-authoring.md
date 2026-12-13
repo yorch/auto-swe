@@ -250,6 +250,12 @@ author never writes `uses`.
 
 ## 6. Limitations
 
+- **An authoring call's security events reach a team only through its template's team.** Generate,
+  refine and explain keep no run, so their trace rows carry the team the gateway authorised the
+  request for (`AgentTrace.attributedTeamId`), and appear on that team's Governance tab. Authoring
+  for a platform-wide template has no team, and rows written before the attribution existed have
+  none either; both appear only in the platform security feed. See
+  [autonomy-policies.md §6.1](./autonomy-policies.md#61-a-teams-read-only-view).
 - **`POST /validate` reports; it does not predict every refusal of a save.** A lint error is
   `severity: "error"` there, yet a save still accepts it (with a warning); only promote, activate
   and experiment arms refuse it (`409 SPEC_HAS_ERRORS`). Whether the model, credential or

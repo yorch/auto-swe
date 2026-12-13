@@ -184,6 +184,28 @@ describe('EvalRunPage', () => {
     ).toBeTruthy();
   });
 
+  it("names the dataset team's budget when the team cap stopped the run", async () => {
+    renderPage(
+      {
+        byTag: {},
+        overall: delta(0, -0.1, 0.1),
+        partial: {
+          completedCases: 1,
+          error: "The team's monthly budget is already exhausted",
+          notRunCaseIds: ['c2'],
+          reason: 'team_budget',
+          totalCases: 2,
+        },
+        regression: false,
+        summary: 'pass-rate 80% → 80% — no significant regression',
+      },
+      'SUCCESS'
+    );
+    expect(
+      await screen.findByText(/the dataset team's monthly budget stopped this run after 1 of 2/)
+    ).toBeTruthy();
+  });
+
   it('shows no partial marker on a complete verdict', async () => {
     renderPage({
       byTag: {},

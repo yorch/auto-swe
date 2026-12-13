@@ -206,7 +206,7 @@ edits the policies, and offers no control that writes.
 |---|---|---|
 | `GET /api/v1/teams/:id/autonomy-policy` | `team.autonomy-policy.read` | The effective policy, and the rows behind it |
 | `GET /api/v1/teams/:id/autonomy-decisions` | `team.autonomy-policy.read` | The decision log for the team's runs, newest first, paginated (`limit` up to 200, `offset`, optional `riskClass` and `runId`) |
-| `GET /api/v1/teams/:id/security-events` | `team.security-events.read` | The security events of the team's runs and of the offline eval runs attributed to it ([agents.md §3.4](./agents.md#34-write-tool-security-chain)) |
+| `GET /api/v1/teams/:id/security-events` | `team.security-events.read` | The security events of the team's runs, of the offline eval runs attributed to it, and of the other runless work attributed to it ([agents.md §3.4](./agents.md#34-write-tool-security-chain)) |
 
 The effective policy is the worker's own cascade (`resolveAutonomyPolicyWith` in
 `packages/shared/src/lib/resolveAutonomyPolicy.ts`, which `resolveAutonomyPolicy` calls) asked with no
@@ -229,6 +229,35 @@ secrets its cases read — written once when the harness starts, and every trace
 write carries the eval run (`AgentTrace.evalRunId`). That attribution is for governance only: the
 run's spend stays with the dataset's owner, so a platform dataset linked to a team's repository is
 listed on that team's tab without counting against its budget.
+
+Other work that keeps no `WorkflowRun` reaches a team through the trace row itself:
+`AgentTrace.attributedTeamId`, stamped when the row is written from the team the activity names
+(`withTraceTeam` in `packages/worker/src/lib/traceTeam.ts`). Only a row with no run carries it; a
+row with a run is the run's, whatever the activity named.
+
+| Runless work | Attributed to |
+|---|---|
+| In-app assistant turn and conversation title (`appAssistant`, `assistantTitler`; workflow `assistant-<conversationId>`) | The user's one active team; nobody when they belong to none or to several, when their memberships span more than one organization, or for a platform administrator (the assistant may have read what that team's leads may not see) |
+| Workflow authoring, refinement and explanation (`workflowAuthor`, `workflowExplainer`), including a Slack channel's generate and refine when it runs without a channel run | The team the gateway authorised the request for: the template's owning team, or the channel's team; nobody for a platform-wide template |
+| Repository dependency inference (`repoDependencyInferrer`) | The repository's owning team |
+| Lesson consolidation (`lessonConsolidator`) | The repository's owning team |
+| Epic planning | The first repository's owning team, the one the launch was checked against |
+| Campaign planning | The campaign's owning team |
+| Run-plan generation and routing | The requesting team |
+| Orchestrator turns (`orchestrator`) | The orchestration's team |
+| Run titles (`runTitler`) | The run's repository's team, else the team its launch was held to; never the requester's teams |
+
+An assistant conversation carries no team of its own. Each message records the page the user was
+on, but the browser supplies it and it changes from message to message, so it would let a user file
+their conversation's events into another team's feed, or keep them out of their own, by choosing
+the page. Membership is the platform's own record: with one team there is only one feed the work
+can belong to, and with several the platform cannot tell which, so the rows stay unattributed rather
+than land on a guess.
+
+Like an eval run's, this attribution is governance only. A row's spend is `AgentTrace.teamId`
+(`withSpendOwner`), decided separately; nothing that counts money — the team and organization
+budgets, the monthly caps, billing, the usage report — reads `attributedTeamId`, so attributing a
+row to a team never charges that team or holds a launch to its cap.
 
 Policies are stored in `autonomy_policies` (`AutonomyPolicy`), keyed by an optional `teamId` and an
 optional `templateId` plus an `isDefault` flag, which together encode the scope the resolver
@@ -263,6 +292,16 @@ expects.
   team, so its security events appear only in the platform feed
   (`GET /api/v1/platform/security-events`). Attribution is fixed when the run starts: relinking the
   dataset's setup-secrets repository afterwards does not move a run already attributed.
+- **Other runless work reaches a team's feed only once attributed.** Rows written before
+  `AgentTrace.attributedTeamId` existed stay unattributed and are not backfilled, and so do rows
+  whose work has no derivable team: an assistant turn by a user in no team or in several, authoring
+  for a platform-wide template, a repository-access sweep, an embedding-only job. All of them appear
+  only in the platform feed. Attribution is fixed when the row is written: a user who later joins or
+  leaves a team, or a repository that changes team, does not move rows already written.
+- **Runless rows are not narrowed by run visibility.** A run's events are filtered again by the
+  caller's own run visibility (repository access included); a runless row has no run to filter by,
+  so every holder of `team.security-events.read` on the team sees all of its runless rows, as with
+  eval runs. That includes the security events of a teammate's in-app assistant turns.
 - **The decision log records outcomes, not deliberation.** It captures what was decided and under
   which policy, not the diff, the message, or whatever the approver actually looked at before
   deciding.

@@ -40,6 +40,7 @@ const { runAgentMock } = vi.hoisted(() => ({ runAgentMock: vi.fn() }));
 vi.mock('./runAgent.js', () => ({ runAgent: runAgentMock }));
 
 import { AgentTracer } from '../lib/agentTracer.js';
+import { currentTraceTeam } from '../lib/traceTeam.js';
 import { inferRepoDependencies } from './inferRepoDependencies.js';
 
 const SUBJECT = {
@@ -88,6 +89,18 @@ beforeEach(() => {
 });
 
 describe('inferRepoDependencies', () => {
+  it('runs under the subject repository’s team for governance', async () => {
+    let seen: string | null | undefined;
+    runAgentMock.mockImplementationOnce(async () => {
+      seen = await currentTraceTeam();
+      return { object: { edges: [] } };
+    });
+
+    await inferRepoDependencies({ repoId: SUBJECT.id });
+
+    expect(seen).toBe('team-1');
+  });
+
   it('writes a below-threshold edge as proposed', async () => {
     runAgentMock.mockResolvedValue({ object: { edges: [edge({ confidence: 0.6 })] } });
 
