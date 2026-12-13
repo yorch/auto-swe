@@ -2457,3 +2457,108 @@ describe('team access to eval datasets', () => {
     });
   });
 });
+
+describe('credentials in a case repository URL', () => {
+  const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const DS = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const caseRow = (repoUrl: string) => ({
+    baselineSha: 'abc',
+    createdAt: new Date('2026-06-24T00:00:00Z'),
+    datasetId: DS,
+    flakeRuns: 0,
+    flakeScreened: false,
+    flakeScreenInfraErrors: 0,
+    goldenTest: 'yarn test',
+    id: 'c1',
+    input: {},
+    reference: null,
+    repoUrl,
+    stack: null,
+    tags: [],
+  });
+  const caseBody = (repoUrl: string) => ({
+    baselineSha: 'abc',
+    goldenTest: 'yarn test',
+    input: 'Fix it',
+    repoUrl,
+  });
+
+  it.each(['ADMIN', 'ENGINEER'] as const)(
+    'never returns the userinfo of a stored URL, to a %s',
+    async (role) => {
+      const standing = emptyStanding();
+      setTeam(standing, A, { role: 'MEMBER' });
+      const { app, prisma } = await buildApp(role, async () => {}, 'connected', standing);
+      prisma.evalDataset.findUnique.mockResolvedValue({
+        _count: { cases: 2 },
+        cases: [
+          caseRow('https://x-access-token:ghp_secret@github.com/acme/app.git'),
+          caseRow('https://github.com/acme/public.git'),
+        ],
+        createdAt: new Date(),
+        description: null,
+        id: DS,
+        lessons: [],
+        name: 'Set',
+        orgId: null,
+        scope: 'TEAM',
+        setupSecretsConnection: null,
+        slug: 'set',
+        team: null,
+        teamId: A,
+      });
+      const res = await app.inject({
+        headers: AUTH,
+        method: 'GET',
+        url: `/api/v1/platform/evals/${DS}`,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.payload).not.toContain('ghp_secret');
+      expect(res.payload).not.toContain('x-access-token');
+      expect(res.json().data.cases.map((c: { repoUrl: string }) => c.repoUrl)).toEqual([
+        'https://github.com/acme/app.git',
+        'https://github.com/acme/public.git',
+      ]);
+    }
+  );
+
+  it("refuses a team admin a case whose URL carries credentials, and stores a platform admin's", async () => {
+    const standing = emptyStanding();
+    setTeam(standing, A, { role: 'ADMIN' });
+    const team = await buildApp('ENGINEER', async () => {}, 'connected', standing);
+    team.prisma.team.findUnique.mockResolvedValue({ isActive: true, name: 'A' });
+    const refused = await team.app.inject({
+      headers: AUTH,
+      method: 'POST',
+      payload: {
+        cases: [caseBody('https://github.com/acme/ok'), caseBody('https://tok@github.com/acme/x')],
+        name: 'X',
+        slug: 'x',
+        teamId: A,
+      },
+      url: '/api/v1/platform/evals',
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error.code).toBe('CASE_REPO_URL_HAS_CREDENTIALS');
+    expect(team.prisma.evalDataset.create).not.toHaveBeenCalled();
+
+    const admin = await buildApp();
+    admin.prisma.evalDataset.create.mockResolvedValue({
+      _count: { cases: 1 },
+      createdAt: new Date(),
+      description: null,
+      id: DS,
+      name: 'X',
+      scope: 'GLOBAL',
+      slug: 'x',
+      teamId: null,
+    });
+    const stored = await admin.app.inject({
+      headers: AUTH,
+      method: 'POST',
+      payload: { cases: [caseBody('https://tok@github.com/acme/x')], name: 'X', slug: 'x' },
+      url: '/api/v1/platform/evals',
+    });
+    expect(stored.statusCode).toBe(201);
+  });
+});

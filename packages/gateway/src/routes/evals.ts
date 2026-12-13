@@ -166,6 +166,41 @@ function toRubricDto(r: {
   };
 }
 
+/** `scheme://userinfo@` on a string `URL` cannot parse. */
+const AUTHORITY_USERINFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i;
+
+/**
+ * Whether a case's repository URL carries userinfo (`https://token@host/…`). A case clones its
+ * repository from this URL as written, so userinfo is how a private fixture repository
+ * authenticates, and the worker turns it into a git auth header (`splitCloneCredential`).
+ */
+function hasUrlCredentials(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.username !== '' || url.password !== '';
+  } catch {
+    return AUTHORITY_USERINFO.test(raw);
+  }
+}
+
+/**
+ * The URL with its userinfo removed, host and path kept: what every reader is shown, so a
+ * credential stored in a case is never read back through the API, by anyone.
+ */
+function redactUrlCredentials(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.username === '' && url.password === '') {
+      return raw;
+    }
+    url.username = '';
+    url.password = '';
+    return url.toString();
+  } catch {
+    return raw.replace(AUTHORITY_USERINFO, '$1');
+  }
+}
+
 const CaseInput = z.object({
   baselineSha: z.string().min(1).max(200),
   goldenTest: z.string().min(1).max(4000),
@@ -344,7 +379,7 @@ function toCaseDto(c: {
     id: c.id,
     input: c.input,
     reference: c.reference,
-    repoUrl: c.repoUrl,
+    repoUrl: redactUrlCredentials(c.repoUrl),
     screenEnvironmentFailed:
       !c.flakeScreened &&
       c.flakeRuns > 0 &&
@@ -764,6 +799,19 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       const refused = await refuseAssignment(request, reply, teamId);
       if (refused) {
         return reply;
+      }
+      // A credential in a case's URL is read by every case's clone, and the members of the team
+      // would run it in benchmarks. Only a platform admin stores one, for a private fixture.
+      if (
+        !(await isPlatformEvals(request)) &&
+        (cases ?? []).some((c) => hasUrlCredentials(c.repoUrl))
+      ) {
+        return sendError(
+          reply,
+          400,
+          'CASE_REPO_URL_HAS_CREDENTIALS',
+          "A case's repository URL may not carry credentials; only a platform admin stores one"
+        );
       }
       let teamName: string | null = null;
       if (teamId) {

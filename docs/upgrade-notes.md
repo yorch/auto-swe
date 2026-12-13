@@ -3326,6 +3326,16 @@ content the team should not read platform-wide (`PATCH /api/v1/platform/evals/:i
 `teamId: null`, after unlinking any setup-secrets repository); its later runs are then charged to no
 team.
 
+A case's repository URL can carry a clone credential (a private fixture repository). Reads now
+redact it, but the credential stays stored and is used by the harness; check whether any case of a
+team dataset holds one, and move such a dataset platform-wide or rotate the credential:
+
+```sql
+SELECT c.id, c.dataset_id, d.team_id
+FROM eval_cases c JOIN eval_datasets d ON d.id = c.dataset_id
+WHERE c.repo_url ~ '^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*@';
+```
+
 **Verify.** As a member of a team that owns a dataset, `GET /api/v1/platform/evals` lists that
 dataset and no other team's or platform-wide one, and `GET /api/v1/platform/evals/rubrics` answers
 `403`.

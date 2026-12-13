@@ -199,6 +199,14 @@ deactivated team, whose members still read it. Every check above (`REPO_NOT_IN_D
 `LESSONS_NOT_IN_DATASET_TEAM`, `DATASET_SETUP_SECRETS_LINKED`, `DATASET_CHANGED`, the launch budget
 check) applies to a team admin as to a platform admin, and every change is audited the same way.
 
+**A case's repository URL never reads back with credentials.** A private fixture repository is
+cloned with the credential written into its URL (`https://x-access-token:<token>@host/…`), the only
+way a case authenticates; the harness, the flake screen and re-validation clone it as stored. Only a
+platform admin may store such a URL: a create from anyone else whose case URL carries userinfo
+answers `400 CASE_REPO_URL_HAS_CREDENTIALS`. Every read (`GET /api/v1/platform/evals/:id` and the
+case routes) returns the URL with its userinfo removed, keeping the host and path, to every caller,
+a platform admin included, so a stored credential is never shown to the team the dataset belongs to.
+
 **A dataset may belong to a team.** The create body (`POST /api/v1/platform/evals`) and the edit
 route (`PATCH /api/v1/platform/evals/:id`, which also changes the name and description) take an
 optional `teamId`. Naming a team makes the dataset a TEAM dataset of that team; leaving it unset
