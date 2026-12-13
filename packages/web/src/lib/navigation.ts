@@ -268,8 +268,9 @@ const ADMIN_PAGES: NavItem[] = [
     label: 'Error baselines',
     section: 'Quality',
   },
+  // A team's members read its eval datasets (`team.evals.read`); the API narrows them.
   {
-    access: 'platform-admin',
+    access: 'team.evals.read',
     href: '/admin/evals',
     icon: 'flask',
     label: 'Evals',

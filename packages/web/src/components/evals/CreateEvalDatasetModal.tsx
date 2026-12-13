@@ -9,6 +9,7 @@ import { Modal, ModalFooter } from '@/components/ui/Modal';
 import { Select } from '@/components/ui/Select';
 import { Textarea } from '@/components/ui/Textarea';
 import { type CreateEvalCaseInput, useCreateEvalDataset } from '@/hooks/useAdmin';
+import { usePlatformAdmin, useTeamIdsCan } from '@/hooks/useCan';
 import { useTeams } from '@/hooks/useTeams';
 import { errMsg } from '@/lib/errors';
 
@@ -81,14 +82,18 @@ function caseProblem(c: CaseDraft): string | null {
 }
 
 /**
- * The team choices for a dataset: none (platform-wide) and every team. Dataset authoring is
- * `platform.catalog.manage`, a platform capability, so whoever reaches this form may give a
- * dataset any team; the server refuses a deactivated one.
+ * The team choices for a dataset. A platform admin may make it platform-wide or give it any team;
+ * anyone else, only a team on which they hold `team.evals.manage` (`manageable`, null while it
+ * loads). The server decides every write itself and refuses a deactivated team.
  */
-export function evalDatasetTeamOptions(teams: readonly { id: string; name: string }[]) {
+export function evalDatasetTeamOptions(
+  teams: readonly { id: string; name: string }[],
+  access: { platformAdmin: boolean; manageable: ReadonlySet<string> | null }
+) {
   return [
-    { label: 'No team (platform-wide)', value: '' },
+    ...(access.platformAdmin ? [{ label: 'No team (platform-wide)', value: '' }] : []),
     ...[...teams]
+      .filter((t) => access.platformAdmin || access.manageable?.has(t.id))
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((t) => ({
         label: t.name,
@@ -110,14 +115,30 @@ export function CreateEvalDatasetModal({ onClose, open }: { onClose: () => void;
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [description, setDescription] = useState('');
-  const [teamId, setTeamId] = useState('');
+  const [chosenTeamId, setTeamId] = useState('');
   const teams = useTeams({ enabled: open });
+  const platformAdmin = usePlatformAdmin();
+  const teamOptions = evalDatasetTeamOptions(teams.data ?? [], {
+    manageable: useTeamIdsCan('team.evals.manage'),
+    platformAdmin,
+  });
+  // Until a choice is made, the first one offered: platform-wide for a platform admin, otherwise
+  // the first team the caller manages.
+  const teamId = teamOptions.some((o) => o.value === chosenTeamId)
+    ? chosenTeamId
+    : (teamOptions[0]?.value ?? '');
   const [cases, setCases] = useState<CaseDraft[]>(() => [blankCase()]);
   const [error, setError] = useState<string | null>(null);
 
   const slugOk = SLUG_RE.test(slug) && slug.length <= 100;
   const problems = cases.map(caseProblem);
-  const canSave = name.trim() !== '' && name.length <= 200 && slugOk && description.length <= 2000;
+  const canSave =
+    name.trim() !== '' &&
+    name.length <= 200 &&
+    slugOk &&
+    description.length <= 2000 &&
+    // Only a platform admin creates a platform-wide dataset.
+    (platformAdmin || teamId !== '');
   const casesOk = problems.every((p) => p === null);
 
   const patch = (key: number, change: Partial<CaseDraft>) =>
@@ -203,7 +224,7 @@ export function CreateEvalDatasetModal({ onClose, open }: { onClose: () => void;
           hint={EVAL_DATASET_TEAM_HINT}
           label="Team"
           onChange={(v) => setTeamId(v)}
-          options={evalDatasetTeamOptions(teams.data ?? [])}
+          options={teamOptions}
           value={teamId}
         />
 

@@ -28,6 +28,7 @@ import {
   useUpdateEvalCaseStack,
   useUpdateEvalDataset,
 } from '@/hooks/useAdmin';
+import { useCanOwned, usePlatformAdmin, useTeamIdsCan } from '@/hooks/useCan';
 import { useEntityTitle } from '@/hooks/useEntityTitle';
 import { useRepositories } from '@/hooks/useRepositories';
 import { useTeams } from '@/hooks/useTeams';
@@ -96,7 +97,17 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
   const teams = useTeams();
   // The team change awaiting confirmation: a team id, or '' for platform-wide.
   const [confirmTeam, setConfirmTeam] = useState<string | null>(null);
-  const teamOptions = evalDatasetTeamOptions(teams.data ?? []);
+  const platformAdmin = usePlatformAdmin();
+  const teamOptions = evalDatasetTeamOptions(teams.data ?? [], {
+    manageable: useTeamIdsCan('team.evals.manage'),
+    platformAdmin,
+  });
+  // A TEAM dataset is managed with `team.evals.manage` on its team; any other only by a platform
+  // admin. A reader sees the same page with no controls that would be refused.
+  const canManage = useCanOwned(
+    'team.evals.manage',
+    dataset.data?.scope === 'TEAM' ? dataset.data.teamId : null
+  );
   const teamLabel = (teamId: string) =>
     teamOptions.find((o) => o.value === teamId)?.label ?? 'the chosen team';
   const repoOptions = [
@@ -134,12 +145,14 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
         {ds && (
           <>
             <EvalLessonCorpus lessons={ds.lessons} />
-            <EvalLessonImport
-              datasetId={ds.id}
-              lessonCount={ds.lessons?.length ?? 0}
-              teamId={ds.teamId}
-              teamScoped={ds.scope === 'TEAM'}
-            />
+            {canManage && (
+              <EvalLessonImport
+                datasetId={ds.id}
+                lessonCount={ds.lessons?.length ?? 0}
+                teamId={ds.teamId}
+                teamScoped={ds.scope === 'TEAM'}
+              />
+            )}
             <PageHeader className="mb-2" subtitle={ds.description ?? undefined} title={ds.name} />
             <dl className="flex flex-wrap gap-x-8 gap-y-3 text-sm">
               <div>
@@ -175,9 +188,20 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
                   <Select
                     aria-label="Repository whose setup secrets the cases use"
                     compact
-                    disabled={setSecretsRepo.isPending}
+                    disabled={!canManage || setSecretsRepo.isPending}
                     onChange={(v) => setSecretsRepo.mutate(v || null)}
-                    options={repoOptions}
+                    options={
+                      ds.setupSecretsRepository &&
+                      !repoOptions.some((o) => o.value === ds.setupSecretsRepository?.id)
+                        ? [
+                            ...repoOptions,
+                            {
+                              label: ds.setupSecretsRepository.name,
+                              value: ds.setupSecretsRepository.id,
+                            },
+                          ]
+                        : repoOptions
+                    }
                     value={ds.setupSecretsRepository?.id ?? ''}
                   />
                 </dd>
@@ -192,7 +216,9 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
                     aria-label="Team the dataset belongs to"
                     compact
                     disabled={
-                      updateDataset.isPending || (ds.scope !== 'TEAM' && ds.scope !== 'GLOBAL')
+                      !canManage ||
+                      updateDataset.isPending ||
+                      (ds.scope !== 'TEAM' && ds.scope !== 'GLOBAL')
                     }
                     onChange={(v) => {
                       if (v !== (ds.teamId ?? '')) {
@@ -202,7 +228,9 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
                     options={
                       ds.teamId && !teamOptions.some((o) => o.value === ds.teamId)
                         ? [...teamOptions, { label: ds.teamName ?? ds.teamId, value: ds.teamId }]
-                        : teamOptions
+                        : !ds.teamId && !platformAdmin
+                          ? [{ label: 'No team (platform-wide)', value: '' }, ...teamOptions]
+                          : teamOptions
                     }
                     value={ds.teamId ?? ''}
                   />
@@ -319,7 +347,7 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
                   <span className="text-xs text-paper-500 tabular-nums">
                     {ds.caseCount} case{ds.caseCount === 1 ? '' : 's'}
                   </span>
-                  {ds.cases.length > 0 && (
+                  {canManage && ds.cases.length > 0 && (
                     <Button onClick={() => setConfirmRescreen({})} size="sm">
                       Re-check all ({ds.cases.length})
                     </Button>
@@ -347,7 +375,7 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
               <div className="-mx-4">
                 <DataTable
                   actions={(c) =>
-                    c.flakeRuns > 0 ? (
+                    canManage && c.flakeRuns > 0 ? (
                       <Button
                         aria-label={`Re-check case ${c.repoUrl} at ${c.baselineSha.slice(0, 10)}`}
                         onClick={() => setConfirmRescreen({ caseId: c.id })}
@@ -397,6 +425,7 @@ export default function EvalDatasetPage({ params }: { params: Promise<{ id: stri
                         <Select
                           aria-label={`Stack of case ${c.repoUrl} at ${c.baselineSha.slice(0, 10)}`}
                           compact
+                          disabled={!canManage}
                           onChange={(value) => {
                             const stack = STACKS.find((s) => s === value);
                             if (stack && stack !== (c.stack ?? 'node')) {
