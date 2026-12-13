@@ -124,9 +124,11 @@ async function main() {
     '  To submit a work request, connect a real repository first and use its ID in place'
   );
   console.log(
-    '  of the placeholder below; the placeholder cannot clone, so a run on it is refused:'
+    '  of the placeholder below; the placeholder cannot clone, so a run on it is refused.'
   );
+  console.log('  Create a token under Settings → API tokens and export it as TOKEN:');
   console.log(`    curl -X POST http://localhost:8080/api/v1/work-requests \\`);
+  console.log(`      -H "Authorization: Bearer $TOKEN" \\`);
   console.log(`      -H 'Content-Type: application/json' \\`);
   console.log(
     `      -d '{"externalTicketId":"JIRA-1","description":"Add health endpoint","repoIds":["${repo.id}"]}'`
