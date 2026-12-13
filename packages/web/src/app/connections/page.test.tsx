@@ -30,6 +30,12 @@ vi.mock('@/hooks/useCan', () => ({
   useCan: (key: string) => auth.caps.includes(key),
   useCanOnTeams: (key: string) => (teamId: string | null | undefined) =>
     auth.caps.includes(key) && !!teamId && auth.heldOn.includes(teamId),
+  useCanState: (key: string) => ({
+    allowed: auth.caps.includes(key),
+    error: null,
+    pending: false,
+    retry: () => {},
+  }),
 }));
 vi.mock('@/hooks/useTeams', () => ({
   useTeams: (options?: { memberOnly?: boolean }) => ({
@@ -130,6 +136,17 @@ describe('Connections page', () => {
     render(withQuery(<ConnectionsPage />));
     expect(screen.getAllByRole('button', { name: 'Import from GitHub' })).toHaveLength(2);
     expect(screen.queryByRole('link', { name: 'GitHub App setup' })).toBeNull();
+    expect(screen.queryByText(/Adding a connection needs/)).toBeNull();
+  });
+  it('tells someone who cannot add a connection who can', () => {
+    auth.caps = [...MEMBER_CAPS];
+    render(withQuery(<ConnectionsPage />));
+    expect(screen.queryByRole('button', { name: 'Add connection' })).toBeNull();
+    expect(
+      screen.getByText(
+        /Adding a connection needs a lead or admin of the team, an admin of its organization or a platform admin\./
+      )
+    ).toBeTruthy();
   });
   it('defines a connection, and offers the GitHub App guide only to administrators', () => {
     auth.caps = [...MEMBER_CAPS];
