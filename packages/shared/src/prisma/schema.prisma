@@ -3318,9 +3318,10 @@ model EvalDataset {
   slug        String
   scope       ConfigScope @default(GLOBAL)
   teamId      String?     @map("team_id") @db.Uuid
-  /// The team the dataset belongs to and its runs are charged to. Teams are soft-deleted, so this
-  /// clears only on a hard delete: the dataset and its run history outlive the team, as a TEAM
-  /// dataset with no team (which charges nobody and becomes GLOBAL when its team is cleared).
+  /// The team the dataset belongs to and its runs are charged to. Teams are soft-deleted, so the
+  /// database clears this only on a hard delete: the dataset and its run history outlive the team,
+  /// and the dataset keeps its TEAM scope with no team, charging nobody. Only a PATCH that clears the
+  /// team turns a dataset GLOBAL.
   team        Team?       @relation("EvalDatasetTeam", fields: [teamId], references: [id], onDelete: SetNull)
   orgId       String?     @map("org_id") @db.Uuid
   name        String

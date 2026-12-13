@@ -3276,7 +3276,9 @@ worker. Nothing else is needed.
 **Verify.** `_prisma_migrations` lists `20261214100000_agent_adversary_verifier` as finished, and the agent
 library's edit form shows a "Verifier agent key" field beside the adversary pairing.
 
-### An eval dataset's team becomes a foreign key (migration `20261213170000_eval_dataset_team_fk`)
+### An eval dataset's team becomes a foreign key (`this PR (see the merge commit)`)
+
+Migration: `20261214150000_eval_dataset_team_fk`.
 
 **Affected.** Deployments that gave an eval dataset a team (`eval_datasets.team_id` set) and have
 since hard-deleted a team row by hand. The dashboard and API only deactivate teams, so a deployment

@@ -60,6 +60,9 @@ import type { Prisma } from '@auto-swe/shared';
  *   routes/slackChannels delete                    the channel row alone
  *   skillSourceService                             advisory `skill-source:<id>`, then
  *                                                  `skill-name-allocation`
+ *   routes/evals dataset team change               advisory `eval-corpus:<id>`, then the dataset row
+ *                                                  (the worker's `replaceEvalLessons` takes the same
+ *                                                  advisory lock, then the dataset's lesson rows)
  *   lessonQuarantine, runPlanQuotas,               one advisory lock each, never with another lock
  *     pullRequestReview
  *   joinRequestNotificationPoller                  `FOR UPDATE SKIP LOCKED` on notification rows in
