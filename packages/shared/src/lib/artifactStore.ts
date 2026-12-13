@@ -244,7 +244,7 @@ export async function putArtifact(input: PutArtifactInput): Promise<ArtifactRef>
   if (cfg.writeBackend === 's3') {
     if (!cfg.s3Bucket) {
       throw new Error(
-        'S3 backend is active but s3Bucket is not configured. Set it at /admin/integrations → Storage.'
+        'S3 backend is active but ARTIFACT_S3_BUCKET is not set. Set it in the environment of the gateway and worker.'
       );
     }
     const bucket = cfg.s3Bucket;
