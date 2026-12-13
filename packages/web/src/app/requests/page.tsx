@@ -65,6 +65,14 @@ function RequestsWorkspace() {
   const requests = query.data?.data ?? [];
   const epics = epicsQuery.data?.data ?? [];
   const total = active.data?.meta.total ?? 0;
+  // Cached rows from before this page mounted are shown while the first fetch is in flight. A
+  // cached empty list is the stale answer right after a launch, so it reads as loading, not as
+  // "No requests yet". Later background polls (after mount) never flash the skeleton.
+  const awaitingFirstFetch =
+    active.isFetching &&
+    !active.isFetchedAfterMount &&
+    (showEpics ? epics.length === 0 : requests.length === 0);
+  const boundary = teamGatedBoundary(teamFilter, active);
   const requestId = params.get('request');
   const urlFor = useCallback(
     (patch: Record<string, string | null>) => {
@@ -160,7 +168,8 @@ function RequestsWorkspace() {
           )}
         </Toolbar>
         <QueryBoundary
-          {...teamGatedBoundary(teamFilter, active)}
+          {...boundary}
+          isLoading={boundary.isLoading || awaitingFirstFetch}
           label={showEpics ? 'epics' : 'requests'}
           loading={
             <Card className="px-5 py-3">
