@@ -30,8 +30,8 @@ export interface OrchestrationWorkflowInput {
  * token outside the admin tier or a scoped personal access token, and `mcpLaunched`, written on
  * every MCP launch since before the flag existed (an MCP launch never runs at the admin tier), so an
  * orchestration an MCP client started before the flag also loses the standing. A payload with
- * neither reads as `false`, as does a missing root work request (the row is deleted only together
- * with its orchestration, so that is not a way around the flag).
+ * neither reads as `false`. A missing root work request is the caller's to decide: orchestration
+ * token admission reads it as withheld, since nothing then records how the orchestration launched.
  */
 export function launchedWithoutPlatformAdmin(payload: unknown): boolean {
   if (typeof payload !== 'object' || payload === null) {

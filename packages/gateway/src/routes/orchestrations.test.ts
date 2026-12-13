@@ -474,6 +474,16 @@ describe('orchestration routes', () => {
         });
       });
 
+      it('treats an orchestration whose root work request is gone as withheld', async () => {
+        // The flag lives on the root work request; without it nothing says how the orchestration
+        // was launched, so admission fails closed rather than granting the launcher's full role.
+        state.orch = orchRow({ workRequest: null, workRequestId: null });
+        await call('POST', `/${ORCH}/children`, token(), { intent, turnKey: 'k' });
+        expect(launcher.launch.mock.calls[0]?.[2].caller).toMatchObject({
+          user: { role: 'USER', sub: USER_ID },
+        });
+      });
+
       it('leaves an orchestration a session or unscoped token launched with the current role', async () => {
         // No flag: a session launch, or one from before the flag existed.
         state.orch = orchRow();

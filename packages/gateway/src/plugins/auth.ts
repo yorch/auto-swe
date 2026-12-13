@@ -1435,7 +1435,8 @@ type OrchestrationRefusal = { status: 401 | 403 | 503; code: string; message: st
  * ACTIVE or WAITING (else 401, so ending an orchestration revokes its tokens); its launcher is
  * still active (a person) or enabled and still holding `runs:agent` (a principal). The request
  * then acts as the launcher, with their current role, like any other credential, less platform
- * `ADMIN` when the orchestration was launched without it (`launchedWithoutPlatformAdmin`).
+ * `ADMIN` when the orchestration was launched without it (`launchedWithoutPlatformAdmin`) or its
+ * root work request, which records that, is missing.
  */
 async function admitOrchestrationToken(
   request: FastifyRequest,
@@ -1564,8 +1565,11 @@ async function admitOrchestrationToken(
   }
   // An orchestration launched by a credential without platform-admin standing (an MCP token, a
   // scoped personal access token) never acts with it: the launcher's current role, less `ADMIN`.
-  // Without the flag (a session or full-access token launched it) the current role stands.
-  const withheld = launchedWithoutPlatformAdmin(orchestration.workRequest?.payload);
+  // Without the flag (a session or full-access token launched it) the current role stands. The
+  // flag lives on the root work request; with that row gone nothing says how the orchestration
+  // was launched, so it fails closed and acts without the standing too.
+  const withheld =
+    !orchestration.workRequest || launchedWithoutPlatformAdmin(orchestration.workRequest.payload);
   if (withheld) {
     request.platformAdminWithheld = true;
   }

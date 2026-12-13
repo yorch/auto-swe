@@ -690,7 +690,8 @@ signed); then expiry. A refusal at any of these is `401`.
   orchestration an MCP client started before the flag existed is held to it too. A repository attached
   later from the dashboard is spawned on with that same reduced role, so an administrator who attaches
   another team's repository to an MCP-launched orchestration sees its children there refused. A session or unscoped token launch records nothing and keeps the
-  launcher's current role. A deactivated person, or a principal that is disabled, whose team or organisation is
+  launcher's current role. An orchestration whose root work request is gone has nothing that says
+  how it was launched, so its token acts with the reduced role too. A deactivated person, or a principal that is disabled, whose team or organisation is
   inactive, or that no longer holds a live `runs:agent` token with an expiry, ends the orchestration's
   authority to act.
 - **Revoked with the orchestration.** Every admission re-reads the status, so a token is refused the
