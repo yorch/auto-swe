@@ -228,6 +228,22 @@ describe('Sidebar data-tour anchors', () => {
   });
 });
 
+describe('Sidebar user menu role', () => {
+  it('shows the team standing, not the bare platform role, for a team lead', () => {
+    useAuthStore.setState({ user: { email: 'lee@x.dev', role: 'USER', sub: 'u2' } } as never);
+    setPermissions(NO_PERMISSIONS);
+    teamNav.entries = [
+      { needsYou: 0, team: { id: 'id-d', myRole: 'LEAD', name: 'Default Team', slug: 'default' } },
+    ];
+    teamNav.administered = [];
+    resetNavigation('', '/');
+    render(<Sidebar onClose={() => undefined} open />);
+    expect(screen.getByText('Team lead · Default Team')).toBeTruthy();
+    expect(screen.queryByText('User')).toBeNull();
+    teamNav.entries = [];
+  });
+});
+
 describe('Sidebar Teams group', () => {
   const entry = (slug: string, name: string, needsYou = 0) => ({
     needsYou,

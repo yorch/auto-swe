@@ -4,6 +4,7 @@ import {
   orgRoleRank,
   platformRoleConsequence,
   platformRoleLabel,
+  standingLabel,
   TEAM_ROLE_OPTIONS,
   teamRoleLabel,
   teamRoleRank,
@@ -45,5 +46,32 @@ describe('role labels', () => {
     expect(platformRoleConsequence('ADMIN').dangerous).toBe(true);
     expect(platformRoleConsequence('USER').dangerous).toBe(false);
     expect(platformRoleConsequence('LEAD').effect).toBeTruthy();
+  });
+});
+
+describe('standingLabel', () => {
+  const teams = [
+    { myRole: 'MEMBER', name: 'Platform', slug: 'platform' },
+    { myRole: 'LEAD', name: 'Default Team', slug: 'default' },
+    { myRole: null, name: 'Ops', slug: 'ops' },
+  ];
+
+  it('shows a platform admin as such', () => {
+    expect(standingLabel('ADMIN', true, teams)).toBe('Platform admin');
+  });
+  it('shows the highest team role for a user, not the bare platform role', () => {
+    expect(standingLabel('USER', false, teams)).toBe('Team lead · Default Team');
+  });
+  it('prefers the team being viewed', () => {
+    expect(standingLabel('USER', false, teams, 'platform')).toBe('Team member · Platform');
+  });
+  it('ignores a team the person only administers without membership', () => {
+    expect(standingLabel('USER', false, teams, 'ops')).toBe('Team lead · Default Team');
+  });
+  it('labels the platform role plainly when there is no team role', () => {
+    expect(standingLabel('USER', false, [])).toBe('Platform role: User');
+  });
+  it('is empty without a platform role', () => {
+    expect(standingLabel(undefined, false, teams)).toBe('');
   });
 });

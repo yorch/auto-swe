@@ -57,6 +57,34 @@ export function orgRankHolders(rank: string, ofTeam: boolean): string {
   return `${ORG_RANK_HOLDERS[rank] ?? rank} of ${ofTeam ? 'its organization' : 'the organization'}`;
 }
 
+/**
+ * The one role line shown under the user's name. A platform admin reads as such; anyone else
+ * reads by their standing on the team they are looking at (else their highest team role), because
+ * "User" alone says nothing about a team lead. With no team role it is labelled as the platform
+ * role, so it is not mistaken for a team role.
+ */
+export function standingLabel(
+  platformRole: string | null | undefined,
+  isPlatformAdmin: boolean,
+  teams: readonly { name: string; slug: string; myRole: string | null }[],
+  currentSlug?: string | null
+): string {
+  if (!platformRole) {
+    return '';
+  }
+  if (isPlatformAdmin) {
+    return platformRoleLabel(platformRole);
+  }
+  const member = teams.filter((t) => t.myRole != null);
+  const best = [...member].sort(
+    (a, b) => teamRoleRank(b.myRole as string) - teamRoleRank(a.myRole as string)
+  )[0];
+  const team = member.find((t) => t.slug === currentSlug) ?? best;
+  return team
+    ? `${teamRoleLabel(team.myRole)} · ${team.name}`
+    : `Platform role: ${platformRoleLabel(platformRole)}`;
+}
+
 /** Who may launch work that spans repositories (epics, PRD runs), as one phrase for notices. */
 export const MULTI_REPO_LAUNCHERS =
   'a lead or admin of the team that owns the repositories, or a platform admin';
