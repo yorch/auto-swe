@@ -516,6 +516,66 @@ describe('deriveRunVerdict', () => {
     expect(v.detail).not.toContain('does not recognise');
   });
 
+  describe('the next step after a configuration failure depends on the reader', () => {
+    const configRun = run({
+      status: 'FAILED',
+      steps: [step({ error: 'CONFIG_MISSING: GitHub token not configured.', status: 'FAILED' })],
+    });
+    const integrations = (cap: string) => cap === 'platform.integrations.manage';
+
+    it('links someone who can fix it to the admin page', () => {
+      const v = deriveRunVerdict(configRun, [], NOW, integrations);
+      expect(v.nextAction).toEqual({
+        external: false,
+        href: '/admin/integrations',
+        kind: 'link',
+        label: 'Open Integrations',
+      });
+      expect(v.detail).toContain('Admin > Integrations');
+    });
+
+    it('tells anyone else to ask a platform admin, with no admin link', () => {
+      const v = deriveRunVerdict(configRun, [], NOW, () => false);
+      expect(v.detail).toContain('Ask a platform admin');
+      expect(v.detail).not.toContain('/admin');
+      expect(v.nextAction).toEqual({ kind: 'jump-to-failure', label: 'Jump to the failed step' });
+    });
+
+    it('defaults to the reader who cannot fix it', () => {
+      expect(deriveRunVerdict(configRun).detail).toContain('Ask a platform admin');
+    });
+
+    it('names an unclassified configuration failure as one', () => {
+      const v = deriveRunVerdict(
+        run({
+          status: 'FAILED',
+          steps: [
+            step({ error: 'REPO_CREDENTIAL_HOST_MISMATCH: no credential', status: 'FAILED' }),
+          ],
+        }),
+        [],
+        NOW,
+        () => false
+      );
+      expect(v.headline).toBe('Platform configuration problem');
+      expect(v.detail).toContain('Ask a platform admin to configure GitHub access');
+      expect(v.detail).not.toContain('does not recognise');
+    });
+
+    it('links the model catalog only for a catalog manager', () => {
+      const unpriced = run({
+        isAgentRun: true,
+        status: 'FAILED',
+        steps: [step({ error: 'MODEL_UNPRICED: x', status: 'FAILED' })],
+      });
+      const manager = deriveRunVerdict(unpriced, [], NOW, (c) => c === 'platform.catalog.manage');
+      expect(manager.nextAction).toMatchObject({ href: '/models?tab=catalog', kind: 'link' });
+      const member = deriveRunVerdict(unpriced, [], NOW, () => false);
+      expect(member.nextAction?.kind).toBe('jump-to-failure');
+      expect(member.detail).toContain('Ask a platform admin');
+    });
+  });
+
   it('agent-run refusals are explained only for agent runs', () => {
     const steps = [step({ error: 'AGENT_RUN_PUSH_POLICY: x', status: 'FAILED' })];
     expect(deriveRunVerdict(run({ isAgentRun: true, status: 'FAILED', steps })).headline).toBe(

@@ -1,11 +1,14 @@
 'use client';
 
+import { failureNextStep } from '@auto-swe/shared/lib/agentRunFailure';
 import type { RepoSetupBlockerSummary, WorkflowStepRecord } from '@auto-swe/shared/types/api';
+import Link from 'next/link';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { ExpandablePre } from '@/components/ui/ExpandablePre';
 import { Icon } from '@/components/ui/Icon';
+import { useFailureNextStep } from '@/hooks/useFailureNextStep';
 import { setupBlockerLabel } from '@/lib/setupBlockers';
 import { cn } from '@/lib/utils';
 
@@ -47,6 +50,30 @@ function getSuggestedFix(step: WorkflowStepRecord, code: string): string | null 
     return `The ${step.nodeId} step exceeded its time limit. Consider increasing the timeout or optimising the command that timed out.`;
   }
   return null;
+}
+
+/**
+ * The next step for a failure someone fixes in the platform's configuration: a link to the page
+ * for a reader who can open it, whom to ask for anyone else.
+ */
+function FailureNextStepNote({ error }: { error: string }) {
+  const next = useFailureNextStep(error);
+  if (!next) {
+    return null;
+  }
+  return (
+    <Alert className="mt-3" title="Next step" variant="info">
+      {next.text}
+      {next.href && next.linkLabel && (
+        <>
+          {' '}
+          <Link className="underline" href={next.href}>
+            {next.linkLabel}
+          </Link>
+        </>
+      )}
+    </Alert>
+  );
 }
 
 export function FailureCard({
@@ -119,6 +146,11 @@ export function FailureCard({
             </details>
           ) : (
             diagnostics
+          )}
+
+          {/* Next step for a configuration failure, worded for the reader */}
+          {!setupBlocker && step.error && failureNextStep(step.error, () => false) && (
+            <FailureNextStepNote error={step.error} />
           )}
 
           {/* Suggested fix (full size only) */}

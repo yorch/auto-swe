@@ -171,6 +171,13 @@ usePlatformAdmin()                          // the person holds every capability
 - This only hides controls. Every request is checked again by the gateway.
 - A `403 FORBIDDEN` from any request refreshes the cached permissions, at most once every five seconds, because it may mean the person's role changed. A refused permissions read does not refresh itself.
 - A refusal that reads `Requires <ROLE> in this team or <ROLE> in the team's organization` is shown with role labels (for example "Needs a Team lead in this team or an Org admin in the team's organization") and the capability's description. Any other message is shown as the server wrote it.
+- A failed run whose recorded error is a configuration problem someone has to fix (`CONFIG_MISSING`,
+  `MODEL_UNPRICED`, `REPO_CREDENTIAL_HOST_MISMATCH`, `REPO_NOT_VISIBLE_TO_INSTALLATION`) states the
+  next step for the person reading it, as launch preflight does: a reader who holds the capability
+  the fixing page needs (`platform.integrations.manage`, or `platform.catalog.manage` for the model
+  catalog) is linked to that page; anyone else is told to ask a platform admin and is not linked to
+  a page they cannot open. The run verdict and the failed-step card both read it from
+  `failureNextStep` in `@auto-swe/shared/lib/agentRunFailure`.
 - **Your access** on `/settings` lists the person's platform role, each organization role and each team role. A team entry with no role of its own is shown as held through organization or platform authority.
 
 ### Declaring a route

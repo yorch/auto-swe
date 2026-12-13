@@ -41,6 +41,7 @@ import type { SecurityEvent } from '@/hooks/useAdmin';
 import { useApprovals } from '@/hooks/useApprovals';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { useEntityTitle } from '@/hooks/useEntityTitle';
+import { useHoldsCapability } from '@/hooks/useFailureNextStep';
 import { useRunReRun } from '@/hooks/useRunReRun';
 import { useCancelWorkflowRun, useRetriedRun, useRunDetail } from '@/hooks/useRuns';
 import { buildDagOverlay } from '@/lib/dagOverlay';
@@ -154,6 +155,7 @@ export default function RunDetailPage({ params }: PageProps) {
   const badge = run ? runtimeBadge(run) : null;
   const queryClient = useQueryClient();
   const cancelRun = useCancelWorkflowRun(id ?? '');
+  const holds = useHoldsCapability();
   // An agent run is re-run through its own endpoint, after a confirmation when it
   // delivers; see `useRunReRun`.
   const retryRun = useRunReRun(run);
@@ -298,7 +300,12 @@ export default function RunDetailPage({ params }: PageProps) {
   }
   const traces = run.traces ?? [];
   const failedStep = findFailedStep(run.status, run.steps);
-  const verdict = deriveRunVerdict(run, toPendingHumanSteps(pendingSteps, run.ownerTeam?.name));
+  const verdict = deriveRunVerdict(
+    run,
+    toPendingHumanSteps(pendingSteps, run.ownerTeam?.name),
+    Date.now(),
+    holds
+  );
   const tracesTrimmed = traces.some((t) => t.trimmed);
   // Hidden from the failure card once a re-run is in flight or started; the
   // header shows its progress.

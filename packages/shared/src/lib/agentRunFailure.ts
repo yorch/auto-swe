@@ -57,7 +57,7 @@ const FAILURES: Record<string, Omit<AgentRunFailureView, 'code'>> = {
   },
   CONFIG_MISSING: {
     explanation:
-      'The platform is missing configuration this run needs, such as a GitHub credential for the repository; the failed-step card names what is missing. A platform admin adds it (or, where per-user credentials are on, you save your own token for the repository on the Connections page). A re-run fails the same way until then.',
+      'The platform is missing configuration this run needs, such as a GitHub credential for the repository; the failed-step card names what is missing. A re-run fails the same way until it is added.',
     title: 'Platform configuration missing',
   },
   DRAFT_PR_UNSUPPORTED: {
@@ -72,7 +72,7 @@ const FAILURES: Record<string, Omit<AgentRunFailureView, 'code'>> = {
   },
   MODEL_UNPRICED: {
     explanation:
-      "The model this agent is bound to has no price in the model catalog, and a monthly USD budget applies, so its spend could not be counted. Nothing ran. Add the model's price in the model catalog (or bind a priced model), then re-run.",
+      'The model this agent is bound to has no price in the model catalog, and a monthly USD budget applies, so its spend could not be counted. Nothing ran. A re-run fails the same way until the model is priced or the agent is bound to a priced one.',
     title: 'Model has no price',
   },
   PR_CREATE_FAILED: {
@@ -94,11 +94,97 @@ const FAILURES: Record<string, Omit<AgentRunFailureView, 'code'>> = {
 
 const TYPE_PREFIX = /^([A-Z][A-Z0-9_]*): /;
 
+/** The leading TYPE token of a recorded step error, or null when it carries none. */
+export function failureTypeCode(error: string | null | undefined): string | null {
+  return (error ? TYPE_PREFIX.exec(error)?.[1] : undefined) ?? null;
+}
+
 /** `null` when the error carries no recognised type; the generic failure card still shows it. */
 export function classifyAgentRunFailure(
   error: string | null | undefined
 ): AgentRunFailureView | null {
-  const code = error ? TYPE_PREFIX.exec(error)?.[1] : undefined;
+  const code = failureTypeCode(error);
   const known = code ? FAILURES[code] : undefined;
   return code && known ? { code, ...known } : null;
+}
+
+/**
+ * Who can fix a failure that is a missing or wrong piece of platform configuration, and how the
+ * next step reads for them and for everyone else. Worded like launch preflight's issues: the
+ * person who holds `capability` is told where (and given `href`); anyone else is told whom to ask,
+ * with no link to a page they cannot open.
+ */
+interface FailureFix {
+  /** The capability of the permission catalog that the fixing page needs. */
+  capability: string;
+  href: string;
+  linkLabel: string;
+  fixer: string;
+  others: string;
+}
+
+const OWN_TOKEN =
+  ' Where personal GitHub tokens are enabled, you can also save your own token for this repository on the Connections page.';
+
+const FIXES: Record<string, FailureFix> = {
+  CONFIG_MISSING: {
+    capability: 'platform.integrations.manage',
+    fixer:
+      'Add the missing configuration under Admin > Integrations (the failed-step card names it), then re-run.',
+    href: '/admin/integrations',
+    linkLabel: 'Open Integrations',
+    others: `Ask a platform admin to add the missing configuration; the failed-step card names it.${OWN_TOKEN}`,
+  },
+  MODEL_UNPRICED: {
+    capability: 'platform.catalog.manage',
+    fixer: "Add the model's price in the model catalog, or bind the agent to a priced model.",
+    href: '/models?tab=catalog',
+    linkLabel: 'Open the model catalog',
+    others: "Ask a platform admin to add the model's price to the model catalog.",
+  },
+  REPO_CREDENTIAL_HOST_MISMATCH: {
+    capability: 'platform.integrations.manage',
+    fixer:
+      "Add a PAT or GitHub App for the repository's host under Admin > Integrations > GitHub > Per-host credentials.",
+    href: '/admin/integrations',
+    linkLabel: 'Open Integrations',
+    others: `Ask a platform admin to configure GitHub access for this repository's host.${OWN_TOKEN}`,
+  },
+  REPO_NOT_VISIBLE_TO_INSTALLATION: {
+    capability: 'platform.integrations.manage',
+    fixer:
+      'Give the GitHub App installation access to this repository on GitHub, or point the repository at an installation that has it.',
+    href: '/admin/github-installations',
+    linkLabel: 'Open GitHub installations',
+    others: "Ask a platform admin to give the platform's GitHub App access to this repository.",
+  },
+};
+
+/** The next step after a configuration failure, worded for the person reading it. */
+export interface FailureNextStep {
+  /** The capability that fixes it, so a caller can say which one the reader lacks. */
+  capability: string;
+  text: string;
+  /** Set only for a reader who holds `capability`, so it never links to a page they cannot open. */
+  href?: string;
+  linkLabel?: string;
+}
+
+/**
+ * The next step for a failure someone has to fix in the platform's configuration, or null when the
+ * error is not one of those. `holds` answers whether the reader holds a capability; the dashboard
+ * passes what `GET /me/permissions` said, and an unknown answer must be `false`.
+ */
+export function failureNextStep(
+  error: string | null | undefined,
+  holds: (capability: string) => boolean
+): FailureNextStep | null {
+  const code = failureTypeCode(error);
+  const fix = code ? FIXES[code] : undefined;
+  if (!fix) {
+    return null;
+  }
+  return holds(fix.capability)
+    ? { capability: fix.capability, href: fix.href, linkLabel: fix.linkLabel, text: fix.fixer }
+    : { capability: fix.capability, text: fix.others };
 }
