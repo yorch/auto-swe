@@ -206,15 +206,18 @@ not shown to another team. A team's own admins see its TEAM datasets only in its
 **A team dataset charges its team.** A dataset's team is what its runs are charged to
 (`ownerOfDataset`): every model call of its harness runs writes `AgentTrace.teamId` and the team's
 organization, so the spend counts in the team's monthly spend (`teamMonthSpend`) and in its
-organization's, and the call is held to the team's monthly USD cap and the organization's. A team
-already at its cap stops its dataset's runs at their next model call with a non-retryable
-`BUDGET_EXCEEDED`: before any case completed the run fails, after one it ends partial with
-`partial.reason` `team_budget` (below). No launch check refuses the run first. A platform-wide
+organization's, and the call is held to the team's monthly USD cap and the organization's. Starting
+a run (`POST /api/v1/platform/evals/runs`) checks both caps first, as every launch path does: a team
+or organization already at its cap is refused with `402 TEAM_BUDGET_EXCEEDED` or
+`402 ORG_BUDGET_EXCEEDED`, before any run row exists. A run that reaches the cap while it is going
+stops at its next model call with a non-retryable `BUDGET_EXCEEDED`: before any case completed the
+run fails, after one it ends partial with `partial.reason` `team_budget` (below). A dataset with no
+team but an organization is checked against that organization's cap alone. A platform-wide
 dataset is charged to no team and held to no team cap, and so is a dataset whose team was
 deactivated after it was given one: a retired team is charged nothing, and neither is its
 organization. Embedding the lesson corpus (`replaceEvalLessons`) is charged to the same owner. The
 nightly regression run picks only a GLOBAL dataset with the configured slug (the oldest, when
-several share it), so it never charges a team. The harness reads the dataset's team once,
+several share it), so it never charges a team and checks no cap at launch. The harness reads the dataset's team once,
 when its activity starts, so changing a dataset's team moves only runs whose harness starts
 afterwards; a run already going keeps the owner and the attributed team it read.
 
@@ -497,8 +500,10 @@ CLI equivalents are `--candidate-memory=on` and `--against-memory=off` on `evals
 - **A lesson import is not conditional on the dataset's team.** The import route checks a TEAM
   dataset's team and then starts the corpus replacement on Temporal; a team change committed between
   the two leaves another team's lessons in the moved dataset. Both are platform-admin actions.
-- **A team dataset's runs are not refused at launch.** `POST /api/v1/platform/evals/runs` and the
-  scheduled regression run check no budget; a team at its cap stops them at their first model call.
+- **The launch budget check is best-effort under concurrency.** `POST /api/v1/platform/evals/runs`
+  reads the team's and the organization's spend as every launch path does, so runs started together
+  read the same total, and a run already going spends until the mid-run guard stops it at its next
+  model call.
 - **Historical replay is not built.** Replaying real production tickets against their original
   repository states would need snapshot infrastructure the platform does not have. The regression
   gate rests on the frozen benchmark plus online scoring and canary instead.

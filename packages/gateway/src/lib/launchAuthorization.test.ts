@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { authorizeLaunch, authorizeServiceLaunch, type LaunchRepo } from './launchAuthorization.js';
+import {
+  authorizeLaunch,
+  authorizeLaunchBudgets,
+  authorizeServiceLaunch,
+  type LaunchRepo,
+} from './launchAuthorization.js';
 
 // Org spend comes from the mock's `orgMonthlyUsage` row (see test/billingMock.ts).
 vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
@@ -419,5 +424,39 @@ describe('authorizeLaunch with requireOwningTeamLead', () => {
       requireOwningTeamLead: true,
     });
     expect(decision).toEqual({ ok: true });
+  });
+});
+
+describe('authorizeLaunchBudgets', () => {
+  const team = { id: 'team-1', isMember: true, monthlyBudgetUsdCents: 1000, name: 'Payments' };
+
+  it("checks the org's cap before the team's, with the launch refusals", async () => {
+    const both = prisma({ spentUsd: { 'org-1': 5 }, teamSpentUsd: { 'team-1': 10 } });
+    expect(
+      await authorizeLaunchBudgets(both as never, {
+        orgs: [{ id: 'org-1', monthlyBudgetUsdCents: 500 }],
+        teams: [team],
+      })
+    ).toMatchObject({ ok: false, refusal: { kind: 'org-budget', status: 402 } });
+    expect(
+      await authorizeLaunchBudgets(both as never, {
+        orgs: [{ id: 'org-1', monthlyBudgetUsdCents: null }],
+        teams: [team],
+      })
+    ).toMatchObject({
+      ok: false,
+      refusal: { body: { error: { code: 'TEAM_BUDGET_EXCEEDED' } }, kind: 'team-budget' },
+    });
+  });
+
+  it('passes under every cap, and with nothing to spend against', async () => {
+    const under = prisma({ spentUsd: { 'org-1': 1 }, teamSpentUsd: { 'team-1': 1 } });
+    expect(
+      await authorizeLaunchBudgets(under as never, {
+        orgs: [{ id: 'org-1', monthlyBudgetUsdCents: 500 }],
+        teams: [team],
+      })
+    ).toEqual({ ok: true });
+    expect(await authorizeLaunchBudgets(under as never, {})).toEqual({ ok: true });
   });
 });

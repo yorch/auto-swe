@@ -21,7 +21,8 @@ describe('prepareScheduledEvalRun', () => {
     const out = await prepareScheduledEvalRun(INPUT);
 
     // Only a platform-wide dataset, and the same one every fire: a team's dataset sharing the
-    // slug is never picked, so the nightly run never charges a team.
+    // slug is never picked, so the nightly run never charges a team — and so needs no launch-time
+    // budget check, unlike a team dataset's run started from the API.
     expect(prismaMock.evalDataset.findFirst).toHaveBeenCalledWith({
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { id: true },

@@ -18,7 +18,10 @@ export async function prepareScheduledEvalRun(
 ): Promise<HarnessInput | null> {
   // Slugs are not unique. The schedule is a platform setting, so it runs only a platform-wide
   // dataset: a team's dataset sharing the slug would otherwise be charged to that team and stop
-  // on its cap. Oldest first, so the same dataset is picked on every fire.
+  // on its cap. Oldest first, so the same dataset is picked on every fire. A GLOBAL dataset is
+  // charged to no team or organization, which is why this launch has no budget check: the one
+  // `POST /api/v1/platform/evals/runs` takes for a team's dataset would never refuse it. A change
+  // that lets the schedule pick an owned dataset must add that check here.
   const dataset = await prisma.evalDataset.findFirst({
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { id: true },

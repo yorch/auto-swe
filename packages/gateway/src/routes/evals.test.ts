@@ -15,6 +15,11 @@ vi.mock('@auto-swe/shared/lib/systemConfig', () => ({
   })),
 }));
 vi.mock('../lib/metrics.js', () => ({ recordRunFinalized }));
+// Org and team spend come from the mock's `orgMonthlyUsage` row and `teamSpendUsd` map.
+vi.mock('@auto-swe/shared/lib/billing', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...(await import('../test/billingMock.js')),
+}));
 
 import { scanSkillContent } from '@auto-swe/shared/lib/skillScanner';
 import { EVAL_SCORER_ERROR_PREFIX } from '@auto-swe/shared/workflow';
@@ -61,7 +66,10 @@ function newMockPrisma() {
       update: vi.fn(),
     },
     memoryItem: { findMany: vi.fn().mockResolvedValue([]) },
+    organization: { findUnique: vi.fn().mockResolvedValue(null) },
+    orgMonthlyUsage: { findUnique: vi.fn().mockResolvedValue(null) },
     team: { findMany: vi.fn().mockResolvedValue([]), findUnique: vi.fn().mockResolvedValue(null) },
+    teamSpendUsd: {} as Record<string, number>,
   };
   return prisma;
 }
@@ -394,6 +402,125 @@ describe('evalRoutes', () => {
     });
     expect(res.statusCode).toBe(201);
     expect(startEvalScreenWorkflow).not.toHaveBeenCalled();
+  });
+
+  describe('POST /evals/runs budget at launch', () => {
+    const TEAM = '44444444-4444-4444-8444-444444444444';
+    const start = (app: Awaited<ReturnType<typeof buildApp>>['app']) =>
+      app.inject({
+        headers: AUTH,
+        method: 'POST',
+        payload: {
+          baselineRef: 'a',
+          candidateRef: 'b',
+          datasetId: '11111111-1111-4111-8111-111111111111',
+        },
+        url: '/api/v1/platform/evals/runs',
+      });
+    const teamDataset = (over: Record<string, unknown> = {}) => ({
+      id: 'd1',
+      orgId: null,
+      scope: 'TEAM',
+      team: {
+        id: TEAM,
+        isActive: true,
+        monthlyBudgetUsdCents: 1000,
+        name: 'Payments',
+        organization: { id: 'org-1', monthlyBudgetUsdCents: null },
+        ...over,
+      },
+      teamId: TEAM,
+    });
+    const created = {
+      baselineRef: 'a',
+      candidateRef: 'b',
+      datasetId: 'd1',
+      endedAt: null,
+      id: 'run-1',
+      startedAt: new Date('2026-06-24T00:00:00Z'),
+      status: 'RUNNING',
+      summary: null,
+    };
+
+    it("refuses with 402 TEAM_BUDGET_EXCEEDED, before any row, once the dataset's team is at its cap", async () => {
+      const started = vi.fn(async () => {});
+      const { app, prisma } = await buildApp('ADMIN', started);
+      prisma.evalDataset.findUnique.mockResolvedValue(teamDataset());
+      prisma.teamSpendUsd[TEAM] = 10;
+      const res = await start(app);
+      expect(res.statusCode).toBe(402);
+      expect(res.json().error.code).toBe('TEAM_BUDGET_EXCEEDED');
+      expect(res.json().error.message).toContain('Payments');
+      expect(prisma.evalRun.create).not.toHaveBeenCalled();
+      expect(started).not.toHaveBeenCalled();
+    });
+
+    it("refuses with 402 ORG_BUDGET_EXCEEDED once the team's organization is at its cap", async () => {
+      const { app, prisma } = await buildApp();
+      prisma.evalDataset.findUnique.mockResolvedValue(
+        teamDataset({
+          monthlyBudgetUsdCents: null,
+          organization: { id: 'org-1', monthlyBudgetUsdCents: 500 },
+        })
+      );
+      prisma.orgMonthlyUsage.findUnique.mockResolvedValue({ costUsdAccrued: 5 });
+      const res = await start(app);
+      expect(res.statusCode).toBe(402);
+      expect(res.json().error.code).toBe('ORG_BUDGET_EXCEEDED');
+      expect(prisma.evalRun.create).not.toHaveBeenCalled();
+    });
+
+    it('starts a team dataset whose team is under its cap', async () => {
+      const started = vi.fn(async () => {});
+      const { app, prisma } = await buildApp('ADMIN', started);
+      prisma.evalDataset.findUnique.mockResolvedValue(teamDataset());
+      prisma.teamSpendUsd[TEAM] = 9.99;
+      prisma.evalRun.create.mockResolvedValue(created);
+      expect((await start(app)).statusCode).toBe(202);
+      expect(started).toHaveBeenCalledOnce();
+    });
+
+    it('never refuses a platform-wide dataset, or one whose team was deactivated', async () => {
+      const { app, prisma } = await buildApp();
+      prisma.evalRun.create.mockResolvedValue(created);
+      prisma.teamSpendUsd[TEAM] = 1_000_000;
+      prisma.orgMonthlyUsage.findUnique.mockResolvedValue({ costUsdAccrued: 1_000_000 });
+      prisma.evalDataset.findUnique.mockResolvedValueOnce({
+        id: 'd1',
+        orgId: null,
+        scope: 'GLOBAL',
+        team: null,
+        teamId: null,
+      });
+      expect((await start(app)).statusCode).toBe(202);
+      prisma.evalDataset.findUnique.mockResolvedValueOnce(
+        teamDataset({
+          isActive: false,
+          organization: { id: 'org-1', monthlyBudgetUsdCents: 1 },
+        })
+      );
+      expect((await start(app)).statusCode).toBe(202);
+      expect(prisma.orgMonthlyUsage.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("holds a dataset with only an organization to that organization's cap", async () => {
+      const { app, prisma } = await buildApp();
+      prisma.evalDataset.findUnique.mockResolvedValue({
+        id: 'd1',
+        orgId: 'org-2',
+        scope: 'ORGANIZATION',
+        team: null,
+        teamId: null,
+      });
+      prisma.organization.findUnique.mockResolvedValue({
+        id: 'org-2',
+        monthlyBudgetUsdCents: 100,
+      });
+      prisma.orgMonthlyUsage.findUnique.mockResolvedValue({ costUsdAccrued: 1 });
+      const res = await start(app);
+      expect(res.statusCode).toBe(402);
+      expect(res.json().error.code).toBe('ORG_BUDGET_EXCEEDED');
+    });
   });
 
   describe('dataset team', () => {

@@ -518,10 +518,12 @@ epic workflow or of a PRD run have no launch-time check of their own, as for the
 mid-run guard covers them. The children of a campaign, including an epic launched as one, are the
 exception: the gateway re-runs the launch decision, caps included, before every attempt starts
 ([campaigns.md](./campaigns.md#113-starting-an-attempt)).
-Pull-request evaluation starts and eval screens check neither cap at launch either, and are held
-only by the mid-run guard. So are offline eval runs of a dataset that belongs to the team: their
-spend counts in the team's monthly spend, and a team at its cap stops them at their next model call
+Offline eval runs of a dataset that belongs to the team are checked at launch too: their spend
+counts in the team's monthly spend, so starting one refuses a team (or its organization) already at
+its cap, and the mid-run guard stops one that reaches it while going
 ([evals.md](./evals.md#3-offline-harness)); a platform-wide dataset is charged to no team.
+Pull-request evaluation starts and eval screens check neither cap at launch, and are held only by
+the mid-run guard.
 
 ---
 
@@ -1202,7 +1204,7 @@ The keys are declared in the setting registry and edited at `/admin/platform-set
 - **Cancelling a run without its workflow finalizing drops its ledger spend.** The cancel path that
   ends a run before the workflow finalizes it (`workflowFinalizes` false) sets `endedAt` without
   `costUsdAccrued`, so the run's ledger spend leaves both the organization's and the team's totals.
-- **Evaluation and PR-evaluation starts are covered only mid-run.** See
+- **PR-evaluation starts and eval screens are covered only mid-run.** See
   [launch paths](#launch-paths-and-the-team-cap).
 - **The team cap is best-effort under concurrency**, exactly like the organization's. Spend is
   recorded after a launch returns, so launches that arrive together read the same total, and a

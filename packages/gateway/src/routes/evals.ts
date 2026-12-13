@@ -41,6 +41,11 @@ import {
   utcDayStart,
 } from '../lib/dateWindow.js';
 import { sendError } from '../lib/httpErrors.js';
+import {
+  authorizeLaunchBudgets,
+  type LaunchDecision,
+  sendLaunchRefusal,
+} from '../lib/launchAuthorization.js';
 import { mapLimited } from '../lib/mapLimited.js';
 import { recordRunFinalized } from '../lib/metrics.js';
 import { paginationQuery } from '../lib/pagination.js';
@@ -291,6 +296,52 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
 
   /** The owning team's name for the dataset DTOs, read through the dataset's `team` relation. */
   const withTeamName = { team: { select: { name: true } } } as const;
+
+  /**
+   * The budget decision for a harness run of a dataset, taken at launch: the monthly caps of what
+   * the run is charged to, the same owner `ownerOfDataset` charges in the worker. An active team
+   * holds the run to its cap and its organization's; a dataset with no team but an organization to
+   * the organization's; a platform-wide dataset, and one whose team was deactivated, are charged to
+   * nobody and so are never refused here. The refusals, codes and statuses are every launch path's
+   * (`402 ORG_BUDGET_EXCEEDED`, `402 TEAM_BUDGET_EXCEEDED`). The caller may name the team: whoever
+   * holds `platform.catalog.manage` already reads every dataset's team in the listing.
+   */
+  const datasetLaunchBudgets = async (ds: {
+    orgId: string | null;
+    team: {
+      id: string;
+      isActive: boolean;
+      monthlyBudgetUsdCents: number | null;
+      name: string;
+      organization: { id: string; monthlyBudgetUsdCents: number | null };
+    } | null;
+  }): Promise<LaunchDecision> => {
+    const team = ds.team;
+    if (team) {
+      if (!team.isActive) {
+        return { ok: true };
+      }
+      return authorizeLaunchBudgets(fastify.prisma, {
+        orgs: [team.organization],
+        teams: [
+          {
+            id: team.id,
+            isMember: true,
+            monthlyBudgetUsdCents: team.monthlyBudgetUsdCents,
+            name: team.name,
+          },
+        ],
+      });
+    }
+    if (ds.orgId) {
+      const org = await fastify.prisma.organization.findUnique({
+        select: { id: true, monthlyBudgetUsdCents: true },
+        where: { id: ds.orgId },
+      });
+      return authorizeLaunchBudgets(fastify.prisma, { orgs: org ? [org] : [] });
+    }
+    return { ok: true };
+  };
 
   /**
    * Whether `teamId` names a team a dataset may be given: one that exists and is active. A
@@ -1273,7 +1324,20 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
       }
       const baselineRuntime = request.body.baselineRuntime ?? null;
       const candidateRuntime = request.body.candidateRuntime ?? null;
-      const ds = await fastify.prisma.evalDataset.findUnique({ where: { id: datasetId } });
+      const ds = await fastify.prisma.evalDataset.findUnique({
+        include: {
+          team: {
+            select: {
+              id: true,
+              isActive: true,
+              monthlyBudgetUsdCents: true,
+              name: true,
+              organization: { select: { id: true, monthlyBudgetUsdCents: true } },
+            },
+          },
+        },
+        where: { id: datasetId },
+      });
       if (!ds) {
         return sendError(reply, 404, 'DATASET_NOT_FOUND', 'Eval dataset not found');
       }
@@ -1291,6 +1355,12 @@ export const evalRoutes: FastifyPluginAsync = async (fastify) => {
           'EMPTY_EVAL_CORPUS',
           'ON and SHADOW require a nonempty lesson corpus'
         );
+      }
+      // Before any row exists, like every launch: a team (or organization) already at its cap
+      // would otherwise stop the run only at its first model call.
+      const budget = await datasetLaunchBudgets(ds);
+      if (!budget.ok) {
+        return sendLaunchRefusal(reply, budget.refusal);
       }
       const corpusHash = evalCorpusHash(corpus);
       const run = await fastify.prisma.evalRun.create({
