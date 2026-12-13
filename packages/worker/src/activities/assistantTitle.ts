@@ -8,6 +8,7 @@ import { AgentTracer } from '../lib/agentTracer.js';
 import { resolveAgentSpec } from '../lib/config/agentSpec.js';
 import type { ModelBackedAgentKey } from '../lib/config/types.js';
 import { ownerOfUser, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfUser, withTraceTeam } from '../lib/traceTeam.js';
 import { runAgent } from './runAgent.js';
 
 /**
@@ -160,7 +161,9 @@ export async function nameAssistantConversationNow(input: {
   conversationId: string;
   userId: string;
 }): Promise<NameConversationResult> {
-  return withSpendOwner(ownerOfUser(input.userId), () =>
-    nameAssistantConversation({ ...input, force: true })
+  return withTraceTeam(traceTeamOfUser(input.userId), () =>
+    withSpendOwner(ownerOfUser(input.userId), () =>
+      nameAssistantConversation({ ...input, force: true })
+    )
   );
 }

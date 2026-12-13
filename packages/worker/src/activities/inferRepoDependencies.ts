@@ -10,6 +10,7 @@ import { currentRequestContext } from '../lib/config/contextLookup.js';
 import { recordSuspiciousLlmOutput } from '../lib/llmOutputScan.js';
 import { findEdgeWriteTarget } from '../lib/repoDependencyEdgeWrite.js';
 import { ownerOfConnection, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfConnection, withTraceTeam } from '../lib/traceTeam.js';
 import { runAgent } from './runAgent.js';
 
 /**
@@ -159,7 +160,10 @@ export async function inferRepoDependencies(
   input: InferRepoDependenciesInput
 ): Promise<InferRepoDependenciesResult> {
   // No run row: the spend is the subject repository's team's.
-  return withSpendOwner(ownerOfConnection(input.repoId), () => inferRepoDependenciesImpl(input));
+  // Its security events are the subject repository's team's too (`withTraceTeam`).
+  return withTraceTeam(traceTeamOfConnection(input.repoId), () =>
+    withSpendOwner(ownerOfConnection(input.repoId), () => inferRepoDependenciesImpl(input))
+  );
 }
 
 async function inferRepoDependenciesImpl(

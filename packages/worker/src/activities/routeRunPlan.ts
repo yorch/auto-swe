@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { resolveAgentSpec } from '../lib/config/agentSpec.js';
 import type { ModelBackedAgentKey } from '../lib/config/types.js';
 import { ownerOfTeam, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfTeam, withTraceTeam } from '../lib/traceTeam.js';
 import { runAgent } from './runAgent.js';
 
 export interface RunPlanCandidate {
@@ -99,7 +100,9 @@ function renderCandidates(candidates: RunPlanCandidate[]): string {
 }
 
 export async function routeRunPlan(input: RouteRunPlanInput): Promise<RouteRunPlanResult> {
-  return withSpendOwner(ownerOfTeam(input.teamId), () => routeRunPlanImpl(input));
+  return withTraceTeam(traceTeamOfTeam(input.teamId), () =>
+    withSpendOwner(ownerOfTeam(input.teamId), () => routeRunPlanImpl(input))
+  );
 }
 
 async function routeRunPlanImpl(input: RouteRunPlanInput): Promise<RouteRunPlanResult> {

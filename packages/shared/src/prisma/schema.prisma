@@ -1523,6 +1523,7 @@ model Team {
   memoryItems           MemoryItem[]           @relation("TeamMemoryItems")
   agentTraces           AgentTrace[]           @relation("TeamAgentTraces")
   attributedEvalRuns    EvalRun[]              @relation("EvalRunAttributedTeam")
+  attributedAgentTraces AgentTrace[]           @relation("AgentTraceAttributedTeam")
   agentTranscripts      AgentTranscript[]      @relation("TeamAgentTranscripts")
   callbackEndpoints     CallbackEndpoint[]
   autonomyPolicies      AutonomyPolicy[]
@@ -3587,6 +3588,14 @@ model AgentTrace {
   /// deleted, so the row's spend survives it.
   evalRunId     String?       @map("eval_run_id") @db.Uuid
   evalRun       EvalRun?      @relation(fields: [evalRunId], references: [id], onDelete: SetNull)
+  /// The team a runless row (no `run`) belongs to for governance: the team whose security feed
+  /// (`GET /teams/:id/security-events`) shows it. Stamped at write time from the activity's
+  /// `withTraceTeam` scope (worker `activityContext.ts`), which names each producer's rule. Not
+  /// spend attribution: that is `teamId`, which budgets and billing read. Null on rows with a run
+  /// (the run's own attribution governs them), on runless rows with no derivable team, on offline
+  /// eval rows (they reach their team through `evalRun`), and on rows that predate the column.
+  attributedTeamId String?   @map("attributed_team_id") @db.Uuid
+  attributedTeam   Team?     @relation("AgentTraceAttributedTeam", fields: [attributedTeamId], references: [id], onDelete: SetNull)
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz
 
   @@index([runId, nodeId])
@@ -3598,6 +3607,7 @@ model AgentTrace {
   @@index([orgId, createdAt])
   @@index([assistantMessageId])
   @@index([evalRunId])
+  @@index([attributedTeamId, createdAt])
   @@map("agent_traces")
 }
 

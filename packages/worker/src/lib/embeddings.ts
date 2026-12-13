@@ -18,6 +18,7 @@ import { resolveEmbeddingConfig } from './config/resolver.js';
 import { calculateCostUsd } from './costTracking.js';
 import { recordLlmCallMetrics } from './metrics.js';
 import { currentSpendOwner } from './spendOwner.js';
+import { currentTraceTeam } from './traceTeam.js';
 import { EMBEDDING_AGENT_KEY } from './traceTotals.js';
 import { recordingFetch } from './transcriptRecorder.js';
 
@@ -228,15 +229,18 @@ async function recordEmbeddingUsage(
     return;
   }
   try {
-    const [run, owner] = await Promise.all([
+    const [run, owner, traceTeam] = await Promise.all([
       prisma.workflowRun.findUnique({ select: { id: true }, where: { workflowId } }),
       currentSpendOwner(),
+      currentTraceTeam(),
     ]);
     await prisma.agentTrace.create({
       data: {
         ...nodeTagColumns(currentNodeTag()),
         agentKey: EMBEDDING_AGENT_KEY,
         attempt,
+        // Governance team of a runless row only; a run's row is the run's.
+        attributedTeamId: run ? null : traceTeam,
         costUsd,
         durationMs,
         inputJson: { chars },

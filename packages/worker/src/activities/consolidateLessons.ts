@@ -22,6 +22,7 @@ import { CONSOLIDATION_SCAN_UNAVAILABLE, memoryInjectionMatches } from '../lib/m
 import { createdWithinDays } from '../lib/memoryStore.js';
 import { getBoundModel, resolveSystemPrompt } from '../lib/models.js';
 import { ownerOfConnection, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfConnection, withTraceTeam } from '../lib/traceTeam.js';
 import { assertRolePricedForUsdCap } from '../lib/usdCapGuard.js';
 
 const CONSOLIDATOR_AGENT_KEY = 'lessonConsolidator';
@@ -64,7 +65,10 @@ export async function consolidateLessons(
   input: ConsolidateLessonsInput
 ): Promise<ConsolidateLessonsResult> {
   // No run row: the spend is the repository's team's.
-  return withSpendOwner(ownerOfConnection(input.repoId), () => consolidateLessonsImpl(input));
+  // Its security events (a refused memory write) are the repository's team's too.
+  return withTraceTeam(traceTeamOfConnection(input.repoId), () =>
+    withSpendOwner(ownerOfConnection(input.repoId), () => consolidateLessonsImpl(input))
+  );
 }
 
 async function consolidateLessonsImpl(

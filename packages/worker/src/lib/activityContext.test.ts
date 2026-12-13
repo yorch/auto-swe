@@ -57,6 +57,7 @@ import {
   traceWorkspacePreparation,
 } from './activityContext.js';
 import { AgentTracer } from './agentTracer.js';
+import { withTraceTeam } from './traceTeam.js';
 
 function tracerWith(...names: string[]): AgentTracer {
   const t = new AgentTracer();
@@ -414,6 +415,48 @@ describe('persistActivityTrace — spend owner', () => {
   it('stamps the owner beside the run id on a run-backed workflow', async () => {
     await persistActivityTrace(tracerWith('a'), 'implementer');
     expect(h.rows[0]).toMatchObject({ orgId: 'org-1', runId: 'run-1', teamId: 'team-1' });
+  });
+});
+
+describe('persistActivityTrace — governance team', () => {
+  it('stamps a runless row with the scope’s team, beside the unchanged spend owner', async () => {
+    h.runId.value = null;
+    await withTraceTeam(Promise.resolve('gov-team'), () =>
+      persistActivityTrace(tracerWith('a'), 'appAssistant')
+    );
+    expect(h.rows[0]).toMatchObject({
+      attributedTeamId: 'gov-team',
+      runId: null,
+      teamId: 'team-1',
+    });
+  });
+
+  it('never stamps a row that has a run: the run governs it', async () => {
+    await withTraceTeam(Promise.resolve('gov-team'), () =>
+      persistActivityTrace(tracerWith('a'), 'implementer')
+    );
+    expect(h.rows[0]).toMatchObject({ attributedTeamId: null, runId: 'run-1' });
+  });
+
+  it('stamps a row whose run lookup failed, which is written runless', async () => {
+    h.runLookupFails.value = true;
+    await withTraceTeam(Promise.resolve('gov-team'), () =>
+      persistActivityTrace(tracerWith('a'), 'appAssistant')
+    );
+    expect(h.rows[0]).toMatchObject({ attributedTeamId: 'gov-team', runId: null, teamId: null });
+  });
+
+  it('leaves the row unattributed outside a scope, with no team, or when the lookup fails', async () => {
+    h.runId.value = null;
+    await persistActivityTrace(tracerWith('a'), 'appAssistant');
+    await withTraceTeam(Promise.resolve(null), () =>
+      persistActivityTrace(tracerWith('b'), 'appAssistant')
+    );
+    await withTraceTeam(Promise.reject(new Error('db down')), () =>
+      persistActivityTrace(tracerWith('c'), 'appAssistant')
+    );
+    expect(h.rows.map((r) => r.attributedTeamId)).toEqual([null, null, null]);
+    expect(h.rows).toHaveLength(3);
   });
 });
 

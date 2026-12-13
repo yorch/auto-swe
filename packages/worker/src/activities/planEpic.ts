@@ -10,6 +10,7 @@ import { loadAgentSkills } from '../lib/config/agentSkills.js';
 import { currentRequestContext } from '../lib/config/contextLookup.js';
 import { joinSkillPrompts } from '../lib/config/skillPrompt.js';
 import { ownerOfConnection, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfConnection, withTraceTeam } from '../lib/traceTeam.js';
 
 /**
  * Does `from` already depend on `to`, directly or transitively, under `graph`?
@@ -115,8 +116,11 @@ export async function planEpic(epicRequest: EpicPlanRequest): Promise<EpicRepoEn
   // teams, but a launch is authorized against every repository it names, so the
   // first one is a team the requester is a member of.
   const [firstRepoId] = epicRequest.repoIds;
-  return withSpendOwner(firstRepoId ? ownerOfConnection(firstRepoId) : Promise.resolve({}), () =>
-    planEpicImpl(epicRequest)
+  // The same team governs the planning call's security events.
+  return withTraceTeam(traceTeamOfConnection(firstRepoId), () =>
+    withSpendOwner(firstRepoId ? ownerOfConnection(firstRepoId) : Promise.resolve({}), () =>
+      planEpicImpl(epicRequest)
+    )
   );
 }
 

@@ -33,6 +33,7 @@ import { heartbeat } from '@temporalio/activity';
 import { resolveAgentSpec } from '../lib/config/agentSpec.js';
 import type { ModelBackedAgentKey } from '../lib/config/types.js';
 import { ownerOfTeam, withSpendOwner } from '../lib/spendOwner.js';
+import { traceTeamOfTeam, withTraceTeam } from '../lib/traceTeam.js';
 import { runAuthorLoop } from './specAuthorLoop.js';
 
 export interface GenerateWorkflowSpecInput {
@@ -171,7 +172,9 @@ export async function generateWorkflowSpec(
   input: GenerateWorkflowSpecInput
 ): Promise<GenerateWorkflowSpecResult> {
   // No run row: the spend is the requesting team's.
-  return withSpendOwner(ownerOfTeam(input.teamId), () => generateWorkflowSpecImpl(input));
+  return withTraceTeam(traceTeamOfTeam(input.teamId), () =>
+    withSpendOwner(ownerOfTeam(input.teamId), () => generateWorkflowSpecImpl(input))
+  );
 }
 
 async function generateWorkflowSpecImpl(

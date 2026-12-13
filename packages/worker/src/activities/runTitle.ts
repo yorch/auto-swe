@@ -14,6 +14,7 @@ import {
   type SpendOwner,
   withSpendOwner,
 } from '../lib/spendOwner.js';
+import { traceTeamOfConnection, traceTeamOfTeam, withTraceTeam } from '../lib/traceTeam.js';
 import { runAgent } from './runAgent.js';
 
 /**
@@ -78,6 +79,14 @@ export async function nameAgentRun(input: RunTitleInput): Promise<NameAgentRunRe
 
     const tracer = new AgentTracer();
     let title: string;
+    // The title is the run's: its rows go to the team its repository or launch names, with no
+    // fallback to the requester's teams (the run itself is attributed from these same facts).
+    // Started beside the model call, and handled now so a failed lookup is never unhandled.
+    const traceTeam = (
+      run.connectionId
+        ? traceTeamOfConnection(run.connectionId)
+        : traceTeamOfTeam(run.billingTeamId)
+    ).catch(() => null);
     try {
       const spec = await resolveAgentSpec({
         agentKey: AGENT_KEY as ModelBackedAgentKey,
@@ -96,7 +105,7 @@ export async function nameAgentRun(input: RunTitleInput): Promise<NameAgentRunRe
       }
       title = normalizeRunTitle(parsed.data.title);
     } finally {
-      await persistActivityTrace(tracer, AGENT_KEY);
+      await withTraceTeam(traceTeam, () => persistActivityTrace(tracer, AGENT_KEY));
     }
     if (title === '') {
       return 'declined';
