@@ -3302,3 +3302,30 @@ To keep such a dataset with a team, give it an existing team afterwards (`PATCH
 /api/v1/platform/evals/:id` with `teamId`).
 
 **Verify.** The query above returns no rows after the migration.
+
+### A team's members read its eval datasets, and its admins manage them (`this PR (see the merge commit)`)
+
+**Affected.** Deployments with an eval dataset given a team (`GET /api/v1/platform/evals` lists a
+`teamId`). Platform-wide and organization datasets are unaffected: they stay a platform
+administrator's alone.
+
+**What changes.** The eval API and the `/admin/evals` pages answered only `platform.catalog.manage`.
+Now every member of a dataset's team reads it (`team.evals.read`): its cases, golden tests and
+expectations, its lesson corpus, its harness runs, their results, trends and suite health. The
+team's admins (team role `ADMIN`, `team.evals.manage`) create TEAM datasets of their team, edit them,
+re-check their cases, replace or import their lesson corpus, link their team's repository's setup
+secrets and start benchmark runs, which are charged to the team and held to its cap as before. A
+team admin cannot make a dataset platform-wide or move it to a team they do not administer. Judge
+rubrics, the nightly regression schedule and re-validation settings stay platform-only. A `read`
+scoped personal access token now reaches the eval read routes, narrowed to the teams its owner
+belongs to.
+
+**Actions.** Before upgrading, review what each team dataset holds: a case's prompt, golden test,
+expectations and lesson corpus become readable by every member of that team. Make a dataset whose
+content the team should not read platform-wide (`PATCH /api/v1/platform/evals/:id` with
+`teamId: null`, after unlinking any setup-secrets repository); its later runs are then charged to no
+team.
+
+**Verify.** As a member of a team that owns a dataset, `GET /api/v1/platform/evals` lists that
+dataset and no other team's or platform-wide one, and `GET /api/v1/platform/evals/rubrics` answers
+`403`.
