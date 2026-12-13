@@ -169,6 +169,10 @@ describe('owner lookups', () => {
     expect(await ownerOfTeam(null)).toEqual({});
     expect(await ownerOfConnection('conn')).toEqual({ orgId: 'org-of-c', teamId: 'c' });
 
+    // A team dataset is charged to its team (and the team's organization), whatever orgId says.
+    h.dataset.mockResolvedValue({ orgId: null, teamId: 't' });
+    expect(await ownerOfDataset('d')).toEqual({ orgId: 'org-of-t', teamId: 't' });
+
     h.dataset.mockResolvedValue({ orgId: 'org-only', teamId: null });
     expect(await ownerOfDataset('d')).toEqual({ orgId: 'org-only' });
     h.dataset.mockResolvedValue({ orgId: null, teamId: null });

@@ -443,6 +443,25 @@ describe('runEvalHarness', () => {
     });
   });
 
+  it("marks the partial team_budget when the dataset's team cap stopped it", async () => {
+    const d = deps({
+      runCase: vi.fn(async (c: EvalCaseRow, ref: string) => {
+        if (c.id !== 'c1' && ref === 'cand') {
+          throw ApplicationFailure.nonRetryable(
+            "The team's monthly budget is already exhausted before agent.implementer",
+            'BUDGET_EXCEEDED',
+            { cap: 'team', teamId: 'team-ds' }
+          );
+        }
+        return outcome(1);
+      }) as HarnessDeps['runCase'],
+    });
+    await runEvalHarness(input, d);
+    expect(d.finals[0].summary).toMatchObject({
+      partial: { completedCases: 1, reason: 'team_budget' },
+    });
+  });
+
   it('fails when the budget stops it before any case completed', async () => {
     const d = deps({
       runCase: async () => {
