@@ -3187,6 +3187,21 @@ describe('orchestration routes', () => {
         expect(launcher.launch.mock.calls[0]?.[2].orchestration.guard).toBeUndefined();
       });
 
+      it('holds an orchestration whose root work request is gone to the MCP policy', async () => {
+        // Nothing then says how it was launched, so it fails closed: the delivery allowlist and
+        // the concurrency cap guard apply as for an MCP launch.
+        state.orch = orchRow({
+          deliveryDefault: 'draft_pr',
+          workRequest: null,
+          workRequestId: null,
+        });
+        const res = await spawn(writer('draft_pr'));
+        expect(res.statusCode).toBe(409);
+        expect(res.json().error.message).toContain('MCP delivery restriction');
+        expect((await spawn(writer('branch'))).statusCode).toBe(201);
+        expect(typeof launcher.launch.mock.calls[0]?.[2].orchestration.guard).toBe('function');
+      });
+
       it('passes an MCP-launched child the cap guard, which refuses at the cap', async () => {
         state.orch = mcpOrch('branch');
         expect((await spawn(writer('branch'))).statusCode).toBe(201);
