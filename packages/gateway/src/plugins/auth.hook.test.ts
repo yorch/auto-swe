@@ -677,6 +677,51 @@ describe("requireAuth — a person's scoped token", () => {
     });
   });
 
+  it("an administrator's scoped token acts without platform-admin standing", async () => {
+    const { reply, request } = await call(personToken(['read'], 'ADMIN'), {
+      method: 'GET',
+      url: '/api/v1/campaigns',
+    });
+    expect(reply.statusCode).toBeUndefined();
+    expect(request.user).toMatchObject({ role: 'USER', sub: 'user-7' });
+    expect(request.patScopes).toEqual(['read']);
+  });
+
+  it("an administrator's unscoped token keeps platform-admin standing", async () => {
+    const { reply, request } = await call(personToken([], 'ADMIN'), {
+      method: 'GET',
+      url: '/api/v1/campaigns',
+    });
+    expect(reply.statusCode).toBeUndefined();
+    expect(request.user).toMatchObject({ role: 'ADMIN', sub: 'user-7' });
+    expect(request.patScopes).toBeUndefined();
+  });
+
+  it("an administrator's scoped token does not pass a team capability on a team they are not in", async () => {
+    const request = makeRequest({
+      authorization: 'Bearer ats_person',
+      method: 'GET',
+      params: { id: TEAM_ID },
+      prisma: {
+        ...resolverPrisma({}),
+        apiToken: {
+          findUnique: vi.fn().mockResolvedValue(personToken(['read'], 'ADMIN')),
+          update: vi.fn().mockResolvedValue({}),
+        },
+      },
+      url: '/api/v1/teams/:id/members',
+    });
+    const reply = makeReply();
+    await requireAuth({ capability: 'team.members.read', team: { param: 'id' } })(
+      request,
+      reply as unknown as FastifyReply
+    );
+    expect(reply.statusCode).toBe(403);
+    expect(reply.body).toMatchObject({
+      error: { code: 'FORBIDDEN', missing: 'team.members.read' },
+    });
+  });
+
   it('a stored scope this build does not know grants nothing and never means full access', async () => {
     const { reply } = await call(personToken(['admin:everything']), {
       method: 'GET',

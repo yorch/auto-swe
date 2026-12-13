@@ -94,6 +94,8 @@ interface State {
   orgInactive?: boolean;
   /** Rows written to the configuration audit log. */
   audits?: Array<{ action: string; entityType: string; [key: string]: unknown }>;
+  /** Authenticate with a personal access token carrying these scopes (send `Bearer ats_…`). */
+  patScopes?: string[];
 }
 
 interface TeamClause {
@@ -152,6 +154,7 @@ function buildApp(state: State): FastifyInstance {
   app.setSerializerCompiler(serializerCompiler);
 
   app.decorate('auth', {
+    hashToken: (t: string) => `hash:${t}`,
     verifyAccessToken: () => ({
       exp: 9_999_999_999,
       iat: 0,
@@ -176,6 +179,20 @@ function buildApp(state: State): FastifyInstance {
       return sql.join('?').includes('team_join_requests') ? [{ id: 'jr-1' }] : [{ id: values[0] }];
     },
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
+    apiToken: {
+      findUnique: async () =>
+        state.patScopes
+          ? {
+              expiresAt: null,
+              id: 'tok-1',
+              revokedAt: null,
+              scopes: state.patScopes,
+              servicePrincipal: null,
+              user: { id: state.userId, isActive: true, role: state.userRole },
+            }
+          : null,
+      update: async () => ({}),
+    },
     configAuditLog: {
       create: async ({ data }: { data: { action: string; entityType: string } }) => {
         state.audits = [...(state.audits ?? []), data];
@@ -780,6 +797,52 @@ describe('GET /api/v1/teams/:id members', () => {
         include: { user: { select: { email: true, id: true, isActive: true, role: true } } },
       },
     });
+  });
+});
+
+describe('GET /api/v1/teams/:id/members with an administrator’s access token', () => {
+  const notAMember = (overrides: Partial<State>) =>
+    freshState({
+      memberships: [{ id: 'm-target', role: 'MEMBER', teamId: TEAM_ID, userId: TARGET_USER_ID }],
+      orgMemberships: [],
+      userRole: 'ADMIN',
+      ...overrides,
+    });
+  const members = async (state: State) => {
+    const app = buildApp(state);
+    const res = await app.inject({
+      headers: { authorization: state.patScopes ? 'Bearer ats_person' : 'Bearer x' },
+      method: 'GET',
+      url: `/api/v1/teams/${TEAM_ID}/members`,
+    });
+    await app.close();
+    return res;
+  };
+
+  it('refuses a team the administrator does not belong to when the token carries a scope', async () => {
+    const res = await members(notAMember({ patScopes: ['read'] }));
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.missing).toBe('team.members.read');
+  });
+
+  it('lists a team the administrator belongs to, without the members’ platform roles', async () => {
+    const res = await members(freshState({ patScopes: ['read'], userRole: 'ADMIN' }));
+    expect(res.statusCode, res.body).toBe(200);
+    const data = res.json().data as Array<{ user: Record<string, unknown> }>;
+    expect(data.length).toBeGreaterThan(0);
+    for (const member of data) {
+      expect(member.user).not.toHaveProperty('role');
+    }
+  });
+
+  it('keeps the full reach of an unscoped token and of a session', async () => {
+    const unscoped = await members(notAMember({ patScopes: [] }));
+    expect(unscoped.statusCode, unscoped.body).toBe(200);
+    const session = await members(notAMember({}));
+    expect(session.statusCode, session.body).toBe(200);
+    expect(
+      (session.json().data as Array<{ user: Record<string, unknown> }>)[0].user
+    ).toHaveProperty('role');
   });
 });
 

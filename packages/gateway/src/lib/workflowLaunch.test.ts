@@ -4,7 +4,7 @@ import {
   legacyWorkflowIdBases,
 } from '@auto-swe/shared/lib/workflowId';
 import { describe, expect, it, vi } from 'vitest';
-import { allocateWorkflowId, launchTrackedWorkflow } from './workflowLaunch.js';
+import { allocateWorkflowId, currentLaunchActor, launchTrackedWorkflow } from './workflowLaunch.js';
 
 // The identity lookup compares hosts against the instance's own.
 vi.mock('../../../shared/src/lib/systemConfig.js', () => ({
@@ -895,5 +895,26 @@ describe('allocateWorkflowId — the id from before repository ids carried a hos
         workflowId: disambiguatedWorkflowIdBase(BASE, 'repo-upper'),
       });
     });
+  });
+});
+
+describe('currentLaunchActor — the launch re-check never raises the standing the route used', () => {
+  it('keeps a platform role the request acted with and the database still holds', () => {
+    expect(currentLaunchActor({ role: 'ADMIN', sub: 'u' }, { id: 'u', role: 'ADMIN' })).toEqual({
+      role: 'ADMIN',
+      sub: 'u',
+    });
+  });
+
+  it('drops one taken away since the request authenticated', () => {
+    expect(currentLaunchActor({ role: 'ADMIN', sub: 'u' }, { id: 'u', role: 'USER' }).role).toBe(
+      'USER'
+    );
+  });
+
+  it('does not restore one the request acted without, as an administrator’s scoped token does', () => {
+    expect(currentLaunchActor({ role: 'USER', sub: 'u' }, { id: 'u', role: 'ADMIN' }).role).toBe(
+      'USER'
+    );
   });
 });

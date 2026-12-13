@@ -3110,3 +3110,25 @@ names. A template input belongs inside `payload`.
 
 **Verify.** A launch with only documented fields answers as before; one with a stray field answers
 `400` with `error.code` `UNKNOWN_FIELD` and the field in `error.details.fields`.
+
+### A scoped access token no longer carries platform-admin standing (`this PR (see the merge commit)`)
+
+**Affected.** Deployments where a platform administrator holds a personal access token created with
+scopes (`read` or any `runs:*` scope), typically one minted for CI or a script. Unscoped tokens,
+browser sessions, service-principal tokens and MCP OAuth tokens are unaffected.
+
+**What changes.** A scoped token now acts as its owner would without platform `ADMIN`: with only the
+teams and organizations the owner belongs to, and the roles they hold there. Before, an
+administrator's `read` token read every team's runs, members and security feed through the team
+routes. Now another team's members and security feed answer `403 FORBIDDEN`, and run, repository and
+other lists return only what the owner's memberships reach. `GET /api/v1/me/permissions` with such a
+token reports `platformRole` `USER`. Nothing is stored differently; the token's scopes are unchanged.
+
+**Actions.** For each administrator's scoped token used by automation that reads across teams, either
+make the token's owner a member of the teams it reads, or replace it with an unscoped token (a
+full-access token, so keep it to where that is acceptable). Tokens are listed at
+**Settings → API tokens** and, for administrators, `GET /api/v1/platform/access-tokens`.
+
+**Verify.** With an administrator's `read` token, `GET /api/v1/me/permissions` returns
+`"platformRole": "USER"`, and `GET /api/v1/teams/<id>/members` for a team the owner does not belong
+to answers `403`.

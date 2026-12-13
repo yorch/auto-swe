@@ -100,7 +100,8 @@ app.post('/', {
 A route without `serviceScopes` is closed to service tokens, so a new route stays closed until
 someone decides otherwise. A person's token created without scopes ignores the declaration and
 keeps acting with its user's role; one created with scopes is admitted by the same declaration, but
-still as its user, with that user's role and checks ([architecture.md §5](./architecture.md#5-authentication)).
+still as its user and their checks, without platform-admin standing even when the user is a platform
+administrator ([architecture.md §5](./architecture.md#5-authentication)).
 
 ## 3. What a launch checks
 

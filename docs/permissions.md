@@ -134,6 +134,12 @@ decide(standing, capability, resource?)    // Decision, with no database
 - A **service principal** is judged by its token scopes, never by `can()`: `can()` with a principal
   returns `FORBIDDEN`, and a route that declares `serviceScopes` and a capability fails at
   registration.
+- A **personal access token with scopes** acts without platform-admin standing. The gateway sets
+  the token's `request.user.role` to `USER` for an administrator's scoped token, so `can()`,
+  `heldScope()`, `isPlatformAdmin` and the visibility filters see a person with only the team and
+  organization memberships they hold, and `GET /me/permissions` reports that standing. Platform-scoped
+  capabilities are refused to any scoped token besides. An unscoped token and a session keep the
+  administrator's standing ([architecture.md §5](./architecture.md#5-authentication)).
 - The gateway caches a decision for the life of a request and never across requests. Memberships
   are read on each check.
 

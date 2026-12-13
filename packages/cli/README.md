@@ -25,7 +25,8 @@ the dashboard at **Settings → API tokens**, or with
 
 A token created without scopes can do everything its owner can. For CI and other unattended use,
 create a scoped one, which reaches only the calls its scopes cover and never more than its owner may
-do:
+do. A scoped token never carries platform-admin standing: a platform administrator's scoped token
+reaches only the teams and organizations its owner belongs to, as a member's would.
 
 | Scope         | Admits                                                                              |
 | ------------- | ----------------------------------------------------------------------------------- |

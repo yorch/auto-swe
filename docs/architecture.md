@@ -802,6 +802,18 @@ it and `heldScope()` returns nothing (`lib/authz.ts`), so a route that serves a 
 or the whole platform by query answers a scoped token for its team and organization only.
 `patScopes.test.ts` walks the registered routes and fails if `read` admits a platform-gated one.
 
+A scoped token also carries no platform-admin standing. `verifyPatPayload` (`plugins/auth.ts`) gives an
+administrator's scoped token the platform role `USER` in `request.user.role`, so every decision that
+reads the request's role (`isPlatformAdmin`, `can()`, `heldScope()`, the run and repository visibility
+filters, team and organization membership checks) treats the holder as a person with only the team and
+organization memberships they hold. An administrator's `read` token therefore reads their own teams'
+runs, members and security feed and is refused or filtered on every other team's, as a member's token
+is. The launch re-check (`currentLaunchActor` in `lib/workflowLaunch.ts`) re-reads the role from the
+database but never raises it above the standing the request acted with. `GET /me/permissions` answers
+for the same standing, so a scoped token reports `platformRole` `USER` and no platform capabilities.
+Only an unscoped token and a session carry the administrator's standing; the MCP endpoint takes only
+OAuth tokens and is not affected.
+
 Any other route answers `403 INSUFFICIENT_SCOPE`, naming the scope that would admit the call, or
 `403 SCOPED_TOKEN_NOT_ALLOWED` when no scope would (its message says when the call is a read beyond
 the `read` scope); a route stays closed to scoped tokens until it opts in. An admitted call is still the owner's: `request.user` is the person, and the route's capability
@@ -1718,12 +1730,10 @@ Current constraints of the system as built. Deliberate product boundaries are in
   configuration needs a token with full access. A launch made with a scoped token is still the
   owner's launch, so the run, and an orchestration's sub-agent runs, act with the owner's access.
   Scopes are fixed when the token is created; changing them means issuing a new token.
-- **The `read` scope excludes administrator routes, not an administrator's reach.** It refuses a
-  route gated by a platform capability, but on a member route the owner's standing still decides
-  what comes back: a platform administrator's `read` token reads any team's runs, members or
-  security feed through the team routes, because a platform administrator holds most team
-  capabilities on every team and the visibility filters let an administrator see every run. A route without a
-  capability that checks for an administrator inside its handler is closed to `read` only because
+- **A scoped token's standing is decided at the gateway only.** An administrator's scoped token acts
+  without platform-admin standing in every gateway decision, but a run it launches is re-checked in
+  the worker against the launcher's stored role, which still holds it. A route without a capability
+  that checks for an administrator inside its handler is closed to `read` only because
   `READ_SCOPE_MEMBER_ROUTES` does not list it; that list is reviewed by hand, not derived.
 
 - **Service containers have a fixed size and it is not configurable.** A service sidecar (a database

@@ -21,12 +21,26 @@ vi.mock('../lib/mcpGrants.js', () => ({
 
 import { meRoutes } from './me.js';
 
+const patScopes: { value: string[] } = { value: [] };
+
 async function buildApp() {
   const app = Fastify();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
   const mockPrisma = {
+    // A platform administrator's personal access token; `patScopes.value` is what it carries.
+    apiToken: {
+      findUnique: vi.fn(async () => ({
+        expiresAt: null,
+        id: 'tok-1',
+        revokedAt: null,
+        scopes: patScopes.value,
+        servicePrincipal: null,
+        user: { id: 'user-1', isActive: true, role: 'ADMIN' },
+      })),
+      update: vi.fn(async () => ({})),
+    },
     configPermission: { findMany: vi.fn(async () => []) },
     organizationMembership: { findMany: vi.fn(async () => []) },
     team: { findMany: vi.fn(async () => []), findUnique: vi.fn(async () => null) },
@@ -38,6 +52,7 @@ async function buildApp() {
   };
 
   const mockAuth = {
+    hashToken: (t: string) => `hash:${t}`,
     verifyAccessToken: () => ({
       exp: 9999999999,
       iat: 0,
@@ -67,6 +82,31 @@ describe('meRoutes', () => {
   beforeEach(() => {
     ctx.mockPrisma.user.findUniqueOrThrow.mockClear();
     ctx.mockPrisma.user.update.mockClear();
+  });
+
+  describe('GET /api/v1/me/permissions with an administrator’s access token', () => {
+    const permissions = async (scopes: string[]) => {
+      patScopes.value = scopes;
+      const res = await ctx.app.inject({
+        headers: { authorization: 'Bearer ats_admin' },
+        method: 'GET',
+        url: '/api/v1/me/permissions',
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json() as { platformRole: string; platformCapabilities: string[] };
+    };
+
+    it('reports the standing a scoped token acts with: no platform administration', async () => {
+      const body = await permissions(['read']);
+      expect(body.platformRole).toBe('USER');
+      expect(body.platformCapabilities).toEqual([]);
+    });
+
+    it('reports platform administration for an unscoped token', async () => {
+      const body = await permissions([]);
+      expect(body.platformRole).toBe('ADMIN');
+      expect(body.platformCapabilities.length).toBeGreaterThan(0);
+    });
   });
 
   describe('GET /api/v1/me/preferences', () => {
