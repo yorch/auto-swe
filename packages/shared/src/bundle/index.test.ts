@@ -484,6 +484,7 @@ describe('schema v4 adversary pairing', () => {
         { adversaryRunTests: true, key: 'a', name: 'A' },
         { adversaryTools: false, key: 'a', name: 'A' },
         { adversaryVerify: true, key: 'a', name: 'A' },
+        { adversaryVerifierKey: 'b', key: 'a', name: 'A' },
       ]) {
         const m = { ...build([agent]), bundleSchemaVersion: version };
         expect(() => parseBundle(json(m))).toThrow(BundleSchemaVersionError);
@@ -495,6 +496,24 @@ describe('schema v4 adversary pairing', () => {
   it('accepts v2, v3 and v4 and names them in the refusal of any other', () => {
     expect(ACCEPTED_BUNDLE_SCHEMA_VERSIONS).toEqual([2, 3, 4]);
     expect(() => parseBundle({ ...manifest(), bundleSchemaVersion: 5 })).toThrow(/accepts 2, 3, 4/);
+  });
+
+  it('refuses a verifier agent without the verifier pass', () => {
+    const errors = validateBundleAgents(
+      build([
+        {
+          adversaryKey: 'b',
+          adversaryVerifierKey: 'c',
+          adversaryVerify: true,
+          key: 'ok',
+          name: 'Ok',
+        },
+        { adversaryKey: 'b', adversaryVerifierKey: 'c', key: 'noVerify', name: 'N' },
+      ])
+    );
+    expect(errors).toEqual([
+      expect.stringContaining("'noVerify' [ADVERSARY_VERIFIER_WITHOUT_VERIFY]"),
+    ]);
   });
 
   it('applies the agent library rules to each pairing', () => {

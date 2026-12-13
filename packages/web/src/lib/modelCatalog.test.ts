@@ -5,6 +5,7 @@ import {
   formatPrice,
   type ModelCatalogEntry,
   modelSpecOptions,
+  parseModelFamily,
 } from './modelCatalog';
 
 function entry(over: Partial<ModelCatalogEntry>): ModelCatalogEntry {
@@ -98,5 +99,19 @@ describe('estimatorPricing', () => {
         },
       })
     ).toEqual({ implementer: { inputUsdPerM: 4, outputUsdPerM: 20 } });
+  });
+});
+
+describe('parseModelFamily', () => {
+  it('trims and lower-cases, and treats blank as clearing the family', () => {
+    expect(parseModelFamily('  Claude ')).toEqual({ family: 'claude', ok: true });
+    expect(parseModelFamily('   ')).toEqual({ family: null, ok: true });
+  });
+
+  it('refuses what the gateway would refuse', () => {
+    expect(parseModelFamily('gpt 5').ok).toBe(false);
+    expect(parseModelFamily('-gpt').ok).toBe(false);
+    expect(parseModelFamily('a'.repeat(65)).ok).toBe(false);
+    expect(parseModelFamily('gpt-5.1_x')).toEqual({ family: 'gpt-5.1_x', ok: true });
   });
 });

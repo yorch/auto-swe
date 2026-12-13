@@ -23,6 +23,8 @@ head, or unverified stored diff for `deliver: none`. The shared run viewer launc
 | Re-run | `POST /api/v1/agent-runs/:workRequestId/rerun` |
 | Dashboard | **Start work** (`/start`), then **Run an agent** (section 11) |
 | CLI | `auto-swe agent run <key[@version]> "<prompt>" --repo <org/name> [--deliver none\|branch\|draft_pr] [--max-steps N] [--timeout S] [--model M] [--adversary-model M] [--adversary-rounds N] [--wait]` |
+| Slack command | `/auto-swe run <org/repo> <prompt>`, with optional `--agent <key[@version]>` (default `implementer`), `--deliver none\|branch\|draft_pr` and `--model <provider/model>` before the prompt (section 10) |
+| Slack channel assistant | Ask the assistant in a channel; it offers a **Start agent run** button only the asker can press (section 10) |
 
 Request body:
 
@@ -53,6 +55,23 @@ lowered, or the caller's access revoked since. The generic `POST /work-requests/
 agent run (`USE_AGENT_RUN_RERUN`): agent delivery requires a fresh ticket and branch for each
 attempt. The agent re-run endpoint accepts optional `instructions` (up to 4,000 characters), appends
 them to the original task for that attempt, and leaves the original request unchanged. A re-run records the previous run as `rerunOfRunId` ([run-provenance.md](./run-provenance.md)).
+A re-run keeps the original run's `budgetTier`, as stored with its request, only when the person
+re-running it is the one who made that request (`RunInput.requestedById`); anyone else re-runs at
+`STANDARD`, and asks for a larger tier by launching. The dashboard form offers the
+tier (`Standard`, `Large`, `Epic`) under Budget; it is sent only above `STANDARD`.
+
+A run an orchestration started can be re-run too, as a **standalone run** of the person re-running it:
+it gets a request of its own, carries no orchestration id and no path scopes, is part of no
+orchestration, and passes every check a fresh launch does (repository reach, the agent allowlist, the
+ceilings). It notes its source as `rerunOfOrchestrationId` in its payload and as an
+`agent_run.rerun_of_orchestration` event, and names the child's run as `rerunOfRunId`. A child of a
+repo-less orchestration has no repository to re-run against and is not found.
+
+A run started from Slack also re-runs under a **request of its own**: its request holds the Slack status
+message and thread (`slackStatusTs`, `slackChannelId`, `slackMessageTs`), which belong to that run, so a
+re-run that reused it would edit the original's status message and post its notices in the original's
+thread. The re-run has no Slack binding and reports as a dashboard launch does; it names the original's
+run as `rerunOfRunId`.
 
 ### Who may launch, and as whom
 
@@ -65,6 +84,26 @@ credential, subject to the host allowlist, exactly as for any run they start
 
 A member of a shared team launches against the owning team's repository, so budget and concurrency are
 charged to the **owning** team, and the agent resolves at GLOBAL and ORGANIZATION scope only (section 6).
+
+**Delivering needs push permission.** A run that delivers (`deliver: branch` or `draft_pr`) needs the
+person it acts for to hold write, maintain or admin access to the repository on GitHub, because a pushed
+branch runs the repository's push-triggered CI, with its secrets, on code derived from their prompt. The
+question is asked live, with the identity the run acts as: the launcher's own saved token for the
+repository when there is one, else their linked GitHub login asked with the platform credential. It is
+asked at launch (every path: the API, the CLI and dashboard, a re-run as the person re-running it, an
+orchestration's child as its launcher) and again in the worker before the clone and once more just before
+the push; a PR-feedback follow-up is judged as the person the original run acted for. Read access, no
+linked GitHub identity, a run with no recorded launcher, a repository on a host the platform cannot ask
+(any provider other than GitHub, or a host with no platform credential) and a lookup that fails all
+refuse delivery with `403 PUSH_PERMISSION_REQUIRED` at launch, or a failed run of that type in the
+worker; nothing is pushed. `deliver: none` is unaffected. This check does not follow `repoAccess.mode`
+and has no platform-ADMIN bypass: the one waiver is the ADMIN-only `agentRun.requirePushPermission`
+setting (on by default, overridable per team and organization), and turning it off restores delivery for
+anyone who may launch. A service principal holds no GitHub identity, so its delivery is decided by a
+second ADMIN-only setting, `agentRun.principalsMayDeliver` (on by default, overridable per team and
+organization, read at the repository's team): on, a principal delivers on what its allowlist grants it;
+off, or unreadable, its delivering runs are refused with `PUSH_PERMISSION_REQUIRED` at launch and in the
+worker. A person is never judged by that setting.
 
 A team's [service principal](./service-principals.md) may launch too, with a token carrying the
 `runs:agent` scope (`runs:launch` is not enough: it starts only allowlisted templates), on a
@@ -145,8 +184,21 @@ harness is handed them from the same list the Mastra loop builds (`workerToolsFo
 
 **MCP tools** bind per the agent's own configuration (`'mcp'` in `toolKeys`, or `null`/`[]`, plus an
 `mcpConnectionId`), exactly as on an `agent` node, and only when the repository's team owns the
-connection; otherwise the agent runs without MCP tools and the trace records `mcp.binding_refused`.
-See Limitations: next to a workspace this is an exfiltration channel.
+connection **and the launcher can reach it**: a member of the connection's owning team or of a team it is
+shared with (a service principal's team must own it or have it shared). Otherwise the agent runs without
+MCP tools and the trace records `mcp.binding_refused`. When it is the launcher who cannot reach it, the
+run binds no MCP tool at all (a Claude Code plugin's servers included), records an
+`agent_run.mcp_dropped` event and says `mcp: 'dropped_unreachable'` on its outcome; each plugin server is
+held to the same launcher check where it binds. The check is the worker's, before any container exists;
+the launch response's `effective.mcp` predicts it.
+
+When MCP binds (the agent's own connection, or a plugin profile with mapped servers), the workspace's
+`open` egress policy is narrowed to `restricted`, because open egress next to an MCP connection is a
+second exfiltration channel: an `agent_run.mcp_egress_restricted` event, `mcpEgress: 'restricted'` on the
+outcome, and `effective.egressPolicy: 'restricted'` with `effective.mcpEgress` in the launch response,
+whether the `open` came from the cascade or the launch asked for it. The ADMIN-only
+`agentRun.mcpAllowOpenEgress` setting (off by default, overridable per team and organization) keeps
+`open`. `restricted` and `blocked` are kept as they are. See Limitations.
 
 **The loop.** The agent runs on the platform's Mastra loop unless the Agent version sets
 `runtime: claude-code` or `runtime: pi`, or the run-pinned `workspace.agentRunRuntime` setting
@@ -189,7 +241,9 @@ finishes, a delivering run:
    then deleted never reaches the remote), with hooks off;
 4. reads the change back there with `--text --no-textconv --no-ext-diff` and `GIT_NO_REPLACE_OBJECTS=1`;
 5. runs the deterministic policy, then the gate, on **that** commit (section 4.1);
-6. pushes that exact SHA (`<sha>:refs/heads/<branch>`) from that container. The push function accepts only
+6. asks GitHub once more whether the person the run acts for may push (section 1,
+   `PUSH_PERMISSION_REQUIRED`), so access revoked while the run worked is not used;
+7. pushes that exact SHA (`<sha>:refs/heads/<branch>`) from that container. The push function accepts only
    a branded `GatedCommit` minted by the gate and tied to the container that holds it, so a push with no
    passing gate does not type-check.
 
@@ -263,9 +317,10 @@ An Agent version carries the default pairing:
 | `adversaryRunTests` | Before each review, run the repository's test command on a review copy of the change and give the result to the adversary (see "Grounding the review"). Off by default |
 | `adversaryTools` | Give the adversary read-only `readFile`, `listDirectory` and `grep` over a review copy of the change. Off by default |
 | `adversaryVerify` | Have one more adversary call confirm each new `CRITICAL` or `HIGH` finding; an unconfirmed one is downgraded to `MEDIUM`. Off by default |
+| `adversaryVerifierKey` | The agent that makes the verifier call, on its own model. Needs `adversaryVerify` and an `adversaryKey`; null means the adversary verifies its own findings |
 
-All five are set in the agent library by a platform administrator, the three switches next to the
-pairing. On a team's agent library routes too, a change to any of them takes `platform.agents.runtime.set`, the same floor as the runtime; a team write
+All six are set in the agent library by a platform administrator, the three switches and the verifier
+next to the pairing. On a team's agent library routes too, a change to any of them takes `platform.agents.runtime.set`, the same floor as the runtime; a team write
 that leaves them out or restates them keeps them. They are versioned like the rest of the agent, so an
 edit cuts a new version and a restore carries them. They are **not inherited** along
 `inheritsModelFrom`: a persona has no adversary unless its own row names one. A write is refused with
@@ -273,7 +328,9 @@ edit cuts a new version and a restore carries them. They are **not inherited** a
 (`ADVERSARY_NOT_LAUNCHABLE`) or names no active agent reachable from the version's scope
 (`ADVERSARY_NOT_FOUND`), when the rounds are outside 1 to 5 (`ADVERSARY_ROUNDS_INVALID`), or when rounds
 are given without a key (`ADVERSARY_ROUNDS_WITHOUT_KEY`), or when a grounding switch is on without a key
-(`ADVERSARY_GROUNDING_WITHOUT_KEY`). A bundle carries the pairing of the agents it exports (the switches
+(`ADVERSARY_GROUNDING_WITHOUT_KEY`), or when a verifier key is given without an adversary key
+(`ADVERSARY_VERIFIER_WITHOUT_KEY`) or without `adversaryVerify` (`ADVERSARY_VERIFIER_WITHOUT_VERIFY`); a
+verifier key is checked for grammar, launchability and reach as the adversary key is. A bundle carries the pairing of the agents it exports (the switches
 only when on, in schema 4), and its install applies the same rules ([bundles.md](./bundles.md#adversary-pairing)).
 
 The seeded persona `adversarialReviewer` (inherits its model from `reviewer`, no tools) is the default
@@ -305,6 +362,11 @@ The note appears in four places:
   when the launch's resolved models share a family, judged with the catalog's families.
 - **Outcome.** `adversary.sameFamily` is `true` on the outcome, and the outcome card and the PR's
   adversarial-review section carry a note. It is absent when the families differ.
+
+A verifier agent (`adversaryVerifierKey`) is judged against the worker the same way: a library save
+answers a `pairingWarnings` entry for it, and the outcome's `adversary.verifier.sameFamily`, the outcome
+card and the pull request section say so. The launch form and the launch response judge the adversary
+only.
 
 ### Launch fields
 
@@ -360,18 +422,22 @@ the original run resolved, with the same rounds. Every run records, the first ti
 agent key, the row it resolved to — id, scope and version — in `WorkflowRun.agentResolutions`, and
 beside it every row the key's model chain walked (`inheritsModelFrom`): the parent a persona inherits
 its model, runtime and reasoning level from. The first record of a key in a run is kept, and later
-resolutions never overwrite it. The record names the Temporal execution it was taken in, so a later
-execution that reuses the workflow id records afresh.
+resolutions never overwrite it. The column holds one record per Temporal execution
+(`{ executions: { <temporalRunId>: { <agentKey>: row } }, order: [...] }`), the last eight executions
+of the run: a later execution that reuses the workflow id records its own and the oldest beyond eight
+is dropped. A record written in the earlier single-map form (`{ __execution, <agentKey>: row }`) still
+reads, as the one execution it names, and is rewritten in the keyed form on the next write.
 
 A follow-up knows which execution it continues. An agent run names its execution's Temporal run id in
 its result (`executionRunId`, kept in the step's outputs) and on the pull request row it opens
 (`PullRequest.temporalRunId`). A stored fix reads the first, a feedback follow-up the second, and the
-original run's record is used only when it names that execution. A record of another execution (a
-later one under the same workflow id), or one that names none, is not used: each side resolves through
-the version pins below, and the fallback is recorded with `reason: 'execution_mismatch'`. A result or
-pull request from before the id was recorded uses the record whichever execution it names.
+original run's record of that execution is used (`resolutionsForExecution`), whichever later
+executions recorded theirs. An execution with no record (evicted past the eighth, or one that
+recorded nothing), or a record of the old form that names none, is not used: each side resolves
+through the version pins below, and the fallback is recorded with `reason: 'execution_mismatch'`. A
+result or pull request from before the id was recorded uses the most recent record.
 
-A follow-up resolves every recorded row by id — the worker's, the adversary's and the parents their
+A follow-up resolves every recorded row by id — the worker's, the adversary's, the verifier's and the parents their
 models are inherited from — so an ORGANIZATION override the original run used, an adversary agent
 created after it started, or the parent row a persona took its model from then, is reproduced, and a
 pairing or default rounds changed after the original run do not change the follow-up. A recorded row
@@ -383,7 +449,7 @@ resolves the version it pinned instead: its `key@version` ref, else its run-star
 When the recorded row or pinned version no longer resolves (deleted, deactivated, or out of scope),
 that side runs what resolves now; a recorded parent that no longer resolves leaves its child's model to
 the parent that resolves now. Each fallback is logged, recorded as an `agent_run.version_fallback`
-activity event and in the outcome's `versionFallbacks` (with its `side`, the recorded and resolved
+activity event and in the outcome's `versionFallbacks` (with its `side`, `worker`, `adversary` or `verifier`, the recorded and resolved
 version numbers, `inheritedBy` for a parent, and `reason` for an execution mismatch), and named in the
 **Adversarial review** section and on the outcome card.
 
@@ -480,17 +546,17 @@ and the round says so (`skipped`, for example `tests: time`). No workflow timeou
   It runs untrusted code over test files and configuration taken from the base commit. A copy is
   created only when a switch needs it, and destroyed in the activity's `finally`.
 - **`adversaryRunTests`.** Before each review a fresh copy is created and the repository's setup runs
-  on it at the base commit, as a code review's test copy is set up (`Connection.setup`, else the base's
+  on it at the base commit (or what an earlier round's setup wrote is extracted into it, below), as a code review's test copy is set up (`Connection.setup`, else the base's
   `.auto-swe/setup.yml`, under `workspace.setupEgressPolicy`; then egress is locked to `blocked`). Only
-  then is the round's change applied and committed, the test files restored to the base commit's, and the
+  then is the round's change applied and committed, the test files restored to the base commit's, a
+  changed manifest or lockfile installed offline (below), every process left running stopped, and the
   repository's test command run, resolved as the delivery gate resolves it, from trusted configuration
   only (the connection's gate commands, then the base commit's
   `.auto-swe/gates.yml`, then the detected stack, the built-in Yarn command last: the gate's
   `runTests`). Setup counts against the time left: a test run starts only with at least 5 minutes
   left, and the command only with at least a minute left after setup (else `skipped`, `time`). The
   command is bounded by the time left (at most 10 minutes), and the copy is destroyed as soon as it
-  returns. A setup copy is not reused across rounds, because a reset cannot be relied on to restore
-  what setup installed. The output is redacted, cut to its first and last 10,000
+  returns. The output is redacted, cut to its first and last 10,000
   characters, screened for prompt injection like a CI log (a match withholds it; the status still
   counts) and given to the adversary fenced as `untrusted_test_output`. A failing run adds a `HIGH`
   finding (`f<round>-t`, category `tests`) that only a withdrawal with a reason removes, so a failure
@@ -499,6 +565,67 @@ and the round says so (`skipped`, for example `tests: time`). No workflow timeou
   waits for a ruling). The next revision prompt carries a failed run's output, fenced and cut to its
   first and last lines, beside its finding. A repository with no test command (a detected stack with
   none) gets a note (`no_command`) and no finding.
+
+  **Setup runs once per run, not once per round.** When a later review may follow, the test copy that
+  sets up first archives, before the change is applied, every file that setup wrote or changed (found
+  by change time against a marker touched before setup, inside the checkout with `.git` left out and
+  in the container user's home). Credential files are never archived: `.npmrc`, `.yarnrc`,
+  `.yarnrc.yml`, `.pypirc`, `.netrc`, `.git-credentials` and `.pgpass` anywhere, and `.ssh`, `.aws`,
+  `.azure`, `.kube`, `.docker`, `.pip`, `.config/gh`, `.config/gcloud`, `.config/pip`,
+  `.config/git/credentials`, `.config/pypoetry/auth.toml`, the Maven `settings.xml` files and
+  `.gradle/gradle.properties` under the home directory; a later round runs with egress `blocked` and has
+  no use for them. The tar leaves the container through the backend's existing copy-out path (the
+  Docker archive endpoint, a tar stream from the pod under Kubernetes) and is kept on the worker as that
+  copy wrote it, never unpacked there, until the activity ends; it goes back into each later round's copy
+  through the same backend's tar copy-in, which under Kubernetes checks the tar before unpacking it.
+  Each later round creates a fresh copy with egress `blocked` and no setup, extracts the archive into
+  it, and goes on as above. A reused copy's test output is redacted with the secrets setup was given as
+  well as its own, which the workspace that ran setup keeps in memory for the rest of the activity.
+
+  The archive is capped at 1 GiB (`SETUP_ARCHIVE_MAX_BYTES`), a bound on what the worker holds on disk
+  and copies into every round. Each archiving step is bounded by 15 minutes and the time left, and no
+  archive is made with less than seven minutes left. An archive over the cap, one that cannot be made
+  or extracted, or one skipped for time leaves every later round to set up its own copy. A round's
+  `tests.setup` reads `reused` or `per_round`, and `setupNote` names why reuse stopped
+  (`archive_too_large`, `archive_unavailable`, `archive_distrusted`, `archive_time`). A run that fails on
+  an extracted copy is run again on a copy set up afresh when time allows. When that one passes, the
+  archive is dropped for the rest of the run (`archive_distrusted`) and the fresh result counts. When it
+  fails too, the archive is trusted, and a later failure on it is not run twice. The archive is recorded
+  as an `agent_run.adversary_setup_archive` event (its size, or why there is none). A worker removes
+  archive directories over 12 hours old from its temp directory when it starts, which covers one left
+  by a worker that stopped mid-activity.
+
+  **A changed manifest or lockfile is installed offline.** When the change touches a dependency
+  manifest or lockfile, its dependencies are installed after the test files are restored, with egress
+  already `blocked` and lifecycle scripts off, from what setup cached:
+  - Yarn 4 with the network disabled and `--mode=skip-build`.
+  - classic Yarn and npm with `--offline --ignore-scripts`, and pnpm with `--ignore-pnpmfile` as well.
+  - `uv sync --offline --frozen --no-build --no-install-workspace`, which leaves the project itself as
+    setup installed it.
+  - `pip` only from a `wheelhouse` directory (else `skipped`, `no_wheel_cache`).
+  - Go with `GOPROXY=off`.
+  - Maven offline, only when its dependency plugin is cached (else `skipped`, `plugin_not_cached`).
+  - Gradle offline through the wrapper, skipped (`tool_changed`) when the change touches `gradlew` or
+    `gradle/wrapper/`.
+
+  Lifecycle scripts off keeps package scripts from running, not the change's code: a Gradle or Maven
+  build, a Yarn `yarnPath` or plugin, or a pip requirement naming a local path is the change's code,
+  and runs here as the test command does. That is why the install runs after the restore, and why every
+  process left running is stopped before the test command starts. The install is bounded by 5 minutes
+  and the time left. Its result is the round's `tests.deps`:
+  - `installed`.
+  - `deps_missing`, only when the manager reports a package its offline cache lacks (npm
+    `ENOTCACHED`, Yarn `YN0081` or its offline-mode errors, `ERR_PNPM_NO_OFFLINE_*`, Go's disabled
+    module lookup, Maven's and Gradle's offline-mode resolution errors, uv's cache miss, pip's missing
+    distribution).
+  - `install_failed`, any other failure, a timeout included (`reason`).
+  - `skipped`, with a reason (`unknown_stack`, `unknown_package_manager`, `no_offline_install`,
+    `no_wheel_cache`, `plugin_not_cached`, `tool_changed`, `time`).
+
+  A test failure in a `deps_missing` round is a `MEDIUM` finding, not `HIGH`, with a note saying the
+  dependencies could not be installed, and the adversary is told so beside the output. A failure after
+  `install_failed` stays `HIGH`. Either way a failing run counts against the round when the delivered
+  round is chosen.
 - **`adversaryTools`.** Every review call, the cross-part pass and the verifier get `readFile`,
   `listDirectory` and `grep` over another review copy, not set up and one in which no code is ever
   run (it is reset and re-patched each round). Nothing writes, runs a command of the repository or reaches the network.
@@ -510,7 +637,13 @@ and the round says so (`skipped`, for example `tests: time`). No workflow timeou
   `HIGH` finding, and confirms or refutes each. An unconfirmed finding is downgraded to `MEDIUM` with a
   platform note and `verified: false`; a confirmed one gets `verified: true`. A finding the verifier's
   answer leaves out keeps its severity and stays unverified (no `verified`, and null in measurement).
-  A verifier that fails keeps every finding as reported.
+  A verifier that fails keeps every finding as reported. The call is the adversary's unless the
+  pairing names a verifier agent (`adversaryVerifierKey`): then that agent makes it, with its own
+  prompt and model, resolved, recorded and reproduced in follow-ups as the adversary is. A verifier key
+  that is the adversary's own is the adversary, resolved once, on the adversary's model. The outcome's
+  `adversary.verifier` names its key, version and model, and `ran` says whether any round made the
+  call (none is made without a new blocking finding); the pull request section says the findings were
+  verified by it only when one was.
 
 ### The delivered round
 
@@ -538,9 +671,9 @@ The outcome's `adversary` field (`agentKey`, `modelSpec`, `workerModelSpec`, `ro
 `roundsAllowed`, `status`, `reason`, `summary`, bounded `findings`, and when they apply `chunks`, the
 parts the last review's diff was split into, `truncatedFindings`, `modelFallbacks`,
 `versionFallbacks`, `rulings`, `rounds` (per round: the model's label, counts by severity, the blocking
-count, the test result with command and duration, tool steps, what the verifier confirmed and
-downgraded, and what was skipped), `deliveredRound`, `deliveryFallback` and `grounding`, the switches
-in force) carries
+count, the test result with command and duration, how its copy was set up and its offline install, tool steps, what the verifier confirmed and
+downgraded, and what was skipped), `deliveredRound`, `deliveryFallback`, `grounding`, the switches
+in force, and `verifier`, the verifier agent when one is named) carries
 one of these statuses:
 
 | Status | Meaning |
@@ -601,7 +734,8 @@ gain marks as the run goes on:
 | `ruling`, `rulingReason` | A later round's verdict ruled on the finding: `fixed`, `not_fixed` or `withdrawn` |
 | `verified` | A verifier confirmed (`true`) or refuted (`false`) a blocking finding; null when none ran, it failed, or its answer left the finding out |
 | `delivered` | The finding belongs to the round whose tree the run delivered, or was carried into that round still open |
-| `humanActedOn` | A person raised the same path (and the same line, when both name one) in a pull-request review thread that a feedback follow-up of the run's pull request answered |
+| `humanActedOn` | A person raised the same path in a pull-request review thread that a feedback follow-up of the run's pull request answered, on a line within five lines of the finding's (both name a line) |
+| `humanActedOnFile` | File only: the same path was raised in such a thread, but the finding or the thread names no line, so only the file matches. Weaker, and disjoint from `humanActedOn`: a later line match sets `humanActedOn` and clears this mark, so a finding counts in one rate at most |
 
 Recording is best effort: it runs inside the activity, resolves the run from the activity context,
 is idempotent per `(run, execution, finding id)`, truncates and credential-masks the text it stores,
@@ -612,9 +746,12 @@ started, adversary model, worker model, agent and the run's attribution) in the 
 other report rollups, and the quality report (`GET /api/v1/reports/quality`, the **Quality** tab of the
 reports page, and its CSV export) gains an `adversary` section with, per agent and model pair: findings,
 the resolution rate (fixed over ruled), the withdrawn rate (withdrawn over ruled), the unconfirmed rate
-(`verified = false` over verified findings) and the human-acted-on rate (over findings). Days inside the
+(`verified = false` over verified findings) and the human-acted-on rate (over findings), reported twice:
+`humanActedOnRate` (within five lines) and `humanActedOnFileRate` (file only; disjoint from the first). Days inside the
 recompute window are read live from the rows; older days come from the rollups, under the same visibility
-predicate as the other quality figures ([reporting](./reporting.md#quality)).
+predicate as the other quality figures ([reporting](./reporting.md#quality)). A finding's later ruling,
+`delivered` or human mark moves its `updated_at`, and the sweep rebuilds the start day of any run whose
+finding changed since the previous sweep, so a late mark reaches a day outside the recompute window too.
 
 ---
 
@@ -724,9 +861,10 @@ shows the `runTitler` agent the prompt (first 2,000 characters, fenced as data) 
 short title it returns to `RunInput.generatedTitle`. The trigger that derives `RunInput.title` from
 the launch label falls back to that column, so every list, search and summary reads one `title`
 and a label always wins. Where there is no generated title the dashboard falls back to the prompt
-itself. A re-run reuses its request and its title. A template run launched without a label gets a name
-derived from its inputs in the same column (see `docs/concepts.md`); `runTitler` titles agent
-runs only, and never replaces a title already written. The setting
+itself. A re-run reuses its request and its title; one that gets a request of its own (of an
+orchestration's child or of a run started from Slack) is titled afresh. A template run launched
+without a label gets a name derived from its inputs in the same column (see `docs/concepts.md`);
+`runTitler` titles agent runs only, and never replaces a title already written. The setting
 `workflow.generateRunTitles` (default on) switches the model call off, and the agent's model is set
 in the agent library.
 
@@ -751,12 +889,57 @@ does not have. And the two authorise differently: an agent run requires a linked
 mention needs no linked account when the channel's repository-access gate is off. The `channelAssistant`
 agent is on `NON_LAUNCHABLE_AGENT_KEYS` for the same reason.
 
-Launching a library agent against a repository from Slack would be a new feature, not a reuse of
-either path. It needs its own identity (a linked, active user at the agent-run floor regardless of the
-channel's gate), RBAC (repository reach through `validateRunConnection`), budget (whether a channel is
-charged, and how admission refusals reach the thread), and security design (delivery modes, and MCP
-reachable from a channel any workspace member can type into). The agent-run launch path lives in the
-gateway, so the entry point would be too.
+### Starting an agent run from Slack
+
+Slack has two entry points, and both end in the same launch: an in-process call to
+`POST /api/v1/agent-runs` (gateway `lib/slack/agentRunLaunch.ts`), presenting a short-lived access token
+minted for the platform user the Slack account is linked to (`User.slackId`, set by the account-link
+flow in [slack-app-setup.md](./slack-app-setup.md)). `requireAuth` re-reads that user and the repository
+access gate, and the route's launch pipeline applies every check it applies to the dashboard or the CLI:
+repository reach, the approved hosts, launch preflight, the agent, the model allowlist, delivery and its
+push permission, the budget tier, concurrency and the kill switch. The run acts as that user, exactly as
+a dashboard launch does. An unlinked or deactivated Slack user starts nothing. The channel's own repository-access
+mode is not the authority here; the agent-run floor (a linked, active user with repository reach) is.
+
+- **The slash command.** `/auto-swe run <org/repo> <prompt>` launches immediately, with no modal and
+  no confirmation; it names the repository as `org/name` (or its
+  id), among the active git repositories the user can reach; a name that matches none, or more than one,
+  is refused privately. Options go before the prompt: `--agent` (default `implementer`), `--deliver`
+  (default `none`) and `--model`. Text whose first word is neither an option nor a repository reference
+  keeps opening the work-request modal, as `/auto-swe run [description]` always did. The command is
+  acknowledged at once and launched out of band; a refusal is the route's own code and message, sent
+  privately through the command's `response_url`. The launch carries an `Idempotency-Key` derived from
+  the command's Slack `trigger_id` (`slack-command-agent-run:<trigger_id>`), so a command Slack delivers
+  twice within the idempotency window starts one run.
+- **The channel assistant.** Its `launchAgentRun` tool records an intent only, with a strict schema: an
+  agent key, a delivery mode and a repository hint. It has no field for the task. After the turn, fixed
+  code (`proposeChannelAgentRun`) takes the task from the asker's own message, resolves the repository
+  by the channel's binding rules (a hint is honoured only when the message names it), requires a
+  linked, active user who passes the channel's repository-access mode, and posts a confirmation quoting
+  the task with a **Start agent run** button. The button's value is a signed token (15 minutes, Slack
+  signing secret, `lib/slackAgentRunToken.ts`) binding the Slack user, channel, thread, task, repository,
+  agent and delivery mode. Only that person can press it. The click is acknowledged at once, within
+  Slack's three seconds, and launched out of band through the same in-process call, as the clicker,
+  under an `Idempotency-Key` derived from the token, so a second click is told the button was already
+  used; refusals reach the clicker privately through the interaction's `response_url`. The tool is not offered for another person's message (the "Ask auto-swe
+  about this" shortcut).
+
+Either way, a successful launch posts a status message (the asker, the agent, the repository, the
+delivery mode, the start of the prompt and a link to the request). It goes in the channel, or in the
+thread the assistant was asked in, only when that channel is a registered channel (`SlackChannel`,
+active) bound to the repository's owning team or to a team the repository is shared with; anywhere else
+(an unregistered channel, another team's channel, a direct message) it goes to the asker's direct message
+with the bot instead, and the asker is told so privately, so the asker, the repository and the prompt are
+never posted where people outside the repository's teams read. Its `ts` is recorded on the request (`RunInput.slackStatusTs`), with the channel
+and the thread (`slackChannelId`, `slackMessageTs`), so step-failure notices and the merge note thread
+under it, wherever it went. When the run ends, the worker edits the message in place with the final
+status and the draft pull request link or the branch; the generic run-complete notice is not posted for
+such a run. The status is recorded after the launch returns, so a short run can end first: the worker
+reads the record again after it ends the run, and the gateway, after recording it, reads the run and
+makes the same edit itself when the run has already ended (`lib/slackAgentRunStatusText.ts` in shared
+holds the one text both write). Every
+piece of outside text in both messages is escaped, and the worker's edit goes through the Slack writer
+that defuses broadcast mentions.
 
 ---
 
@@ -841,14 +1024,62 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
 
 ## Limitations
 
-- **The adversary's test run installs only the base commit's dependencies.** Setup runs at the base
-  commit, before the change is applied, so a dependency the change adds is not installed, and the
-  test command itself runs with egress `blocked`. A test that needs a new dependency, a service or the
-  network fails there, and that failure becomes a `HIGH` finding unless the adversary withdraws it with
-  a reason. Turn `adversaryRunTests` off for such a repository, or give it a test command that runs
-  offline. A setup failure skips the round's tests (`unavailable`).
-- **Grounding costs time and money.** Each grounded round creates up to two review copies, and the test
-  copy is cloned and set up afresh every round; tools and the verifier are further paid model calls.
+- **A Slack launch reports its start and its end, nothing between.** The status message is edited once,
+  when the run ends; a run waiting on a human or retrying shows "Running" until then. The bot must be
+  in the channel to post it: otherwise the person is told privately, with a link, and the run has no
+  Slack status. The edit is best-effort: when both the gateway and the worker see the ended run it is
+  made twice with the same text, and a Slack failure at that moment leaves "Running".
+- **The status goes to a direct message outside the repository's teams.** Only a registered channel
+  bound to the repository's owning team or a team it is shared with gets the public status message;
+  anywhere else the asker gets it by direct message, and the channel keeps no record of the run.
+  Registration and team are the whole test: everyone in a qualifying channel sees the asker, the
+  repository and the prompt, whether or not they are members of that team.
+- **`/auto-swe run <org/repo> <prompt>` launches at once.** That form of the command starts the run
+  with no modal and no confirmation step; only `/auto-swe run` alone, or with a description that does not
+  start with a repository or an option, still opens the work-request modal it always opened.
+- **A Slack launch takes the defaults the command cannot set.** The slash command sets the agent,
+  delivery and worker model only; the budget tier is `STANDARD`, and base branch, caps, adversary
+  model, egress policy, knowledge bases and callbacks are the launch defaults. The channel assistant's
+  button carries the agent and delivery only. The slash command's `Idempotency-Key` is Slack's
+  `trigger_id`, which is new on every invocation, so typing the command twice starts two runs; only a
+  delivery Slack repeats is folded into the first.
+- **The assistant's button carries the task in its value**, which Slack caps at 2,000 characters, so a
+  request much over about a thousand characters gets no button and is pointed at the dashboard or the
+  slash command. A Slack-launched run is charged to the repository's team like any agent run, never to
+  the channel's assistant budget.
+- **The adversary's test run installs a new dependency only from what setup cached.** Setup runs at
+  the base commit, before the change is applied, and a changed manifest or lockfile is then installed
+  with egress `blocked`, so a package that setup's install did not download stays missing
+  (`deps_missing`), and so does any package of a stack with no offline install (`skipped`; `pip`
+  without a `wheelhouse` directory, Maven without its dependency plugin cached, and Gradle with a
+  changed wrapper among them). A failing run in a `deps_missing` round is a `MEDIUM` finding instead of
+  `HIGH`; a missing package the install did not notice, an install that failed otherwise, a service or
+  the network still fails as a `HIGH` finding unless the adversary withdraws it with a reason.
+  Whether the install meets a cache miss is up to the change: a change that asks for a package no
+  cache holds turns its own failing tests into a `MEDIUM` finding. The run still counts as failing when
+  the delivered round is chosen, and the note says why it was downgraded. Turn
+  `adversaryRunTests` off for such a repository, or give it a test command that runs offline. A setup
+  failure skips the round's tests (`unavailable`).
+- **The setup archive carries only the checkout and the home directory.** What setup wrote elsewhere
+  (a system package, a file under `/usr` or `/opt`) is not carried to a later round, nor is anything
+  setup started (a service) or changed in place without a new change time. A later round on such a
+  repository can fail where the first passed; such a failure is run again on a copy set up afresh,
+  and a pass there drops the archive for the rest of the run, at the cost of one more setup. Once a
+  fresh setup has failed as an extracted copy did, the archive is trusted for the rest of the run, so
+  a later round that differs only through it is not caught. Credential files are left out by name and
+  path; a secret setup wrote under any other name is carried to the later rounds, and only the secrets
+  setup was given (not one it fetched or derived) are redacted from their output.
+- **The setup archive is held on the worker's disk for the length of the activity.** Up to 1 GiB per
+  activity with an archive, in the worker's temp directory, so a worker running several such activities
+  at once needs that much free space for each. A worker that stops mid-activity leaves its archive
+  until a worker restarts on the same disk and removes the ones over 12 hours old.
+- **Grounding costs time and money.** Each grounded round creates up to two review copies, each cloned
+  afresh; the test copy's setup runs once per run, and each later round extracts its archive (up to
+  1 GiB copied into every round) instead, but a round whose archive is too large, unavailable,
+  distrusted or skipped for time sets up its own copy, and the first failure on an extracted copy costs
+  a second, freshly set-up test run. The first round archives whenever a later round may follow, so a
+  run approved at its first review has paid for an archive it never uses. An offline install takes up to 5 more minutes; tools and the verifier are further paid
+  model calls.
   What does not fit the activity's remaining time is skipped and labelled, not queued, but a setup that
   starts with the time it needs can still run longer than the time left for extra work.
 - **The round's tree is read with the agent container's own git binary and repository.** Configuration
@@ -857,8 +1088,10 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
   independently either way.
 - **A round's tree larger than 20 MB as a patch is not kept,** so it can be neither delivered as the best
   round nor copied for tests or tools; that round's tests and tools are skipped as `unavailable`.
-- **The verifier is the same adversary model,** so it can confirm its own mistake; it catches findings
-  it cannot support when asked to, not systematic ones.
+- **The verifier is the adversary's own model unless the pairing names a verifier agent,** so without
+  `adversaryVerifierKey` it can confirm its own mistake; it catches findings it cannot support when
+  asked to, not systematic ones. A verifier agent on a model of the worker's family shares its blind
+  spots, and is noted as such, not refused.
 - **The same-family note is advisory and as good as the family it can find.** A model with no catalog
   `family` is classed by its name, so a routed spec whose vendor segment or model name the heuristic
   does not know is classed by its vendor segment (or, with none, its provider), and two unlisted models of one vendor or behind one gateway read as the same family. The launch form judges by name only; the launch response and the outcome also read the
@@ -875,20 +1108,29 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
   listing (the listing's maximum page size) and drops non-git connections afterwards, so those count
   toward the 500; a caller who can reach more cannot pick the rest in the form, and uses the CLI or the
   API.
-- **The form does not offer a budget tier,** so a dashboard launch is `STANDARD`; a re-run takes
-  `STANDARD` as well.
 - **A pushed branch runs the repository's existing `on: push` CI, with repository secrets, on
   agent-edited code.** Blocking changes under `.github/workflows` and `.github/actions` stops an agent
   adding or rewriting a workflow, not editing what an existing workflow executes (`package.json`
-  scripts, a `Makefile`, test files, a CI shell script, a local action path elsewhere). A repository
-  member with no GitHub write access can therefore get code derived from their prompt run with the
-  repository's secrets, unless the repository's workflows are restricted for pushes from non-protected
-  branches. The platform does not currently require the launcher to hold push permission on the
-  repository when a run delivers (`deliver: branch` or `draft_pr`). `workspace.agentRunAllowWorkflowChanges` narrows this and does
-  not close it. Use `deliver: none` (the default) where that matters, and restrict who may launch.
-- **An agent's MCP connection is checked against the repository's team, not the launcher's.** A
-  member of a team the repository is shared with launches under the repository's owning team, and so
-  uses any MCP connection that team owns, through a text box, with its credentials and reach.
+  scripts, a `Makefile`, test files, a CI shell script, a local action path elsewhere). Delivery needs
+  the launcher's GitHub push permission (section 1), so the code is that of someone who could push it
+  themselves; but the change is the agent's, steered by text in the repository and the prompt, and
+  runs with the secrets before anyone reads it. With `agentRun.requirePushPermission` off, a
+  repository member with no GitHub write access can get code derived from their prompt run there.
+  `workspace.agentRunAllowWorkflowChanges` narrows this and does not close it.
+- **Push permission is GitHub's answer at two moments.** It is asked at launch, before the clone and
+  before the push, not held for the run; GitHub's own role is what is asked, not what the launcher's
+  token may do (a fine-grained token restricted to read still reports its owner's role; the push then
+  uses the run's credential). A repository on a provider other than GitHub, or on a GitHub host with no
+  platform credential and no saved token, cannot be asked and refuses delivery unless the requirement is
+  waived. A service principal is never asked about at all: with `agentRun.principalsMayDeliver` on (the
+  default), its allowlist is the whole authority for delivery. A PR-feedback follow-up is judged as the
+  original run's launcher, not as the reviewer whose comment started it, and MCP reach on a re-run is
+  judged as the person re-running it (a principal cannot re-run).
+- **MCP reach is decided by team membership, not by the connection's own access rules.** A launcher who
+  belongs to the connection's owning team (or a team it is shared with) may use it through a text box,
+  with its credentials and reach; the platform has no per-connection launcher list. A dropped
+  connection is not reported until the run starts: the launch response predicts it from the agent's own
+  connection only, not a plugin's.
 - **Usage of the step in flight at a deadline abort is unrecorded.** Each completed model step is
   debited as it lands, but when the wall-clock deadline or a cancellation aborts a step mid-flight,
   that step's tokens are not recorded, so spend can exceed the ledger by at most one step.
@@ -899,12 +1141,14 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
   The harness then also holds the model credential inside the agent's container. The worker's model
   proxy (`HARNESS_MODEL_PROXY_PORT`, required on the Kubernetes backend) closes both
   ([agents.md, Limitations](./agents.md#11-limitations)).
-- **MCP next to a workspace is an exfiltration channel.** An agent with an MCP connection and a
+- **MCP next to a workspace is still an exfiltration channel.** An agent with an MCP connection and a
   readable repository can send source anywhere that connection reaches, steered by text in the
-  repository. MCP binds per the agent's own configuration; it is not switched off for agent runs. The
-  workspace itself keeps outbound network access under the default `open` egress policy (git and
-  package installs need it); `restricted` and `blocked` lock it down, see
-  [run egress policy](./run-activity.md#run-egress-policy).
+  repository. Binding it narrows the workspace's `open` egress to `restricted` (section 3), which closes
+  the second channel, not this one: the MCP server itself is reached from the worker, under the
+  connection's own network rules. `agentRun.mcpAllowOpenEgress` reopens the workspace's egress, and a
+  `restricted` workspace still reaches its allowlist (git and package hosts); see
+  [run egress policy](./run-activity.md#run-egress-policy). A repository whose setup or tests need open
+  egress fails under `restricted` when its agent binds MCP.
 - **A write-capable agent has `bash` in a container with open egress by default.** The trusted-container
   design protects what is *published* and the push credential; it does not stop the agent doing
   anything it likes inside its own sandbox. Under the `workspace.egressPolicy` setting (`restricted`
@@ -921,14 +1165,20 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
   output) are removed from the copy by the agent's own `git clean -fdX` on a best-effort basis; if that
   fails, the size cap decides.
 - **A delivering run clones the repository twice,** once for the agent and once, at the exact base SHA
-  with full history, for the trusted container.
+  with full history, for the trusted container. The second clone cannot be served from a copy the first
+  one made or from a worker-side mirror without moving the trust boundary or adding infrastructure: the
+  trusted container must start from objects no agent code touched, it also needs its own `origin` and
+  credentialed fetch to push, and a worker-side mirror would need git, disk and the per-host credential
+  handling on every worker backend (Docker and Kubernetes) beside the container clone it would replace.
+  So the delivery container fetches for itself.
+- **The cost estimate for the agent-run template is one typical run.** The system template's single
+  step is priced at a fixed token budget at the implementer's rate. The agent, models, adversary rounds
+  and budget tier are chosen per launch, so a spec-level estimate cannot see them; the run's tier budget
+  is the real cap.
 - **`deliver: none` shows an unverified diff.** It comes from the agent's own container, which the agent
   controls; it is for reading, not for trust, and is labelled so. When git cannot produce it there, the
   outcome carries `diffUnreadable` and the run viewer says the diff could not be read, rather than
   showing an empty diff as "no change".
-- **A run started by an orchestration cannot be re-run.** A re-run is refused with
-  `409 ORCHESTRATION_CHILD_NO_RERUN`, because it would rebuild the payload without the orchestration id
-  and path scopes. The orchestrator starts another run instead; see [orchestrations.md](./orchestrations.md).
 - **Binary and workflow files are refused outright.** There is no per-file override; the only switch is
   `workspace.agentRunAllowWorkflowChanges`, and a refused run publishes nothing, including its
   permitted files.
@@ -958,15 +1208,17 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
   the container is created) with `MODEL_UNPRICED`, naming the model and the model catalog; the run
   viewer explains it. The same refusal applies to any `agent` node in a workflow template and to the engineering steps under an organization cap. With no organization cap the run proceeds and records $0
   (`llm.cost_pricing_known=false`): the token tier budgets still bind, since they count tokens.
-- **There is no Slack entry point.** An agent run is launched from the dashboard, CLI or REST API only;
-  the channel assistant cannot start one and a delegated channel task is a different workflow (§10).
-- **Cost estimates are absent.** The workflow cost estimator has no hint for `runAgentTask`, so an
-  estimate for the system template is empty.
+- **A delegated channel task is not an agent run.** The assistant's `delegateTask` starts a different
+  workflow (§10); only `launchAgentRun`, confirmed by the asker's button, or the slash command starts an
+  agent run from Slack.
 - **The adversary is a model reading attacker-influenced text.** A prompt-injected diff can try to
   argue its way to approval. Approval only shapes the pull request body and the badge, never what may
   be published: the push policy and the security gate are unchanged and run after it.
-- **The adversary sees the task, the worker's text and the diff, not the repository.** It cannot check
-  a claim about code outside the diff, and it runs no tests.
+- **Without grounding, the adversary sees the task, the worker's text and the diff, not the
+  repository.** With `adversaryTools` off it cannot check a claim about code outside the diff, and with
+  `adversaryRunTests` off it has no test result to go on. With them on it reads a review copy and
+  is given the repository's test result, but it still runs nothing itself, and the copy it reads is
+  never set up.
 - **A diff over `agentRun.maxReviewedDiffChars` gets no adversarial review** (`skipped`,
   `diff_too_large`), and a delivering run with one is refused.
 - **A diff over 300,000 characters is judged in parts, by the adversary and by the security gate.** No
@@ -991,12 +1243,13 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
 - **A recorded row that no longer resolves falls back to the current one.** Deactivating or deleting
   the row, or a follow-up whose organization differs from the row's, runs what resolves now, with the
   fallback recorded; the version numbers in `versionFallbacks` do not say which scope each came from.
-- **One record per run row.** The run row holds one record, and a later execution that reuses the
-  workflow id replaces it, so a follow-up of the earlier execution's result cannot reproduce its rows:
-  it detects the mismatch and resolves through the run-start pins, which name GLOBAL versions only. The
-  same holds for the runtimes, which the row's first execution snapshots, and for the plugin versions of
-  an execution whose pin map a later one replaced. A result or pull request from before the execution
-  id was recorded cannot detect the mismatch and reproduces whatever the row holds.
+- **Row records keep eight executions; runtimes and plugin versions keep one.** A follow-up of an
+  execution among the run's last eight reproduces its rows. Older ones, and a result or pull request
+  from before the execution id was recorded (which takes the most recent record), resolve through the
+  run-start pins, which name GLOBAL versions only. The runtimes (`WorkflowRun.agentRuntimes`, which the
+  row's first execution snapshots) and the plugin pin map (`harnessProfileVersions`, which a later
+  execution replaces) are single records read live by the running execution, so a follow-up of any other
+  execution detects the mismatch and resolves them afresh.
 - **Runtimes and plugin versions are reproduced from the original run's pins, not from what ran.** An
   agent with no runtime pinned at the original run's start, or whose snapshot left it out, resolves its
   runtime afresh in the follow-up, and a plugin the original execution never pinned is resolved as at
@@ -1010,9 +1263,11 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
   reason `adversary_error` and the change is delivered unreviewed.
 - **Adversary measurement is a sample, not a verdict.** A rate counts what the adversary reported and
   what the loop did with it; a finding the worker fixed may have been wrong, and a finding nobody
-  raised again may have been right. The human-acted-on mark matches by path (and line) only, so an
-  unrelated thread on the same file counts, and a run's findings are only linked while a feedback
-  follow-up runs on the run's own pull request. A day older than the recompute window keeps the rollup
-  it was built with, so a mark set after that (a late review thread) is not added to it.
+  raised again may have been right. The human-acted-on mark matches by path and a line within five
+  lines, so an unrelated thread near a finding counts, and a finding or thread with no line can only set
+  the weaker file-only mark. A run's findings are only linked while a feedback follow-up runs on the
+  run's own pull request. Rollup rows built before the file-only mark existed read it as zero until the
+  day is rebuilt, and the dirty-day scan rebuilds only days whose findings changed after the previous
+  sweep.
 - **The allowlist is not a data-residency control on its own.** Every listed model receives the
   repository's code; list only providers you are willing to send code to.

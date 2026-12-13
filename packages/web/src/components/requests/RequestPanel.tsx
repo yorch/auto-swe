@@ -301,6 +301,13 @@ export function requestProgress({
   return { fraction: 0, label: `${steps(passed)} completed so far.` };
 }
 
+/**
+ * What an agent re-run keeps and drops: the gateway keeps the stored budget tier only for the
+ * person who made the original request, and takes today's policy and no callback for everyone.
+ */
+const AGENT_RERUN_TERMS =
+  ' at the original budget tier if you made the request (the default tier otherwise), under today’s policy and with no callback';
+
 function AttemptContent({
   run,
   isLatest,
@@ -427,8 +434,8 @@ function AttemptContent({
           <p className="text-sm text-paper-400" id={retryBlockedId}>
             {advice.reason} Instructions to the agent cannot change that.{' '}
             {advice.refusedUpFront
-              ? `Retry runs the request again${run.isAgentRun ? ' at the default budget tier, under today’s policy and with no callback' : ''}, and is refused with the reason while the cause is still there.`
-              : `Retry starts a new attempt${run.isAgentRun ? ' at the default budget tier, under today’s policy and with no callback' : ' as the request was'}, which fails the same way until the cause is fixed.`}
+              ? `Retry runs the request again${run.isAgentRun ? AGENT_RERUN_TERMS : ''}, and is refused with the reason while the cause is still there.`
+              : `Retry starts a new attempt${run.isAgentRun ? AGENT_RERUN_TERMS : ' as the request was'}, which fails the same way until the cause is fixed.`}
             {consequence ? ` ${consequence}` : ''}
           </p>
           {retry.isSuccess && (

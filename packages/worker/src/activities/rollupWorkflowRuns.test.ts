@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   built: [] as Array<{ builtAt: Date | null; day: Date }>,
   createManySizes: [] as number[],
   detectionPageSizes: [] as number[],
+  dirtyAdversaryFindings: [] as Array<{ run: { startedAt: Date } }>,
   dirtyEndedRuns: [] as Array<{
     endedAt: Date;
     id?: string;
@@ -91,7 +92,10 @@ vi.mock('@auto-swe/shared/db', () => {
         return callback(txClient);
       },
       activeWorkflow: { findMany: async () => [] },
-      adversaryFinding: { findMany: async () => [] },
+      adversaryFinding: {
+        findMany: async ({ where }: { where: { updatedAt?: unknown } }) =>
+          where.updatedAt ? mocks.dirtyAdversaryFindings : [],
+      },
       agentTrace: { findMany: async () => mocks.dirtyReviewerTraces },
       pullRequest: { findMany: async () => mocks.dirtyPullRequests },
       rollupBuiltDay: {
@@ -234,6 +238,7 @@ beforeEach(() => {
   mocks.built = [];
   mocks.events = [];
   mocks.dirtyEndedRuns = [];
+  mocks.dirtyAdversaryFindings = [];
   mocks.dirtyFixSteps = [];
   mocks.dirtyHumanSteps = [];
   mocks.dirtyPullRequests = [];
@@ -360,7 +365,7 @@ describe('rollupWorkflowRuns', () => {
     expect(mocks.stateUpdates).toEqual([NOW]);
   });
 
-  it('rebuilds days changed by PR updates, fix steps, reviewer traces, and human resolution', async () => {
+  it('rebuilds days changed by PR updates, fix steps, reviewer traces, human resolution, and adversary finding marks', async () => {
     mocks.recomputeDays = 1;
     mocks.lastSuccessfulStartAt = new Date('2026-10-19T00:00:00.000Z');
     mocks.dirtyPullRequests = [
@@ -373,10 +378,11 @@ describe('rollupWorkflowRuns', () => {
     mocks.dirtyFixSteps = [{ run: { startedAt: new Date(TODAY - 41 * DAY_MS) } }];
     mocks.dirtyReviewerTraces = [{ run: { startedAt: new Date(TODAY - 42 * DAY_MS) } }];
     mocks.dirtyHumanSteps = [{ requestedAt: new Date(TODAY - 43 * DAY_MS) }];
+    mocks.dirtyAdversaryFindings = [{ run: { startedAt: new Date(TODAY - 44 * DAY_MS) } }];
 
     const result = await rollupWorkflowRuns(NOW.toISOString());
 
-    expect(result.days).toBe(5);
+    expect(result.days).toBe(6);
     expect(new Set(mocks.transactionDays.map((day) => day.getTime()))).toEqual(
       new Set([
         TODAY - DAY_MS,
@@ -384,6 +390,7 @@ describe('rollupWorkflowRuns', () => {
         TODAY - 41 * DAY_MS,
         TODAY - 42 * DAY_MS,
         TODAY - 43 * DAY_MS,
+        TODAY - 44 * DAY_MS,
       ])
     );
   });

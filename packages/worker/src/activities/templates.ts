@@ -78,6 +78,10 @@ import {
   snapshotHarnessProfileVersions,
   snapshotSkillRevisions,
 } from '../lib/runPins.js';
+import {
+  readSlackAgentRunStatusBinding,
+  updateSlackAgentRunStatus,
+} from '../lib/slackAgentRunStatus.js';
 import { escapeSlackText } from '../lib/slackEscape.js';
 import {
   notifySlackRunComplete,
@@ -1346,6 +1350,8 @@ export async function finalizeRun(
           payload: true,
           slackChannelId: true,
           slackMessageTs: true,
+          // An agent run started from Slack: the status message the worker edits at the end.
+          slackStatusTs: true,
           ticketIsSynthetic: true,
         },
       },
@@ -1645,7 +1651,15 @@ export async function finalizeRun(
   // redundant completion message into the SAME thread (double-post). For ordinary
   // SWE runs this still fires (gated on the team's `slackNotifySuccess` opt-in).
   const channelTaskPayload = readChannelTaskPayload(run?.workRequest?.payload);
-  if (!channelTaskPayload && notify) {
+  // An agent run started from Slack reports by editing its own status message (below), so the
+  // generic run-complete notice would be a second message in the same thread. Read again now the
+  // run is ended: the gateway records the message after the launch returns, and a short run can
+  // have been read above before it did (the gateway edits it itself when it finds the run ended).
+  const slackStatusBinding = run?.workRequest
+    ? ((await readSlackAgentRunStatusBinding(run.workRequestId)) ?? run.workRequest)
+    : null;
+  const slackStatusMessage = Boolean(slackStatusBinding?.slackStatusTs);
+  if (!channelTaskPayload && !slackStatusMessage && notify) {
     await notifySlackRunComplete({ runId, status: finalStatus });
   }
 
@@ -1664,6 +1678,17 @@ export async function finalizeRun(
     startedAt: run?.startedAt,
     traceCostUsd: channelTraceCostUsd,
   });
+
+  // An agent run started from Slack: edit its status message with the outcome. Best-effort.
+  if (slackStatusMessage) {
+    await updateSlackAgentRunStatus({
+      contextSnapshot,
+      report: notify,
+      status: finalStatus,
+      workRequest: run?.workRequest ? { ...run.workRequest, ...slackStatusBinding } : null,
+      workRequestId: run?.workRequestId,
+    });
+  }
 
   // Best-effort tracker sync on workflow terminal status. The run is already
   // ended: a throw here would retry the activity into the `alreadyEnded` early

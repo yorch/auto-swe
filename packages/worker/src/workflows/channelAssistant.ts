@@ -101,6 +101,15 @@ const { proposeChannelRunPlan } = proxyActivities<
   startToCloseTimeout: T_30S,
 });
 
+// Agent-run proposal: the same shape as the plan proposal (who the person is, which repository, a
+// token signature). It starts nothing; the button the message carries launches through the gateway.
+const { proposeChannelAgentRun } = proxyActivities<
+  Pick<typeof activitiesType, 'proposeChannelAgentRun'>
+>({
+  retry: RETRY_RUN_RECORD,
+  startToCloseTimeout: T_30S,
+});
+
 // Workflow generation: an LLM activity (generate→validate→repair) + a DB write.
 // Generous timeout; one attempt only (the activity has its own internal repair
 // loop, and it is best-effort — it returns null rather than throwing on failure).
@@ -269,7 +278,7 @@ async function runTurn(input: ChannelAssistantTurnInput): Promise<'SUCCESS' | 'F
   //    when we have its ts, otherwise post a fresh message. On error, do the same
   //    with friendly error text (preserving the graceful-fallback behavior).
   try {
-    const { reply, card, delegate, generate, proposeRun, refine, suppressed } =
+    const { reply, card, delegate, generate, launchAgentRun, proposeRun, refine, suppressed } =
       await runChannelAssistantTurn(input);
 
     // Gap H intent gate: a follow-up turn decided the latest message wasn't
@@ -352,6 +361,23 @@ async function runTurn(input: ChannelAssistantTurnInput): Promise<'SUCCESS' | 'F
       const proposal = await proposeChannelRunPlan({
         channelId: input.channelId,
         intent: proposeRun,
+        slackChannelId: input.slackChannelId,
+        threadTs: input.threadTs,
+        userSlackId: input.userSlackId,
+        userText: input.userText,
+      });
+      await deliver(input, placeholderTs, proposal.text, proposal.blocks);
+      return 'SUCCESS';
+    }
+
+    // The agent offered to start an agent run. Fixed code builds the confirmation from the person's
+    // own message (the intent carries no task text); the button only that person can use launches
+    // through the gateway's agent-run route, as them. Nothing starts here. A turn whose result has
+    // no `launchAgentRun` (every turn recorded before the tool existed) never enters this branch.
+    if (launchAgentRun) {
+      const proposal = await proposeChannelAgentRun({
+        channelId: input.channelId,
+        intent: launchAgentRun,
         slackChannelId: input.slackChannelId,
         threadTs: input.threadTs,
         userSlackId: input.userSlackId,

@@ -724,6 +724,7 @@ describe('orchestration routes', () => {
       });
       launcher.push.mockResolvedValueOnce({ ok: true });
       expect(await seam.checkRepo({ id: REPO })).toBeNull();
+      expect(launcher.push.mock.calls.at(-1)?.[1]).toMatchObject({ kind: 'user' });
       // The transaction writes the child; a sibling that arrived meanwhile refuses it.
       await seam.inTransaction(state.tx, { temporalWorkflowId: 'agent-x', workRequestId: 'wr-1' });
       expect(prisma.orchestrationChild.create).toHaveBeenCalledWith({
@@ -3918,7 +3919,7 @@ describe('orchestration routes', () => {
         );
       });
 
-      it('runs a writer without asking GitHub, under the launch guard as the principal', async () => {
+      it('decides a writer by the principal switch, under the launch guard as the principal', async () => {
         const res = await call('POST', `/${ORCH}/children`, token(), {
           intent: writer,
           turnKey: 'turn-1',
@@ -3932,7 +3933,13 @@ describe('orchestration routes', () => {
         });
         expect(input.orchestration.guard).toBeUndefined();
         expect(await input.orchestration.checkRepo({ id: REPO })).toBeNull();
-        expect(launcher.push).not.toHaveBeenCalled();
+        // Asked as a principal (`agentRun.principalsMayDeliver`), never as a GitHub identity.
+        expect(launcher.push.mock.calls.at(-1)?.[1]).toEqual({ kind: 'principal' });
+        launcher.push.mockResolvedValueOnce({ ok: false, reason: 'principals may not deliver' });
+        expect(await input.orchestration.checkRepo({ id: REPO })).toMatchObject({
+          code: 'PUSH_PERMISSION_REQUIRED',
+          message: 'principals may not deliver',
+        });
       });
     });
   });

@@ -47,6 +47,17 @@ vi.mock('../lib/slack.js', async (importOriginal) => ({
   fetchSlackChannelIsPrivate: (...a: unknown[]) => fetchSlackChannelIsPrivateMock(...a),
 }));
 
+const slackAgentRunLaunch = vi.hoisted(() => ({
+  findSlackLaunchRepo: vi.fn(),
+  launchAgentRunAsSlackUser: vi.fn(),
+  postSlackAgentRunStatus: vi.fn(),
+  respondViaResponseUrl: vi.fn(),
+}));
+vi.mock('../lib/slack/agentRunLaunch.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/slack/agentRunLaunch.js')>()),
+  ...slackAgentRunLaunch,
+}));
+
 const startRunPlanMock = vi.hoisted(() => vi.fn());
 vi.mock('../lib/runPlanStart.js', () => ({ startRunPlan: startRunPlanMock }));
 
@@ -667,6 +678,115 @@ describe('POST /api/v1/auth/slack/commands', () => {
     expect(json.text).toContain('ticket-to-merge');
     expect(json.text).toContain('backend-gates');
     expect(json.text).toContain('(default)');
+  });
+
+  it('starts an agent run as the linked user for `run <org/repo> <prompt>`', async () => {
+    const REPO_ID = '00000000-0000-4000-8000-0000000000a1';
+    slackAgentRunLaunch.findSlackLaunchRepo.mockResolvedValueOnce({
+      id: REPO_ID,
+      label: 'acme/api',
+    });
+    slackAgentRunLaunch.launchAgentRunAsSlackUser.mockResolvedValueOnce({
+      deduplicated: false,
+      ok: true,
+      workRequestId: 'wr-1',
+    });
+    slackAgentRunLaunch.postSlackAgentRunStatus.mockResolvedValueOnce(true);
+    const body = `user_id=U1&channel_id=C1&text=${encodeURIComponent('run acme/api fix the flaky test')}`;
+    const { ts, sig } = signRequest(body);
+    const res = await app.inject({
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'x-slack-request-timestamp': ts,
+        'x-slack-signature': sig,
+      },
+      method: 'POST',
+      payload: body,
+      url: '/api/v1/auth/slack/commands',
+    });
+    expect(res.statusCode).toBe(200);
+    expect((res.json() as { text: string }).text).toContain('Starting an agent run on *acme/api*');
+    await vi.waitFor(() => expect(slackAgentRunLaunch.postSlackAgentRunStatus).toHaveBeenCalled());
+    const [, user, launchBody] = slackAgentRunLaunch.launchAgentRunAsSlackUser.mock.calls[0];
+    expect(user).toMatchObject({ id: 'u1' });
+    expect(launchBody).toMatchObject({ prompt: 'fix the flaky test', repoId: REPO_ID });
+  });
+
+  it("keys the launch on Slack's trigger_id and tells the person when the status went to their DM", async () => {
+    const REPO_ID = '00000000-0000-4000-8000-0000000000a1';
+    slackAgentRunLaunch.launchAgentRunAsSlackUser.mockClear();
+    slackAgentRunLaunch.respondViaResponseUrl.mockClear();
+    slackAgentRunLaunch.findSlackLaunchRepo.mockResolvedValueOnce({
+      id: REPO_ID,
+      label: 'acme/api',
+    });
+    slackAgentRunLaunch.launchAgentRunAsSlackUser.mockResolvedValueOnce({
+      deduplicated: false,
+      ok: true,
+      workRequestId: 'wr-2',
+    });
+    slackAgentRunLaunch.postSlackAgentRunStatus.mockResolvedValueOnce('dm');
+    const body =
+      `user_id=U1&channel_id=C1&team_id=T1&trigger_id=123.456.abc` +
+      `&response_url=${encodeURIComponent('https://hooks.slack.com/commands/T1/1/x')}` +
+      `&text=${encodeURIComponent('run acme/api fix the flaky test')}`;
+    const { ts, sig } = signRequest(body);
+    const res = await app.inject({
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'x-slack-request-timestamp': ts,
+        'x-slack-signature': sig,
+      },
+      method: 'POST',
+      payload: body,
+      url: '/api/v1/auth/slack/commands',
+    });
+    expect(res.statusCode).toBe(200);
+    await vi.waitFor(() => expect(slackAgentRunLaunch.respondViaResponseUrl).toHaveBeenCalled());
+    expect(slackAgentRunLaunch.launchAgentRunAsSlackUser.mock.calls[0]?.[3]).toBe(
+      'slack-command-agent-run:123.456.abc'
+    );
+    expect(slackAgentRunLaunch.postSlackAgentRunStatus).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ repoId: REPO_ID, slackChannelId: 'C1', slackTeamId: 'T1' })
+    );
+    expect(slackAgentRunLaunch.respondViaResponseUrl.mock.calls[0]?.[1]).toContain(
+      'direct messages'
+    );
+  });
+
+  it('posts no second status message for a command Slack delivered twice', async () => {
+    const REPO_ID = '00000000-0000-4000-8000-0000000000a1';
+    slackAgentRunLaunch.postSlackAgentRunStatus.mockClear();
+    slackAgentRunLaunch.respondViaResponseUrl.mockClear();
+    slackAgentRunLaunch.findSlackLaunchRepo.mockResolvedValueOnce({
+      id: REPO_ID,
+      label: 'acme/api',
+    });
+    let done: () => void = () => undefined;
+    const settled = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    slackAgentRunLaunch.launchAgentRunAsSlackUser.mockImplementationOnce(async () => {
+      queueMicrotask(done);
+      return { deduplicated: true, ok: true, workRequestId: 'wr-2' };
+    });
+    const body = `user_id=U1&channel_id=C1&trigger_id=123.456.abc&text=${encodeURIComponent('run acme/api fix it')}`;
+    const { ts, sig } = signRequest(body);
+    await app.inject({
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'x-slack-request-timestamp': ts,
+        'x-slack-signature': sig,
+      },
+      method: 'POST',
+      payload: body,
+      url: '/api/v1/auth/slack/commands',
+    });
+    await settled;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(slackAgentRunLaunch.postSlackAgentRunStatus).not.toHaveBeenCalled();
+    expect(slackAgentRunLaunch.respondViaResponseUrl).not.toHaveBeenCalled();
   });
 
   it('returns help for unknown subcommands', async () => {

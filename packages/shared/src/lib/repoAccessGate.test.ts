@@ -20,7 +20,14 @@ vi.mock('@auto-swe/shared/lib/repoAccessProjection', () => ({
   recordRepoPermission: (...a: unknown[]) => recordRepoPermission(...a),
 }));
 
-const { decideRepoLaunch, LAUNCH_REFUSAL_MESSAGE } = await import('./repoAccessGate.js');
+const resolveSettings = vi.fn();
+vi.mock('../config/index.js', () => ({
+  resolveSettings: (...a: unknown[]) => resolveSettings(...a),
+}));
+
+const { decidePushPermission, decideRepoLaunch, LAUNCH_REFUSAL_MESSAGE } = await import(
+  './repoAccessGate.js'
+);
 
 const prisma = {} as PrismaClient;
 const REPO = {
@@ -273,5 +280,136 @@ describe('decideRepoLaunch', () => {
     const warn = vi.fn();
     await decideRepoLaunch(prisma, engineer, REPO, ADVISORY, { warn } as never);
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('decidePushPermission', () => {
+  const user = { kind: 'user' as const, userId: 'user-1' };
+  const ctx = { orgId: 'org-1', teamId: 'team-1' };
+  const decide = (actor: Parameters<typeof decidePushPermission>[1]['actor'] = user) =>
+    decidePushPermission(prisma, { actor, repo: REPO, settingsCtx: ctx });
+
+  beforeEach(() => {
+    resolveSettings.mockResolvedValue({
+      'agentRun.principalsMayDeliver': true,
+      'agentRun.requirePushPermission': true,
+    });
+  });
+
+  it('permits write, and admin, asked with the identity the run acts as', async () => {
+    lookupRepoPermission.mockResolvedValue({ ok: true, permission: 'write' });
+    await expect(decide()).resolves.toEqual({ allowed: true, reason: 'permitted' });
+    expect(lookupPermissionViaUserCredential).toHaveBeenCalledWith(prisma, REPO, 'user-1');
+    expect(lookupRepoPermission).toHaveBeenCalledWith(REPO, 'octocat');
+    expect(resolveSettings).toHaveBeenCalledWith(
+      ['agentRun.requirePushPermission', 'agentRun.principalsMayDeliver'],
+      ctx
+    );
+    lookupRepoPermission.mockResolvedValue({ ok: true, permission: 'admin' });
+    await expect(decide()).resolves.toMatchObject({ allowed: true });
+  });
+
+  it('decides on a saved token when the launcher has one', async () => {
+    lookupPermissionViaUserCredential.mockResolvedValue({ ok: true, permission: 'read' });
+    await expect(decide()).resolves.toMatchObject({
+      allowed: false,
+      refusal: 'insufficient-permission',
+    });
+    expect(lookupRepoPermission).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['read', { ok: true, permission: 'read' }, 'insufficient-permission'],
+    ['none', { ok: true, permission: 'none' }, 'insufficient-permission'],
+    ['an outage', { failure: 'unavailable', ok: false }, 'lookup-unavailable'],
+    ['another host', { failure: 'host-mismatch', ok: false }, 'host-mismatch'],
+  ])('refuses %s', async (_what, lookup, refusal) => {
+    lookupRepoPermission.mockResolvedValue(lookup);
+    const decision = await decide();
+    expect(decision).toMatchObject({ allowed: false, refusal });
+    expect(decision.allowed ? '' : decision.message).toMatch(/deliver/);
+  });
+
+  it('refuses a launcher with no linked GitHub identity', async () => {
+    githubLoginFor.mockResolvedValue(null);
+    await expect(decide()).resolves.toMatchObject({
+      allowed: false,
+      refusal: 'no-github-identity',
+    });
+  });
+
+  it('refuses a run that acts for no person, without asking GitHub', async () => {
+    await expect(decide({ kind: 'none' })).resolves.toMatchObject({
+      allowed: false,
+      refusal: 'no-person',
+    });
+    expect(lookupRepoPermission).not.toHaveBeenCalled();
+  });
+
+  it('lets a service principal deliver while the switch is on, without asking GitHub', async () => {
+    await expect(decide({ kind: 'principal' })).resolves.toEqual({
+      allowed: true,
+      reason: 'principal',
+    });
+    expect(lookupRepoPermission).not.toHaveBeenCalled();
+    expect(lookupPermissionViaUserCredential).not.toHaveBeenCalled();
+  });
+
+  it('refuses a service principal when the switch is off, naming the switch', async () => {
+    resolveSettings.mockResolvedValue({
+      'agentRun.principalsMayDeliver': false,
+      'agentRun.requirePushPermission': true,
+    });
+    const decision = await decide({ kind: 'principal' });
+    expect(decision).toMatchObject({ allowed: false, refusal: 'principal-not-allowed' });
+    expect(decision.allowed ? '' : decision.message).toMatch(/agentRun\.principalsMayDeliver/);
+  });
+
+  it('refuses a service principal when the settings cannot be read', async () => {
+    resolveSettings.mockRejectedValue(new Error('db down'));
+    await expect(decide({ kind: 'principal' })).resolves.toMatchObject({
+      allowed: false,
+      refusal: 'principal-not-allowed',
+    });
+  });
+
+  it('still asks GitHub about a person while principals may deliver', async () => {
+    lookupRepoPermission.mockResolvedValue({ ok: true, permission: 'read' });
+    await expect(decide()).resolves.toMatchObject({
+      allowed: false,
+      refusal: 'insufficient-permission',
+    });
+  });
+
+  it('refuses a repository another provider serves', async () => {
+    await expect(
+      decidePushPermission(prisma, {
+        actor: user,
+        repo: { ...REPO, scmProvider: 'gitlab' },
+        settingsCtx: ctx,
+      })
+    ).resolves.toMatchObject({ allowed: false, refusal: 'host-mismatch' });
+  });
+
+  it('fails closed when the lookup throws', async () => {
+    lookupRepoPermission.mockRejectedValue(new Error('boom'));
+    await expect(decide()).resolves.toMatchObject({
+      allowed: false,
+      refusal: 'lookup-unavailable',
+    });
+  });
+
+  it('lets everything through when an admin waived it, and keeps it when the read fails', async () => {
+    resolveSettings.mockResolvedValue({
+      'agentRun.principalsMayDeliver': false,
+      'agentRun.requirePushPermission': false,
+    });
+    await expect(decide({ kind: 'none' })).resolves.toEqual({ allowed: true, reason: 'waived' });
+    await expect(decide({ kind: 'principal' })).resolves.toEqual({
+      allowed: true,
+      reason: 'waived',
+    });
+    resolveSettings.mockRejectedValue(new Error('db down'));
+    await expect(decide({ kind: 'none' })).resolves.toMatchObject({ allowed: false });
   });
 });

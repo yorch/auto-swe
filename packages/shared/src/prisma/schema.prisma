@@ -2216,6 +2216,11 @@ model RunInput {
   /// per-step failure notifications back to the source conversation). Populated
   /// when the work request was created via the Slack slash command.
   slackChannelId          String?     @map("slack_channel_id")
+  /// An agent run started from Slack (the `/auto-swe run <repo> <prompt>` command or the channel
+  /// assistant's launch button): the `ts` of the status message the gateway posted, which the
+  /// worker edits in place with the run's final status and pull request link. Null for every
+  /// other request, and for a Slack launch whose status message could not be posted.
+  slackStatusTs           String?     @map("slack_status_ts")
   isCrossRepo             Boolean     @default(false) @map("is_cross_repo")
   /// The work branch the launch decided for this run, when it is not `<branchPrefix>/<ticket>`
   /// (a Jira status-change run, whose ticket can have several runs). Null for every other run.
@@ -3029,18 +3034,25 @@ model AdversaryFinding {
   verified           Boolean?
   /// Whether this finding belongs to the round whose tree the run delivered.
   delivered          Boolean     @default(false)
-  /// A person raised the same path (and line, when both are known) in a pull-request review thread
-  /// that a feedback run answered.
+  /// A person raised the same path and a line within a few lines of the finding's in a pull-request
+  /// review thread that a feedback run answered.
   humanActedOn       Boolean     @default(false) @map("human_acted_on")
+  /// A weaker mark: a person raised the same file in a review thread, but the finding or the
+  /// thread names no line, so the two cannot be matched more closely than the path.
+  humanActedOnFile   Boolean     @default(false) @map("human_acted_on_file")
   agentKey           String      @map("agent_key")
   agentVersion       Int?        @map("agent_version")
   adversaryModelSpec String      @map("adversary_model_spec")
   workerModelSpec    String      @map("worker_model_spec")
   createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  /// Moves on every later ruling, `delivered` or human mark, so the rollup sweep can find a run's
+  /// day that changed after it was built.
+  updatedAt          DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
 
   @@unique([runId, temporalRunId, findingId])
   @@index([runId])
   @@index([createdAt])
+  @@index([updatedAt])
   @@map("adversary_findings")
 }
 
@@ -3065,6 +3077,7 @@ model AdversaryFindingDailyRollup {
   verifiedTrue       Int      @map("verified_true")
   verifiedFalse      Int      @map("verified_false")
   humanActedOn       Int      @map("human_acted_on")
+  humanActedOnFile   Int      @default(0) @map("human_acted_on_file")
   delivered          Int
   builtAt            DateTime @default(now()) @map("built_at") @db.Timestamptz
 
@@ -5135,6 +5148,10 @@ model Agent {
   adversaryRunTests  Boolean     @default(false) @map("adversary_run_tests")
   adversaryTools     Boolean     @default(false) @map("adversary_tools")
   adversaryVerify    Boolean     @default(false) @map("adversary_verify")
+  // The agent the verifier pass runs instead of the adversary itself, on its own model: the key
+  // of a launchable agent. Needs `adversaryVerify` and `adversaryKey`; null = the adversary
+  // verifies its own findings.
+  adversaryVerifierKey String?   @map("adversary_verifier_key")
   // Provenance: null = core platform; 'swe-starter' = SWE seed content.
   origin             String?
   isBuiltIn          Boolean     @default(false) @map("is_built_in")

@@ -2188,24 +2188,22 @@ export const orchestrationRoutes: FastifyPluginAsync = async (fastify) => {
             if (!writer) {
               return null;
             }
-            // A service principal holds no GitHub identity, so there is no push permission to ask
-            // about. What authorizes its writer is the launch decision that already ran for this
-            // child (`authorizeAgentRunRepo`: the repository is on its allowlist and its team owns
-            // it or has it shared) and its launch guard; the push policy, the path scopes and the
-            // security gate still apply to the delivery. Push permission is a person's check.
-            if (caller.kind === 'service') {
-              return null;
-            }
-            const denied = (await checkPushPermission(prisma, caller.user.sub, repo)) as {
-              ok: boolean;
-              reason?: string;
-            };
-            if (!denied.ok) {
-              return {
-                code: 'PUSH_PERMISSION_REQUIRED',
-                message: `The launcher needs GitHub push permission to run a writer (${denied.reason})`,
-                status: 409,
-              };
+            // The agent-run delivery decision, so the `agentRun.requirePushPermission` waiver and
+            // the `agentRun.principalsMayDeliver` switch apply to a writer as to any delivering run.
+            // A person needs GitHub push permission, asked live. A service principal holds no GitHub
+            // identity: with the switch on, what authorizes its writer is the launch decision that
+            // already ran for this child (`authorizeAgentRunRepo`: the repository is on its
+            // allowlist and its team owns it or has it shared) and its launch guard; the push policy,
+            // the path scopes and the security gate still apply to the delivery.
+            const push = await checkPushPermission(
+              prisma,
+              caller.kind === 'service'
+                ? { kind: 'principal' }
+                : { kind: 'user', userId: caller.user.sub },
+              repo
+            );
+            if (!push.ok) {
+              return { code: 'PUSH_PERMISSION_REQUIRED', message: push.reason, status: 409 };
             }
             return null;
           },

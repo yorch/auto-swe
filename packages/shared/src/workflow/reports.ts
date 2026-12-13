@@ -247,7 +247,11 @@ export interface QualityAdversaryReport {
     findings: number;
     fixed: number;
     humanActedOn: number;
-    /** Share of findings a person later raised in a pull-request review thread. */
+    /** Findings a person raised in a review thread on the same file where either side names no line. */
+    humanActedOnFile: number;
+    /** Share of findings a person raised on the same file where a line could not be matched. */
+    humanActedOnFileRate: number | null;
+    /** Share of findings a person later raised in a pull-request review thread within a few lines. */
     humanActedOnRate: number | null;
     /** Fixed findings over findings the loop ruled on. */
     resolutionRate: number | null;

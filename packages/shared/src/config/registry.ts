@@ -213,6 +213,42 @@ export const SETTING_DEFINITIONS = {
     unit: 'characters',
     writeAccess: 'admin',
   }),
+  'agentRun.mcpAllowOpenEgress': defineSetting({
+    defaultValue: false,
+    description:
+      "Whether an agent run whose agent binds an MCP connection may keep the `open` network egress policy. Off: such a run's workspace is narrowed to `restricted` (a launch that asked for `open` is narrowed too, and the outcome says so), because an MCP connection next to a readable repository is an exfiltration channel and open egress is a second one. `restricted` and `blocked` are kept as they are either way.",
+    group: 'agentRun',
+    label: 'Allow open egress with MCP',
+    overridableAt: ['TEAM', 'ORGANIZATION'],
+    restartRequired: false,
+    runPinned: false,
+    schema: z.boolean(),
+    writeAccess: 'admin',
+  }),
+  'agentRun.principalsMayDeliver': defineSetting({
+    defaultValue: true,
+    description:
+      'Whether an agent run that acts for a service principal may deliver (deliver: branch or draft_pr). A principal holds no GitHub identity, so its push permission cannot be asked; on, its own launch authorization (the repository on its allowlist, its team owning it or having it shared) is enough, as for an orchestration writer it spawns. Off: such a run is refused with PUSH_PERMISSION_REQUIRED (deliver: none is unaffected). Read only while agentRun.requirePushPermission is on; a settings read that fails refuses the principal.',
+    group: 'agentRun',
+    label: 'Service principals may deliver',
+    overridableAt: ['TEAM', 'ORGANIZATION'],
+    restartRequired: false,
+    runPinned: false,
+    schema: z.boolean(),
+    writeAccess: 'admin',
+  }),
+  'agentRun.requirePushPermission': defineSetting({
+    defaultValue: true,
+    description:
+      "Whether an agent run that delivers (deliver: branch or draft_pr) requires its launcher to hold write, maintain or admin access to the repository on GitHub, checked at launch and again in the worker before the push. A launcher without it, with no linked GitHub identity, a run that acts for nobody, a repository on a host the platform cannot ask, or a lookup that fails is refused with PUSH_PERMISSION_REQUIRED; deliver: none is unaffected. A service principal's run is decided by agentRun.principalsMayDeliver instead. A pushed branch runs the repository's push-triggered CI with its secrets, so turning this off lets a repository member with no GitHub write access get code derived from their prompt run there.",
+    group: 'agentRun',
+    label: 'Require push permission to deliver',
+    overridableAt: ['TEAM', 'ORGANIZATION'],
+    restartRequired: false,
+    runPinned: false,
+    schema: z.boolean(),
+    writeAccess: 'admin',
+  }),
 
   // ── First-party activity events ────────────────────────────────────────────
   // Read by the gateway (the UI-event route) and the daily retention sweep, neither of

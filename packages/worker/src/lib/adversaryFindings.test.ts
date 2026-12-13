@@ -174,30 +174,50 @@ describe('markDeliveredFindings', () => {
 });
 
 describe('markHumanActedOnFindings', () => {
-  it('matches on path, and on line when both name one', async () => {
+  it('sets the line mark within five lines and the file mark when a line is missing', async () => {
     findMany.mockResolvedValue([
-      { id: 'a', line: 10, path: 'src/a.ts' },
-      { id: 'b', line: 99, path: 'src/a.ts' },
-      { id: 'c', line: null, path: 'src/a.ts' },
+      { humanActedOnFile: false, id: 'a', line: 12, path: 'src/a.ts' },
+      { humanActedOnFile: false, id: 'b', line: 99, path: 'src/a.ts' },
+      { humanActedOnFile: false, id: 'c', line: null, path: 'src/a.ts' },
+      { humanActedOnFile: false, id: 'edge', line: 15, path: 'src/a.ts' },
+      { humanActedOnFile: false, id: 'far', line: 16, path: 'src/a.ts' },
     ]);
     await markHumanActedOnFindings({
       runId: 'run-row',
       threads: [{ line: 10, path: 'src/a.ts' }],
     });
     expect(updateMany).toHaveBeenCalledWith({
-      data: { humanActedOn: true },
-      where: { id: { in: ['a', 'c'] } },
+      data: { humanActedOn: true, humanActedOnFile: false },
+      where: { id: { in: ['a', 'edge'] } },
+    });
+    expect(updateMany).toHaveBeenCalledWith({
+      data: { humanActedOnFile: true },
+      where: { id: { in: ['c'] } },
     });
   });
 
-  it('matches on path alone when the thread has no line', async () => {
-    findMany.mockResolvedValue([{ id: 'b', line: 99, path: 'src/a.ts' }]);
+  it('moves a finding with a file mark to the line mark, clearing the file mark', async () => {
+    findMany.mockResolvedValue([{ humanActedOnFile: true, id: 'a', line: 12, path: 'src/a.ts' }]);
+    await markHumanActedOnFindings({
+      runId: 'run-row',
+      threads: [{ line: 11, path: 'src/a.ts' }],
+    });
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(updateMany).toHaveBeenCalledWith({
+      data: { humanActedOn: true, humanActedOnFile: false },
+      where: { id: { in: ['a'] } },
+    });
+  });
+
+  it('sets only the file mark when the thread has no line', async () => {
+    findMany.mockResolvedValue([{ humanActedOnFile: false, id: 'b', line: 99, path: 'src/a.ts' }]);
     await markHumanActedOnFindings({
       runId: 'run-row',
       threads: [{ line: null, path: 'src/a.ts' }],
     });
+    expect(updateMany).toHaveBeenCalledTimes(1);
     expect(updateMany).toHaveBeenCalledWith({
-      data: { humanActedOn: true },
+      data: { humanActedOnFile: true },
       where: { id: { in: ['b'] } },
     });
   });

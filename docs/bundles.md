@@ -50,7 +50,7 @@ content: relabeling or re-versioning a signed bundle invalidates the hash and th
 Schema v1 bundles (which signed only entities and dependencies) are rejected outright. Schema v2,
 v3 and v4 bundles are accepted, each hashing exactly as it was signed. A field a later version added
 is refused in a manifest that declares an earlier one: `plugins` needs v3, and an agent's
-`adversaryKey`, `adversaryRounds`, `adversaryRunTests`, `adversaryTools` or `adversaryVerify` needs v4. The platform and the SDK write the lowest version the
+`adversaryKey`, `adversaryRounds`, `adversaryRunTests`, `adversaryTools`, `adversaryVerify` or `adversaryVerifierKey` needs v4. The platform and the SDK write the lowest version the
 content needs: v4 when some agent carries an adversary pairing field, v3 otherwise, so a bundle with
 no pairing is byte-for-byte, and hash-for-hash, what it was before v4 existed. `entities.plugins` is
 left out of the manifest when empty, so a bundle with no plugins has one spelling and one hash.
@@ -71,6 +71,9 @@ refused (`400`) and nothing is written. A preview names a key that names neither
 The three grounding switches, `adversaryRunTests`, `adversaryTools` and `adversaryVerify`, ride with the
 pairing. An export writes each only when it is on; on install an absent switch leaves the installed agent's
 value as it is and `false` turns it off. A switch that is on needs a key, as rounds do.
+`adversaryVerifierKey`, the agent that makes the verifier call, is written only when set; on install an
+absent field leaves the installed value and `null` clears it. It needs a key and `adversaryVerify`, and is
+checked as the adversary key is.
 
 ### Plugin references
 

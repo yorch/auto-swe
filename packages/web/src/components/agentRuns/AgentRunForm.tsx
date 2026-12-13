@@ -45,6 +45,7 @@ import {
   validateAgentRunForm,
 } from '@/lib/agentRun';
 import { connectionLabel } from '@/lib/connectionDisplay';
+import { BUDGET_TIER_OPTIONS, budgetTierLabel } from '@/lib/govLabels';
 import { groupedRepoOptions } from '@/lib/repoGroups';
 import { launchBudgetReason, VIEW_ONLY_REASON } from '@/lib/repoLaunch';
 import { requestHref } from '@/lib/requestDisplay';
@@ -144,6 +145,7 @@ function ModelsSection({
 
 const EMPTY: AgentRunFormValues = {
   agentKey: '',
+  budgetTier: 'STANDARD',
   deliver: 'none',
   maxSteps: '',
   maxWallClockSeconds: '',
@@ -395,6 +397,7 @@ export function AgentRunForm({
               label: 'Delivery',
               value: DELIVER_OPTIONS.find((option) => option.value === values.deliver)?.label,
             },
+            { label: 'Budget', value: budgetTierLabel(values.budgetTier ?? 'STANDARD') },
             {
               label: 'Network access',
               value: NETWORK_ACCESS_OPTIONS.find(
@@ -602,6 +605,14 @@ export function AgentRunForm({
           values={effective}
         />
       )}
+
+      <Select
+        hint="The run's token ceiling. Standard suits most tasks; a larger tier lets a long task spend more."
+        label="Budget"
+        onChange={(v) => set('budgetTier', BUDGET_TIER_OPTIONS.find((o) => o.value === v)?.value)}
+        options={BUDGET_TIER_OPTIONS}
+        value={values.budgetTier ?? 'STANDARD'}
+      />
 
       <Select
         hint={NETWORK_ACCESS_HINT}

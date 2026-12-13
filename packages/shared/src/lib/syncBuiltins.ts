@@ -1229,6 +1229,7 @@ async function migrateSeededDefaults(
         adversaryRounds: current.adversaryRounds,
         adversaryRunTests: current.adversaryRunTests,
         adversaryTools: current.adversaryTools,
+        adversaryVerifierKey: current.adversaryVerifierKey,
         adversaryVerify: current.adversaryVerify,
         channelId: current.channelId,
         credentialId: current.credentialId,

@@ -122,7 +122,10 @@ export function sameModelFamily(a: string, b: string, catalog?: FamilyCatalog): 
 export function sameFamilyWarning(
   family: string,
   workerSpec: string,
-  adversarySpec: string
+  adversarySpec: string,
+  role: 'adversary' | 'verifier' = 'adversary'
 ): string {
-  return `The adversary (${adversarySpec}) and the agent it checks (${workerSpec}) are both ${family}-family models. A reviewer of the same family tends to share the author's blind spots; pick an adversary from a different family for an independent check.`;
+  return role === 'verifier'
+    ? `The verifier (${adversarySpec}) and the agent whose change it checks (${workerSpec}) are both ${family}-family models. A verifier of the same family tends to share the author's blind spots; pick a verifier from a different family for an independent check.`
+    : `The adversary (${adversarySpec}) and the agent it checks (${workerSpec}) are both ${family}-family models. A reviewer of the same family tends to share the author's blind spots; pick an adversary from a different family for an independent check.`;
 }

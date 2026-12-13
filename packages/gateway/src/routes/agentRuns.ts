@@ -21,7 +21,7 @@ import {
 } from '../lib/agentRunLaunch.js';
 import { sendError } from '../lib/httpErrors.js';
 import { IdempotencyHeaderSchema } from '../lib/idempotency.js';
-import { storedKnowledgeBases } from '../lib/knowledgeBases.js';
+import { storedBudgetTier, storedKnowledgeBases } from '../lib/knowledgeBases.js';
 import { mcpWriteAuditHook, mcpWriteBegin } from '../lib/mcpWriteGuard.js';
 import { isOrgMember } from '../lib/orgAccess.js';
 import { asPlatformAdmin } from '../lib/platformAdminScope.js';
@@ -367,7 +367,10 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
           connectionId: true,
           description: true,
           payload: true,
+          requestedById: true,
           requestPayload: true,
+          slackChannelId: true,
+          slackStatusTs: true,
           templateId: true,
         },
         where: { id: request.params.workRequestId },
@@ -388,17 +391,12 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
         return error(reply, 404, 'AGENT_RUN_NOT_FOUND', 'Agent run not found');
       }
       const p = parsed.data;
-      // A child of an orchestration carries its orchestration id and path scopes in the payload;
-      // a re-run rebuilds the payload field by field and would drop both, becoming an unscoped
-      // direct run that skips the writer push-permission check.
-      if (p.orchestrationId !== undefined) {
-        return error(
-          reply,
-          409,
-          'ORCHESTRATION_CHILD_NO_RERUN',
-          'A run started by an orchestration cannot be re-run; ask its orchestrator to start another'
-        );
-      }
+      // A child of an orchestration re-runs as a standalone run of the person re-running it:
+      // the payload below is rebuilt without the orchestration id and path scopes, and the launch
+      // applies every check a fresh launch does, including the repository and push checks. It
+      // gets its own work request (the child's belongs to the orchestration).
+      const fromOrchestration = p.orchestrationId ?? p.rerunOfOrchestrationId;
+      const slackBound = Boolean(prev.slackStatusTs || prev.slackChannelId);
       const prompt = request.body?.instructions
         ? `${prev.description}\n\nAdditional instructions for this attempt:\n${request.body.instructions}`
         : prev.description;
@@ -416,9 +414,10 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
         agent: p.agentRef,
         // The original's base: a re-run of a fix for release/1.4 is still a fix for it.
         ...(p.baseBranch ? { baseBranch: p.baseBranch } : {}),
-        // A re-run takes the default tier: the original's is on its ledger row and
-        // a re-run is a fresh spend decision by whoever re-runs it.
-        budgetTier: 'STANDARD',
+        // The original's tier, as stored with its request, only for the person who chose it: the
+        // request's own requester. Anyone else re-runs at STANDARD and asks for more by launching.
+        budgetTier:
+          prev.requestedById === user.sub ? storedBudgetTier(prev.requestPayload) : 'STANDARD',
         caller: { kind: 'user', user },
         deliver: p.deliver,
         // The stricter of the original's and the policy configured now (see `egressPolicyIsRerun`).
@@ -432,7 +431,14 @@ export const agentRunRoutes: FastifyPluginAsync = async (fastify) => {
         ...(storedKnowledgeBases(prev.requestPayload)
           ? { knowledgeBases: storedKnowledgeBases(prev.requestPayload) }
           : {}),
-        workRequestId: request.params.workRequestId,
+        ...(fromOrchestration ? { rerunOfOrchestrationId: fromOrchestration } : {}),
+        // An orchestration's child has no request of its own to reuse: the re-run gets a new one.
+        // So does a run started from Slack: its request carries the Slack status message and
+        // thread, which belong to that run alone; a re-run reusing it would edit the original's
+        // message and post its notices in the original's thread.
+        ...(p.orchestrationId || slackBound
+          ? { rerunOfWorkRequestId: request.params.workRequestId }
+          : { workRequestId: request.params.workRequestId }),
       });
     }
   );

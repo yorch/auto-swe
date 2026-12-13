@@ -105,9 +105,10 @@ the workflow delivers it as the reply's blocks with the card's text as the notif
   button carries no action: clicking it only opens the URL, and the gateway acknowledges the click
   (`card_link_*`) for linked and unlinked users alike.
 - **An action intent wins.** A card posted in the same turn as `delegateTask`, `generateWorkflow`,
-  `refineWorkflow` or `proposeRun` is dropped, because the workflow answers those with its own text.
-  When intents co-fire, the more specific one wins: `generateWorkflow`, then `refineWorkflow`, then
-  `proposeRun` (a plan that waits for a human), then `delegateTask` (a task that starts at once).
+  `refineWorkflow`, `proposeRun` or `launchAgentRun` is dropped, because the workflow answers those with
+  its own text. When intents co-fire, the more specific one wins: `generateWorkflow`, then
+  `refineWorkflow`, then `proposeRun` (a plan that waits for a human), then `launchAgentRun` (an agent
+  run that waits for a human), then `delegateTask` (a task that starts at once).
 - **The ambient digest and a reactive interjection can post one too.** Each turn gets the same tool
   (`lib/channelCard.ts`) and the same validation. An accepted card is posted at channel root with
   its text as the fallback. An explicit `SKIP` wins over a card (and an interjection that skips
@@ -138,8 +139,24 @@ code does the rest:
   "Generating your plan…" and the thread gets a **Review plan** button linking to the dashboard's
   `/start?mode=plan&job=<jobId>`. The token is consumed when generation starts (a second click is told
   it was already used).
-- **Slack never approves a plan or launches a run.** Approval is a dashboard action, and a plan opened
-  from Slack is approved there like any other.
+- **Slack never approves a plan or launches a planned run.** Approval is a dashboard action, and a
+  plan opened from Slack is approved there like any other. The one run Slack launches is an agent run
+  (below), through the same launch route as the dashboard.
+
+**Agent-run proposals.** The `launchAgentRun` tool lets the assistant offer to start an
+[agent run](./agent-runs.md#starting-an-agent-run-from-slack): one library agent working on the
+request in a repository, optionally pushing a branch or opening a draft pull request. Like `proposeRun`
+it only records an intent, its schema is strict (an agent key, a delivery mode, a repository hint) and
+it has no field for the task. After the turn, `proposeChannelAgentRun` takes the task from the asker's
+own message, resolves the repository by the same binding rules, requires a linked, active user who
+passes the channel's repository-access mode, and posts a confirmation quoting the task with a **Start
+agent run** button (`agent_run_launch`, a signed 15-minute token only the asker can use). The click is
+acknowledged at once and the run launched after the acknowledgement, through `POST /api/v1/agent-runs`
+as the clicker, so every agent-run launch check applies; a refusal is told to the clicker privately. The
+status message, which the worker edits with the outcome and pull request link, goes in the thread when
+the channel is registered to the repository's owning team or a team the repository is shared with, and
+to the clicker's direct message with the bot otherwise, so the task and the repository name are not
+posted where people outside those teams read. It is not offered for another person's message.
 
 **Injection scanning.** Channel input is scanned advisorily and surfaces as a `CHANNEL_SUSPICIOUS`
 security event in `/admin/security`.
@@ -429,11 +446,12 @@ the per-channel Temporal Schedule is created, retimed, or torn down to match the
 |---|---|
 | Install | `GET /api/v1/auth/slack/install[/callback]` → `oauth.v2.access` → an encrypted per-workspace bot token. The bot token is the only per-workspace secret; the signing secret and OAuth credentials stay singleton. "Add to Slack" lives on `/admin/integrations` |
 | App Home | `app_home_opened` → `publishAppHome` → `views.publish` renders a Block Kit front door (`buildAppHomeView` is pure and unit-tested) |
-| Slash | `/auto-swe` — workflow list/show and a run modal |
+| Slash | `/auto-swe` — workflow list/show, a run modal, and `/auto-swe run <org/repo> <prompt>`, which starts an [agent run](./agent-runs.md#starting-an-agent-run-from-slack) as the linked user |
 | Run-complete notice | When a team has `slackNotifySuccess` on, a finished run posts a card: the ticket and template, status, duration, cost and an "Open run" link button to the dashboard. Fixed code builds it from the run row (`lib/runCompleteCard.ts`, through the same validator as the assistant's cards, so the link may only point at the dashboard host). If the card cannot be built, the notice is the one-line text it was before |
 | Step-failure and PR-ready notices | A failed step posts a card with the step, the attempt, the error in a code block and an "Open run" button; a ready pull request posts a card with an "Open PR" button. Fixed code builds both (`lib/noticeCards.ts`, same validator). The PR button may point only at the dashboard or an approved repository host, so a pull request on an unlisted host keeps the plain line with its link. A card that cannot be built leaves the one-line text it was before |
 | Task report | A channel task's final in-thread report is a card: a headline, the result text, status, duration and cost, and an "Open run" button (`lib/taskResultCard.ts`). The result is model prose and a card escapes its text, so link syntax in it shows literally (a bare URL still links). If the card cannot be built, the report is the plain text it was before |
 | Plan proposal | A confirmation quoting the person's request with a **Generate plan** button (`run_plan_generate`) that only that person can use, then a **Review plan** link to the dashboard (`lib/channelRunPlanProposal.ts`, gateway `lib/slack/runPlanActions.ts`). It starts generation and never approves |
+| Agent-run proposal | A confirmation quoting the person's request with a **Start agent run** button (`agent_run_launch`) that only that person can use, then a status message the worker edits with the outcome (`lib/channelAgentRunProposal.ts`, gateway `lib/slack/agentRunActions.ts`) |
 | Shortcuts | A global "Run a workflow" picker, and a message shortcut "Ask auto-swe about this" that starts a turn on the message with no account link required |
 
 **Escaping.** Slack reads `<…>` as markup, so `<!channel>` broadcasts, `<@U…>` mentions a person and
@@ -468,6 +486,10 @@ sustained use. No code closes this — it needs an install, a pilot channel, and
 the proactivity features especially (ambient digests, reactive interjection, org-wide flagging) as
 unproven on real traffic, and turn them on one channel at a time.
 
+- **An agent run started from the thread is not on the channel's budget.** It is charged to the
+  repository's team like any agent run, and its button carries the task in a value Slack caps at 2,000
+  characters, so a long request gets no button; see the Slack bullets in
+  [agent-runs.md's limitations](./agent-runs.md#limitations).
 - **The budget cap is bounded, not exact.** See §7 — the hold prices a *nominal* turn envelope
   against the bound model, so a turn with an unusually long prompt or reply overshoots by the
   difference, and the aggregate overshoot still scales with how many calls the remaining headroom
@@ -485,12 +507,15 @@ unproven on real traffic, and turn them on one channel at a time.
   Someone who talks to the assistant in Slack but is not on that team does not see the run in
   `/runs`. A run whose channel row has since been deleted loses the link and is visible to platform
   ADMINs only.
-- **Slack cannot launch a library agent against a repository.** The assistant answers, delegates a
-  task, generates a workflow, or proposes a plan; it has no route to an agent run. A proposed
-  output-only plan names a library agent, but it runs only after the person approves it in the
-  dashboard, as a planned run and not an agent run. Launching an agent from Slack is a new feature
-  with its own identity, RBAC, budget and security design (see
-  [agent-runs.md §10](./agent-runs.md#10-relation-to-the-channel-assistant)).
+- **An agent run starts only from its button, and only as the asker.** The assistant offers an agent
+  run (`launchAgentRun`); it never starts one in the turn, and the button launches as the linked user
+  who asked, through the same route and checks as the dashboard. A proposed output-only plan that
+  names a library agent is still a planned run, approved in the dashboard.
+- **The status message is private outside the repository's teams.** In a channel that is not
+  registered, or is registered to a team that neither owns the repository nor has it shared, the
+  status and its final edit go to the asker's direct message with the bot, and the thread gets no
+  record of the run. Registration is the only test: a registered channel of the right team shows the
+  task and the repository to everyone in it, members of that team or not.
 - **A plan proposal quotes the whole goal or none of it.** A request too long for one button value and
   one message section (about 1,000 characters once signed and escaped) gets a pointer to the dashboard,
   never a trimmed goal. The goal text travels in the button value, which is the text already quoted.

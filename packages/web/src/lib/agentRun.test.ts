@@ -287,6 +287,18 @@ describe('parseAgentRunOutcome', () => {
     expect(parseAgentRunOutcome(null)).toBeNull();
     expect(parseAgentRunOutcome('x')).toBeNull();
   });
+
+  it('reads what became of the MCP connection, ignoring anything else', () => {
+    expect(parseAgentRunOutcome({ mcp: 'dropped_unreachable' })).toMatchObject({
+      mcp: 'dropped_unreachable',
+      mcpEgressRestricted: false,
+    });
+    expect(parseAgentRunOutcome({ mcp: 'bound', mcpEgress: 'restricted' })).toMatchObject({
+      mcp: 'bound',
+      mcpEgressRestricted: true,
+    });
+    expect(parseAgentRunOutcome({ mcp: 'bogus' })).toMatchObject({ mcp: null });
+  });
 });
 
 describe('classifyAgentRunFailure', () => {
@@ -303,6 +315,7 @@ describe('classifyAgentRunFailure', () => {
     'AGENT_RUNS_DISABLED',
     'BUDGET_EXCEEDED',
     'MODEL_UNPRICED',
+    'PUSH_PERMISSION_REQUIRED',
   ])('recognises the %s type the interpreter records', (code) => {
     expect(classifyAgentRunFailure(`${code}: whatever the message says`)?.code).toBe(code);
   });
@@ -320,5 +333,13 @@ describe('classifyAgentRunFailure', () => {
     expect(classifyAgentRunFailure('socket hang up')).toBeNull();
     expect(classifyAgentRunFailure('SOMETHING_ELSE: x')).toBeNull();
     expect(classifyAgentRunFailure(null)).toBeNull();
+  });
+});
+
+describe('buildLaunchBody budget tier', () => {
+  it('sends a tier above STANDARD and leaves the default out', () => {
+    expect(buildLaunchBody({ ...OK, budgetTier: 'LARGE' })).toMatchObject({ budgetTier: 'LARGE' });
+    expect(buildLaunchBody({ ...OK, budgetTier: 'STANDARD' })).not.toHaveProperty('budgetTier');
+    expect(buildLaunchBody(OK)).not.toHaveProperty('budgetTier');
   });
 });

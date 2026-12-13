@@ -2365,6 +2365,54 @@ describe('agent adversary pairing', () => {
     await app.close();
   });
 
+  it('stores a verifier agent with verification on, and checks it names an active agent', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findFirst.mockImplementation(async ({ where }: { where: { key?: string } }) =>
+      where.key === 'reviewer' || where.key === 'securityReviewer' ? { id: 'x' } : null
+    );
+    mockPrisma.agent.create.mockResolvedValue({ id: 'new-1', version: 1 });
+    const res = await create(app, {
+      adversaryKey: 'reviewer',
+      adversaryVerifierKey: 'securityReviewer',
+      adversaryVerify: true,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(mockPrisma.agent.create.mock.calls[0]?.[0].data).toMatchObject({
+      adversaryVerifierKey: 'securityReviewer',
+      adversaryVerify: true,
+    });
+    const missing = await create(app, {
+      adversaryKey: 'reviewer',
+      adversaryVerifierKey: 'nobody',
+      adversaryVerify: true,
+    });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().error.code).toBe('ADVERSARY_NOT_FOUND');
+    await app.close();
+  });
+
+  it('refuses a verifier agent without verification or without an adversary', async () => {
+    const { app, mockPrisma } = await buildAdminApp();
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: 'x' });
+    const noVerify = await create(app, {
+      adversaryKey: 'reviewer',
+      adversaryVerifierKey: 'reviewer',
+    });
+    expect(noVerify.statusCode).toBe(400);
+    expect(noVerify.json().error.code).toBe('ADVERSARY_VERIFIER_WITHOUT_VERIFY');
+    const noKey = await create(app, { adversaryVerifierKey: 'reviewer', adversaryVerify: true });
+    expect(noKey.statusCode).toBe(400);
+    expect(noKey.json().error.code).toBe('ADVERSARY_VERIFIER_WITHOUT_KEY');
+    const notLaunchable = await create(app, {
+      adversaryKey: 'reviewer',
+      adversaryVerifierKey: 'securityReview',
+      adversaryVerify: true,
+    });
+    expect(notLaunchable.json().error.code).toBe('ADVERSARY_NOT_LAUNCHABLE');
+    expect(mockPrisma.agent.create).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it('refuses rounds without a key', async () => {
     const { app, mockPrisma } = await buildAdminApp();
     mockPrisma.agent.findFirst.mockResolvedValue(null);
@@ -2483,6 +2531,7 @@ describe('agent adversary pairing', () => {
       app.inject({ body, headers: AUTH, method: 'PUT', url });
     expect((await edit({ adversaryKey: 'reviewer', adversaryRounds: 2 })).statusCode).toBe(200);
     expect((await edit({ adversaryRounds: 3 })).statusCode).toBe(403);
+    expect((await edit({ adversaryVerifierKey: 'reviewer' })).statusCode).toBe(403);
     const created = await app.inject({
       body: {
         adversaryKey: 'reviewer',

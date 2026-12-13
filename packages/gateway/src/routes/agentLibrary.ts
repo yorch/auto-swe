@@ -107,6 +107,14 @@ const AgentBaseFields = {
   // The pairing's opt-in grounding; ADMIN-only and each needs adversaryKey (adversarySaveError).
   adversaryRunTests: z.boolean().optional(),
   adversaryTools: z.boolean().optional(),
+  // The agent the verifier pass runs; ADMIN-only, needs adversaryKey and adversaryVerify.
+  adversaryVerifierKey: z
+    .string()
+    .min(1)
+    .max(100)
+    .regex(/^[A-Za-z0-9_.-]+$/, 'invalid key')
+    .nullable()
+    .optional(),
   adversaryVerify: z.boolean().optional(),
   credentialId: z.string().uuid().nullable().optional(),
   description: z.string().max(2_000).nullable().optional(),
@@ -169,6 +177,7 @@ async function adversaryChangeForbidden(
     adversaryRunTests?: boolean;
     adversaryTools?: boolean;
     adversaryVerify?: boolean;
+    adversaryVerifierKey?: string | null;
   },
   current: {
     adversaryKey: string | null;
@@ -176,6 +185,7 @@ async function adversaryChangeForbidden(
     adversaryRunTests?: boolean;
     adversaryTools?: boolean;
     adversaryVerify?: boolean;
+    adversaryVerifierKey?: string | null;
   } | null
 ): Promise<boolean> {
   const flagChanged = (flag: 'adversaryRunTests' | 'adversaryTools' | 'adversaryVerify') =>
@@ -187,7 +197,9 @@ async function adversaryChangeForbidden(
       requested.adversaryRounds !== (current?.adversaryRounds ?? null)) ||
     flagChanged('adversaryRunTests') ||
     flagChanged('adversaryTools') ||
-    flagChanged('adversaryVerify');
+    flagChanged('adversaryVerify') ||
+    (requested.adversaryVerifierKey !== undefined &&
+      requested.adversaryVerifierKey !== (current?.adversaryVerifierKey ?? null));
   return changes && !(await can(request, 'platform.agents.runtime.set')).allowed;
 }
 
@@ -226,6 +238,7 @@ function adversaryEditError(
     adversaryRunTests?: boolean;
     adversaryTools?: boolean;
     adversaryVerify?: boolean;
+    adversaryVerifierKey?: string | null;
   }
 ) {
   return adversarySaveError(
@@ -236,6 +249,10 @@ function adversaryEditError(
         body.adversaryRounds === undefined ? current.adversaryRounds : body.adversaryRounds,
       adversaryRunTests: body.adversaryRunTests ?? current.adversaryRunTests,
       adversaryTools: body.adversaryTools ?? current.adversaryTools,
+      adversaryVerifierKey:
+        body.adversaryVerifierKey === undefined
+          ? current.adversaryVerifierKey
+          : body.adversaryVerifierKey,
       adversaryVerify: body.adversaryVerify ?? current.adversaryVerify,
     },
     {
@@ -246,7 +263,9 @@ function adversaryEditError(
       teamId: current.teamId,
       workflowTemplateId: current.workflowTemplateId,
     },
-    body.adversaryKey !== undefined && body.adversaryKey !== current.adversaryKey
+    body.adversaryKey !== undefined && body.adversaryKey !== current.adversaryKey,
+    body.adversaryVerifierKey !== undefined &&
+      body.adversaryVerifierKey !== current.adversaryVerifierKey
   );
 }
 
@@ -490,6 +509,7 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           adversaryRounds: body.adversaryRounds ?? null,
           adversaryRunTests: body.adversaryRunTests,
           adversaryTools: body.adversaryTools,
+          adversaryVerifierKey: body.adversaryVerifierKey ?? null,
           adversaryVerify: body.adversaryVerify,
         },
         {
@@ -500,7 +520,8 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           teamId: body.teamId,
           workflowTemplateId: body.workflowTemplateId,
         },
-        body.adversaryKey !== undefined
+        body.adversaryKey !== undefined,
+        body.adversaryVerifierKey !== undefined
       );
       if (adversaryError) {
         return sendError(reply, 400, adversaryError.code, adversaryError.message);
@@ -673,6 +694,7 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           adversaryRounds: agent.adversaryRounds ?? null,
           adversaryRunTests: agent.adversaryRunTests,
           adversaryTools: agent.adversaryTools,
+          adversaryVerifierKey: agent.adversaryVerifierKey ?? null,
           adversaryVerify: agent.adversaryVerify,
           harnessProfiles: agent.harnessProfiles,
           isActive: agent.isActive,
@@ -686,6 +708,7 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           adversaryRounds: current.adversaryRounds ?? null,
           adversaryRunTests: current.adversaryRunTests,
           adversaryTools: current.adversaryTools,
+          adversaryVerifierKey: current.adversaryVerifierKey ?? null,
           adversaryVerify: current.adversaryVerify,
           harnessProfiles: current.harnessProfiles,
           isActive: wasActive,
@@ -840,10 +863,12 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           adversaryRounds: request.body.adversaryRounds ?? null,
           adversaryRunTests: request.body.adversaryRunTests,
           adversaryTools: request.body.adversaryTools,
+          adversaryVerifierKey: request.body.adversaryVerifierKey ?? null,
           adversaryVerify: request.body.adversaryVerify,
         },
         { key: request.body.key, scope: 'TEAM', teamId: request.params.id },
-        request.body.adversaryKey !== undefined
+        request.body.adversaryKey !== undefined,
+        request.body.adversaryVerifierKey !== undefined
       );
       if (adversaryError) {
         return sendError(reply, 400, adversaryError.code, adversaryError.message);
@@ -1064,6 +1089,7 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           adversaryRounds: agent.adversaryRounds ?? null,
           adversaryRunTests: agent.adversaryRunTests,
           adversaryTools: agent.adversaryTools,
+          adversaryVerifierKey: agent.adversaryVerifierKey ?? null,
           adversaryVerify: agent.adversaryVerify,
           harnessProfiles: agent.harnessProfiles,
           isActive: agent.isActive,
@@ -1077,6 +1103,7 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           adversaryRounds: current.adversaryRounds ?? null,
           adversaryRunTests: current.adversaryRunTests,
           adversaryTools: current.adversaryTools,
+          adversaryVerifierKey: current.adversaryVerifierKey ?? null,
           adversaryVerify: current.adversaryVerify,
           harnessProfiles: current.harnessProfiles,
           isActive: wasActive,

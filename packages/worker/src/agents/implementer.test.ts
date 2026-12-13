@@ -395,6 +395,7 @@ describe('buildImplementerForActivity', () => {
     vi.mocked(resolveAgentMcpBinding).mockResolvedValueOnce({
       connectionId: 'c1',
       kind: 'refused',
+      reason: 'refused',
     });
     expect(await resolveImplementerMcpTarget('ciFixer', ctx)).toBeNull();
     expect(resolveAgentMcpUrl).not.toHaveBeenCalled();

@@ -469,6 +469,23 @@ describe('the production registry', () => {
     expect(result.unpriced).toEqual([]);
   });
 
+  it('prices the agent-run system template step, which is internal to the palette', () => {
+    expect(getStepMetadata('runAgentTask').costHint?.role).toBeDefined();
+    const result = estimateSpecCost(
+      spec({
+        entry: 'run',
+        nodes: {
+          run: { next: 't', step: 'runAgentTask', type: 'step' },
+          t: { status: 'SUCCESS', type: 'terminate' },
+        },
+      }),
+      { stepLookup: productionLookup }
+    );
+    expect(result.totalUsd).toBeGreaterThan(0);
+    expect(result.perStep.map((s) => s.step)).toEqual(['runAgentTask']);
+    expect(result.unpriced).toEqual([]);
+  });
+
   it('puts every registered costHint role in the pricing table', () => {
     // A role with no entry in DEFAULT_ROLE_PRICING prices at zero silently.
     for (const meta of listAllSteps()) {

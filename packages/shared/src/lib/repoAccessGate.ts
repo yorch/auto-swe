@@ -260,7 +260,7 @@ export async function decideRepoLaunch(
 /** Null when the launch is permitted; otherwise why it is not. */
 async function launchRefusal(
   prisma: PrismaClient,
-  user: AccessActor,
+  user: Pick<AccessActor, 'sub'>,
   repo: PermissionRepo & { id: string },
   runIdentity: RunIdentity
 ): Promise<LaunchRefusal | null> {
@@ -321,4 +321,111 @@ async function launchRefusal(
   // Starting a run means pushing a branch and opening a pull request, so read
   // access is not enough.
   return permissionMeets(lookup.permission, 'write') ? null : 'insufficient-permission';
+}
+
+/** The refusal code an agent run's delivery answers with when its launcher may not push. */
+export const PUSH_PERMISSION_REQUIRED = 'PUSH_PERMISSION_REQUIRED';
+
+/**
+ * Who a delivering agent run is judged as: the person it acts for, a service principal (which
+ * holds no GitHub identity, so `agentRun.principalsMayDeliver` decides), or nobody (a run with no
+ * recorded launcher).
+ */
+export type PushPermissionActor =
+  | { kind: 'user'; userId: string }
+  | { kind: 'principal' }
+  | { kind: 'none' };
+
+/**
+ * Why a delivering agent run may not push: a launch refusal, no person or principal to ask about,
+ * or a principal while `agentRun.principalsMayDeliver` is off.
+ */
+export type PushPermissionRefusal = LaunchRefusal | 'no-person' | 'principal-not-allowed';
+
+export type PushPermissionDecision =
+  | { allowed: true; reason: 'waived' | 'permitted' | 'principal' }
+  | { allowed: false; refusal: PushPermissionRefusal; message: string };
+
+const PUSH_REFUSAL_MESSAGE: Record<PushPermissionRefusal, string> = {
+  'host-mismatch':
+    "Delivering an agent run needs the launcher's push permission on the repository, and the platform cannot ask this repository's host for it. Use deliver: none, or an admin can waive the requirement with agentRun.requirePushPermission.",
+  'insufficient-permission':
+    'Delivering an agent run needs write, maintain or admin access to the repository on GitHub, and GitHub reports that the launcher does not have it. Use deliver: none.',
+  'lookup-unavailable':
+    "The launcher's push permission on the repository could not be confirmed right now, so the run will not deliver. Try again shortly, or use deliver: none.",
+  'no-github-identity':
+    'Delivering an agent run needs push permission on the repository, and the launcher has no linked GitHub identity to check. Link a GitHub account (or save a token for the repository), or use deliver: none.',
+  'no-person':
+    'Delivering an agent run needs the push permission of the person it acts for, and this run acts for no person and no service principal (no recorded launcher). Use deliver: none, or an admin can waive the requirement with agentRun.requirePushPermission.',
+  'principal-not-allowed':
+    "A service principal holds no GitHub identity, so its agent runs deliver only while agentRun.principalsMayDeliver is on for the repository's team, and it is off (or could not be read). Use deliver: none, or an admin can turn the setting on.",
+  'user-credential-rejected':
+    'GitHub rejected the token saved for this repository, or it cannot see the repository, so push permission cannot be confirmed. Replace or remove it on the Connections page, or use deliver: none.',
+};
+
+/**
+ * May a delivering agent run (`deliver: branch` or `draft_pr`) push for `actor`?
+ *
+ * A pushed branch runs the repository's push-triggered CI, with its secrets, on code derived from
+ * the launcher's prompt, so delivery needs the launcher to hold write (maintain, admin) access on
+ * GitHub, asked live with the identity the run acts as. Unlike {@link decideRepoLaunch} this does
+ * not follow `repoAccess.mode` and has no platform-ADMIN bypass: the question is GitHub's, and the
+ * one waiver is the ADMIN-only `agentRun.requirePushPermission` setting, read at the repository's
+ * team and organization. The gateway asks it at launch and the worker again before the push.
+ *
+ * A service principal has no GitHub identity to ask about; what authorizes it is its own launch
+ * decision (the repository on its allowlist, its team owning it or having it shared), and
+ * `agentRun.principalsMayDeliver` (ADMIN-only, on by default) says whether that is enough to
+ * deliver.
+ *
+ * **Fails closed**: no person or principal, no linked identity, a host the platform cannot ask and
+ * a lookup that fails all refuse. A settings read that fails keeps the requirement and refuses a
+ * principal.
+ */
+export async function decidePushPermission(
+  prisma: PrismaClient,
+  input: {
+    actor: PushPermissionActor;
+    repo: PermissionRepo & { id: string };
+    settingsCtx: { orgId?: string; teamId?: string };
+  }
+): Promise<PushPermissionDecision> {
+  let required = true;
+  let principalsMayDeliver = false;
+  try {
+    const cfg = await resolveSettings(
+      ['agentRun.requirePushPermission', 'agentRun.principalsMayDeliver'],
+      input.settingsCtx
+    );
+    required = cfg['agentRun.requirePushPermission'] !== false;
+    principalsMayDeliver = cfg['agentRun.principalsMayDeliver'] === true;
+  } catch {
+    required = true;
+    principalsMayDeliver = false;
+  }
+  if (!required) {
+    return { allowed: true, reason: 'waived' };
+  }
+  if (input.actor.kind === 'principal') {
+    return principalsMayDeliver
+      ? { allowed: true, reason: 'principal' }
+      : {
+          allowed: false,
+          message: PUSH_REFUSAL_MESSAGE['principal-not-allowed'],
+          refusal: 'principal-not-allowed',
+        };
+  }
+  if (input.actor.kind !== 'user') {
+    return { allowed: false, message: PUSH_REFUSAL_MESSAGE['no-person'], refusal: 'no-person' };
+  }
+  let refusal: LaunchRefusal | null;
+  try {
+    // The run acts as its launcher, whose saved token (when there is one) is the identity judged.
+    refusal = await launchRefusal(prisma, { sub: input.actor.userId }, input.repo, 'caller');
+  } catch {
+    refusal = 'lookup-unavailable';
+  }
+  return refusal
+    ? { allowed: false, message: PUSH_REFUSAL_MESSAGE[refusal], refusal }
+    : { allowed: true, reason: 'permitted' };
 }

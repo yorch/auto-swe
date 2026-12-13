@@ -280,6 +280,14 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/slackRunPlanToken.ts'),
       },
       {
+        find: '@auto-swe/shared/lib/slackAgentRunToken',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/slackAgentRunToken.ts'),
+      },
+      {
+        find: '@auto-swe/shared/lib/slackAgentRunStatusText',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/slackAgentRunStatusText.ts'),
+      },
+      {
         find: '@auto-swe/shared/lib/runPlanWorkflows',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/runPlanWorkflows.ts'),
       },

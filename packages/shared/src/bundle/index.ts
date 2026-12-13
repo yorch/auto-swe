@@ -61,7 +61,8 @@ import { formatValidationIssue, validateSpec } from '../workflow/validateSpec.js
  *
  * - **v4** — adds `adversaryKey` / `adversaryRounds` on an agent: the adversary pairing of a
  *   multi-model agent run, and the pairing's optional grounding flags `adversaryRunTests`,
- *   `adversaryTools` and `adversaryVerify`. The hash rule is unchanged. A producer writes v4 only
+ *   `adversaryTools` and `adversaryVerify`, and the verifier's agent `adversaryVerifierKey`. The
+ *   hash rule is unchanged. A producer writes v4 only
  *   when some agent carries one of these fields ({@link bundleSchemaVersionFor}), so a bundle
  *   without a pairing is still written as v3 and hashes exactly as it did before v4 existed.
  *
@@ -118,6 +119,12 @@ export const BundleAgentSchema = z.object({
    */
   adversaryRunTests: z.boolean().optional(),
   adversaryTools: z.boolean().optional(),
+  /**
+   * The agent that runs the verifier pass instead of the adversary (schema v4). Absent leaves an
+   * installed agent's value as it is; `null` clears it. Export writes it only when set; install
+   * refuses one without an adversary key and `adversaryVerify`, as the agent library does.
+   */
+  adversaryVerifierKey: z.string().nullable().optional(),
   adversaryVerify: z.boolean().optional(),
   description: z.string().nullable().optional(),
   inheritsModelFrom: z.string().nullable().optional(),
@@ -408,7 +415,8 @@ function hasAdversaryField(a: BundleAgent): boolean {
     a.adversaryRounds !== undefined ||
     a.adversaryRunTests !== undefined ||
     a.adversaryTools !== undefined ||
-    a.adversaryVerify !== undefined
+    a.adversaryVerify !== undefined ||
+    a.adversaryVerifierKey !== undefined
   );
 }
 

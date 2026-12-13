@@ -3187,3 +3187,91 @@ slug at `/admin/workflow-defaults` → nightly regression names a GLOBAL dataset
 
 **Verify.** `GET /api/v1/platform/evals` lists `teamId: null` for every existing dataset. After
 giving a dataset a team and running it, `GET /api/v1/teams/<id>/budget` includes the run's spend.
+
+### Adversary finding marks and keyed agent-row records: migration (`the commit that adds migration 20261214110000_adversary_finding_file_marks`)
+
+**Affected.** Every deployment, on upgrade.
+
+**What changes.** `adversary_findings` gains `human_acted_on_file` (`NOT NULL DEFAULT false`) and `updated_at`
+(`NOT NULL DEFAULT now()`, indexed), and `adversary_finding_daily_rollups` gains `human_acted_on_file`
+(`NOT NULL DEFAULT 0`). The Prisma client of the new gateway and worker selects them, so a database without them
+fails the quality report and the rollup sweep. Findings now count as acted on by a person only when a review
+thread names a line within five lines of theirs; a thread or finding with no line sets the separate file-only
+mark, so `humanActedOnRate` reads lower than before for the same data. Rollup days built earlier read the
+file-only count as zero until they are rebuilt. `WorkflowRun.agentResolutions` is now written as
+`{ executions, order }`, one record per execution (the last eight); the old single-map form still reads, and a
+worker older than this change cannot read the new form, so finish the worker rollout before follow-ups of runs
+recorded by the new one are started.
+
+**Actions.** Run `yarn db:deploy` (or the migration job of your deployment) before starting the new gateway and
+worker. To restate the human-acted-on rate of days older than the recompute window, rebuild those days with the
+workflow-run rollup backfill; nothing else is needed.
+
+**Verify.** `_prisma_migrations` lists `20261214110000_adversary_finding_file_marks` as finished.
+
+### Delivering agent runs need push permission; MCP follows the launcher (`the commit that adds agentRun.requirePushPermission`)
+
+**Affected.** Every deployment where agent runs deliver (`deliver: branch` or `draft_pr`), or where an agent
+launched as an agent run binds an MCP connection.
+
+**What changes.** A delivering agent run now needs the person it acts for to hold write, maintain or admin
+access to the repository on GitHub, asked at launch and again in the worker before the clone and the push,
+whatever `repoAccess.mode` says and with no platform-ADMIN bypass. A launcher with read access or none, with no
+linked GitHub login and no saved token for the repository, a run with no recorded launcher, a repository on
+a provider other than GitHub or on a host with no platform credential, and a failed lookup are refused with
+`PUSH_PERMISSION_REQUIRED`; `deliver: none` is unchanged. This includes re-runs, orchestration children and
+pull-request feedback follow-ups of agent runs (judged as the original run's launcher), so a follow-up of a
+pull request opened by someone without push access now fails. Service principals are unchanged by default:
+they hold no GitHub identity, and their delivery (agent runs, follow-ups and orchestration writers) is
+decided by the new ADMIN-only `agentRun.principalsMayDeliver`, which is on; turning it off refuses their
+delivering runs. Separately, an
+agent's MCP connection binds on an agent run only when the launcher is a member of the connection's owning
+team or of a team it is shared with (else the run binds no MCP tool and its outcome says
+`mcp: 'dropped_unreachable'`), and a run whose MCP binds has its `open` egress narrowed to `restricted`.
+
+**Actions.** Before upgrading, make sure people who launch delivering agent runs have linked their GitHub
+account (or saved a token for the repository) and hold write access. Where a team relies on non-GitHub
+delivery, an administrator sets `agentRun.requirePushPermission` to `false` for that team or organization at
+`/admin/platform-settings`. Where a team's service principals should no longer deliver, set
+`agentRun.principalsMayDeliver` to `false` there. Where an MCP-bound agent's repository needs open egress (setup or
+tests that reach arbitrary hosts), either add the hosts to the egress allowlist or set
+`agentRun.mcpAllowOpenEgress` to `true` for that team.
+
+**Verify.** A delivering launch by a user without push access answers `403` with `PUSH_PERMISSION_REQUIRED`;
+the same launch with `deliver: none` starts. A delivering run's trace shows two `agent_run.push_permission`
+events (`stage: start`, `stage: push`).
+
+### Agent runs started from Slack record their status message: migration (`the commit that adds migration 20261214140000_run_input_slack_status_ts`)
+
+**Affected.** Every deployment, on upgrade.
+
+**What changes.** `run_inputs` gains `slack_status_ts` (nullable, no default): the `ts` of the status message
+an agent run started from Slack (`/auto-swe run <org/repo> <prompt>` or the channel assistant's **Start agent
+run** button) posted, which the worker edits with the run's outcome. `finalizeRun` in the new worker selects
+the column for every run, and the new gateway writes it, so a database without it fails run finalization and
+the Slack launch's status write. Separately, the status message is posted in a channel only when the channel
+is registered to the repository's owning team or to a team the repository is shared with; anywhere else it
+goes to the asker's direct message with the app. A re-run of a run started from Slack gets a request of its
+own, and a re-run by someone other than the original requester runs at `STANDARD` instead of the stored tier.
+
+**Actions.** Run `yarn db:deploy` (or the migration job of your deployment) before starting the new gateway and
+worker. Where a team wants Slack launches' status in a channel, register that channel to the repository's
+owning team (or a team the repository is shared with) at `/admin/slack-channels` (a channel registers on the
+assistant's first contact; its team is set there); nothing else is needed.
+
+**Verify.** `_prisma_migrations` lists `20261214140000_run_input_slack_status_ts` as finished.
+
+### Agent versions can name a verifier agent: migration (`the commit that adds migration 20261214100000_agent_adversary_verifier`)
+
+**Affected.** Every deployment, on upgrade.
+
+**What changes.** `agents` gains a nullable `adversary_verifier_key` column. An Agent version with an adversary
+and `adversaryVerify` on may name a separate agent for the verifier pass; left empty, the adversary verifies its
+own findings as before. The Prisma client of the new gateway and worker selects the column, so a database
+without it fails agent reads.
+
+**Actions.** Run `yarn db:deploy` (or the migration job of your deployment) before starting the new gateway and
+worker. Nothing else is needed.
+
+**Verify.** `_prisma_migrations` lists `20261214100000_agent_adversary_verifier` as finished, and the agent
+library's edit form shows a "Verifier agent key" field beside the adversary pairing.

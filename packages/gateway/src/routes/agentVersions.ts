@@ -429,6 +429,7 @@ export const agentVersionRoutes: FastifyPluginAsync = async (fastify) => {
           adversaryRounds: source.adversaryRounds,
           adversaryRunTests: source.adversaryRunTests,
           adversaryTools: source.adversaryTools,
+          adversaryVerifierKey: source.adversaryVerifierKey,
           adversaryVerify: source.adversaryVerify,
         },
         {
@@ -439,7 +440,8 @@ export const agentVersionRoutes: FastifyPluginAsync = async (fastify) => {
           teamId: anchor.teamId,
           workflowTemplateId: anchor.workflowTemplateId,
         },
-        source.adversaryKey !== latest.adversaryKey
+        source.adversaryKey !== latest.adversaryKey,
+        source.adversaryVerifierKey !== latest.adversaryVerifierKey
       );
       if (adversaryError) {
         return sendError(reply, 400, adversaryError.code, adversaryError.message);
@@ -494,6 +496,7 @@ export const agentVersionRoutes: FastifyPluginAsync = async (fastify) => {
             adversaryRounds: source.adversaryRounds,
             adversaryRunTests: source.adversaryRunTests,
             adversaryTools: source.adversaryTools,
+            adversaryVerifierKey: source.adversaryVerifierKey,
             adversaryVerify: source.adversaryVerify,
             credentialId: source.credentialId,
             description: source.description,

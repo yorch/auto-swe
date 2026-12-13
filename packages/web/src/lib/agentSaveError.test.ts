@@ -22,7 +22,7 @@ describe('describeAgentSaveError', () => {
     ['ADVERSARY_ROUNDS_WITHOUT_KEY', /needs an adversary agent/],
     ['ADVERSARY_KEY_INVALID', /not valid/],
     ['ADVERSARY_NOT_LAUNCHABLE', /cannot act as an adversary/],
-    ['ADVERSARY_NOT_FOUND', /No agent has that adversary key/],
+    ['ADVERSARY_NOT_FOUND', /No agent has that adversary \(or verifier\) key/],
   ])('explains %s', (code, text) => {
     expect(describeAgentSaveError(new ApiError('raw', 400, code), 'x')).toMatch(text);
   });

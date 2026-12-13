@@ -44,6 +44,7 @@ import {
   type ModelCatalogEntry,
   type ModelKind,
   type ModelStatus,
+  parseModelFamily,
 } from '@/lib/modelCatalog';
 import { formatDate } from '@/lib/utils';
 
@@ -708,6 +709,8 @@ function EntryModal({
     existing?.displayName ?? initial?.displayName ?? ''
   );
   const [notes, setNotes] = useState(existing?.notes ?? '');
+  const [family, setFamily] = useState(existing?.family ?? '');
+  const [familyError, setFamilyError] = useState<string | null>(null);
   const [cacheRead, setCacheRead] = useState(String(existing?.cacheReadMultiplier ?? ''));
   const [cacheWrite5m, setCacheWrite5m] = useState(String(existing?.cacheWrite5mMultiplier ?? ''));
   const [cacheWrite1h, setCacheWrite1h] = useState(String(existing?.cacheWrite1hMultiplier ?? ''));
@@ -766,6 +769,12 @@ function EntryModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedFamily = parseModelFamily(family);
+    if (!parsedFamily.ok) {
+      setFamilyError(parsedFamily.error);
+      return;
+    }
+    setFamilyError(null);
     // Blank clears the override, so the built-in rate for the provider applies.
     const multiplier = (v: string) => (v.trim() === '' ? null : Number(v));
     const body: CatalogEntryInput = {
@@ -773,6 +782,7 @@ function EntryModal({
       cacheWrite1hMultiplier: multiplier(cacheWrite1h),
       cacheWrite5mMultiplier: multiplier(cacheWrite5m),
       displayName: displayName.trim() || null,
+      family: parsedFamily.family,
       inputUsdPerMTok: Number(input),
       kind,
       notes: notes.trim() || null,
@@ -917,6 +927,17 @@ function EntryModal({
           label="Display name (optional)"
           onChange={(e) => setDisplayName(e.target.value)}
           value={displayName}
+        />
+        <Input
+          error={familyError ?? undefined}
+          hint="Lowercase, such as claude or gpt. Blank lets the provider and model id decide. Used to flag a review whose reviewer and worker share a family."
+          id="catalogFamily"
+          label="Family (optional)"
+          onChange={(e) => {
+            setFamily(e.target.value);
+            setFamilyError(null);
+          }}
+          value={family}
         />
         <Input
           hint="Pricing caveats, such as an introductory rate or a long-context surcharge."

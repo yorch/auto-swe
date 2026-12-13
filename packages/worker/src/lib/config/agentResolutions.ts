@@ -32,12 +32,69 @@ function asObject(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/** How many executions' records the column keeps; recording a new one evicts the oldest. */
+export const MAX_RECORDED_EXECUTIONS = 8;
+
+/** The key a record of unknown execution (no Temporal run id in the activity) is kept under. */
+const UNATTRIBUTED = '';
+
 /**
- * A run's `agentResolutions` column as a map, keeping only well-formed entries; anything
- * unreadable is no entry (and its follow-up falls back to the `agentVersions` pins).
+ * The column as it is stored: `{ executions: { <temporalRunId>: { <agentKey>: entry } }, order:
+ * [<temporalRunId>, oldest first] }`. A record written before executions were keyed is one flat
+ * `{ __execution?: <temporalRunId>, <agentKey>: entry }` map; it reads as the single execution it
+ * names (or as unattributed) and is rewritten in the keyed form on the next write.
  */
-export function resolutionsOf(raw: unknown): Record<string, AgentResolution> {
+interface ExecutionRecords {
+  executions: Record<string, Record<string, unknown>>;
+  order: string[];
+}
+
+/**
+ * Whether `map` is the keyed form: an `executions` object whose every value is an object, and an
+ * `order` array of strings. A legacy flat map may hold an agent literally keyed `executions` (an
+ * entry object) but never an `order` array, so it is not misread as the keyed form.
+ */
+function isKeyedForm(
+  map: Record<string, unknown>
+): map is { executions: Record<string, unknown>; order: string[] } {
+  const executions = asObject(map.executions);
+  return (
+    executions !== null &&
+    Object.values(executions).every((value) => asObject(value) !== null) &&
+    Array.isArray(map.order) &&
+    map.order.every((id) => typeof id === 'string')
+  );
+}
+
+/** JSON `null`, an array or a scalar is no record at all, as a missing column is. */
+function executionRecordsOf(raw: unknown): ExecutionRecords {
   const map = asObject(raw);
+  if (!map) {
+    return { executions: {}, order: [] };
+  }
+  if (isKeyedForm(map)) {
+    const keyed = map.executions;
+    const executions: Record<string, Record<string, unknown>> = {};
+    for (const [id, value] of Object.entries(keyed)) {
+      const entries = asObject(value);
+      if (entries) {
+        executions[id] = entries;
+      }
+    }
+    const listed = map.order.filter((id) => id in executions);
+    // An execution the order forgot is older than every listed one.
+    const unlisted = Object.keys(executions).filter((id) => !listed.includes(id));
+    return { executions, order: [...unlisted, ...new Set(listed)] };
+  }
+  const { [PIN_EXECUTION_KEY]: owner, ...entries } = map;
+  const id = typeof owner === 'string' && owner ? owner : UNATTRIBUTED;
+  return Object.keys(entries).length === 0
+    ? { executions: {}, order: [] }
+    : { executions: { [id]: entries }, order: [id] };
+}
+
+/** One execution's flat map, keeping only well-formed entries. */
+function wellFormed(map: Record<string, unknown> | undefined): Record<string, AgentResolution> {
   const out: Record<string, AgentResolution> = {};
   for (const [key, value] of Object.entries(map ?? {})) {
     if (key === PIN_EXECUTION_KEY) {
@@ -64,24 +121,40 @@ export function resolutionsOf(raw: unknown): Record<string, AgentResolution> {
 }
 
 /**
+ * A run's `agentResolutions` column as a map of its most recent execution's record, keeping only
+ * well-formed entries; anything unreadable is no entry (and its follow-up falls back to the
+ * `agentVersions` pins).
+ */
+export function resolutionsOf(raw: unknown): Record<string, AgentResolution> {
+  const { executions, order } = executionRecordsOf(raw);
+  const latest = order.at(-1);
+  return latest === undefined ? {} : wellFormed(executions[latest]);
+}
+
+/**
  * A run's `agentResolutions` for the follow-up of one execution of it (`sourceExecution`, the
- * Temporal run id the follow-up's source names). The record is used only when it names that
- * execution (`PIN_EXECUTION_KEY`); a record of another execution, or one that names none, is no
- * record, and `mismatch` says one was dropped. With no `sourceExecution` (a source written before
- * it was recorded) the record is used whatever it names, as before.
+ * Temporal run id the follow-up's source names). The column keeps the records of the last
+ * `MAX_RECORDED_EXECUTIONS` executions, so the source's own record is read even after a later
+ * execution (a re-run reusing the workflow id) recorded its own. A source that names an execution
+ * with no record (evicted, or one that recorded nothing) gets none, and `mismatch` says records of
+ * other executions exist. With no `sourceExecution` (a source written before it was recorded) the
+ * most recent record is used, as before.
  */
 export function resolutionsForExecution(
   raw: unknown,
   sourceExecution: string | null | undefined
 ): { resolutions: Record<string, AgentResolution>; mismatch: boolean } {
-  const resolutions = resolutionsOf(raw);
   if (!sourceExecution) {
-    return { mismatch: false, resolutions };
+    return { mismatch: false, resolutions: resolutionsOf(raw) };
   }
-  if (asObject(raw)?.[PIN_EXECUTION_KEY] === sourceExecution) {
-    return { mismatch: false, resolutions };
+  const { executions } = executionRecordsOf(raw);
+  if (sourceExecution in executions) {
+    return { mismatch: false, resolutions: wellFormed(executions[sourceExecution]) };
   }
-  return { mismatch: Object.keys(resolutions).length > 0, resolutions: {} };
+  return {
+    mismatch: Object.values(executions).some((map) => Object.keys(wellFormed(map)).length > 0),
+    resolutions: {},
+  };
 }
 
 /**
@@ -111,9 +184,10 @@ export function resetRecordedAgentResolutions(): void {
  * activities recording different keys at once cannot drop each other's entry and two recording
  * the same key agree on the first.
  *
- * The map names the Temporal execution it was recorded for (`PIN_EXECUTION_KEY`), as the harness
- * profile pins do: a later execution that reuses the workflow id (the run row is created once)
- * starts the map afresh rather than inheriting the earlier execution's first uses. Outside an
+ * The column keeps one record per Temporal execution (`executionRecordsOf`), the last
+ * `MAX_RECORDED_EXECUTIONS` of them: a later execution that reuses the workflow id (the run row is
+ * created once) starts its own record rather than inheriting the earlier execution's first uses,
+ * and does not erase it, so a follow-up of the earlier execution still reproduces it. Outside an
  * activity, or in a workflow with no run row (an eval, a preview), nothing is recorded.
  *
  * Never throws: the record serves follow-ups, and a failure to write it (a database error, a map
@@ -149,9 +223,9 @@ export async function recordAgentResolution(
 }
 
 /**
- * The CAS loop: `recorded` once the key holds a record for this execution (this one or an earlier
- * one), `no-run` when the workflow has no run row (not memoized: a row may be created later),
- * `gave-up` when the map never settled (logged).
+ * The CAS loop: `recorded` once the key holds a record for this execution, `no-run` when the
+ * workflow has no run row (not memoized: a row may be created later), `gave-up` when the map
+ * never settled (logged).
  */
 async function writeResolution(
   execution: { workflowId: string; runId?: string },
@@ -166,30 +240,30 @@ async function writeResolution(
     if (!row) {
       return 'no-run';
     }
-    const stored = asObject(row.agentResolutions);
-    // Another execution's map is that execution's record: this one starts its own.
-    const foreign =
-      execution.runId !== undefined &&
-      stored !== null &&
-      stored[PIN_EXECUTION_KEY] !== execution.runId;
-    const current = foreign ? null : stored;
-    if (current && agentKey in current) {
+    const records = executionRecordsOf(row.agentResolutions);
+    const id = execution.runId ?? UNATTRIBUTED;
+    const mine = records.executions[id];
+    if (mine && agentKey in mine) {
       return 'recorded';
     }
     const entry = { id: resolution.id, scope: resolution.scope, version: resolution.version };
+    // This execution moves to the newest end; the oldest beyond the cap are dropped.
+    const order = [...records.order.filter((other) => other !== id), id];
+    const executions = { ...records.executions, [id]: { ...mine, [agentKey]: entry } };
+    for (const evicted of order.splice(0, Math.max(0, order.length - MAX_RECORDED_EXECUTIONS))) {
+      delete executions[evicted];
+    }
     const { count } = await prisma.workflowRun.updateMany({
-      data: {
-        agentResolutions: {
-          ...current,
-          ...(execution.runId !== undefined ? { [PIN_EXECUTION_KEY]: execution.runId } : {}),
-          [agentKey]: entry,
-        } as Prisma.InputJsonObject,
-      },
+      data: { agentResolutions: { executions, order } as Prisma.InputJsonObject },
       where: {
-        // The map as it was READ (the other execution's, when starting afresh): a lost race re-reads.
-        agentResolutions: stored
-          ? { equals: stored as Prisma.InputJsonObject }
-          : { equals: Prisma.DbNull },
+        // The column as it was READ, whatever its shape: a lost race re-reads. A null read is
+        // either a database NULL or a JSON `null`, so it matches both; an array or a scalar (no
+        // record, overwritten here) is matched as itself, so the write lands instead of failing
+        // every attempt and giving up.
+        agentResolutions:
+          row.agentResolutions === null || row.agentResolutions === undefined
+            ? { equals: Prisma.AnyNull }
+            : { equals: row.agentResolutions as Prisma.InputJsonValue },
         id: row.id,
       },
     });

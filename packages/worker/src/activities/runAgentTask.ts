@@ -52,6 +52,13 @@ import {
 } from '../lib/activityContext.js';
 import { logWarn } from '../lib/activityLog.js';
 import { markDeliveredFindings } from '../lib/adversaryFindings.js';
+import {
+  type AgentRunLauncher,
+  type AgentRunMcpPlan,
+  agentRunLauncherOf,
+  assertAgentRunMayPush,
+  planAgentRunMcp,
+} from '../lib/agentRunLauncherGuards.js';
 import { loadLiveAgentRunSlots } from '../lib/agentRunSlots.js';
 import { AgentTracer, redactString } from '../lib/agentTracer.js';
 import { boundToolKeys } from '../lib/boundToolKeys.js';
@@ -69,9 +76,10 @@ import {
   type ResolvedHarnessProfile,
   resolveProfileForRuntime,
 } from '../lib/config/harnessProfile.js';
-import { resolveAgentMcpUrl } from '../lib/config/mcpConnection.js';
+import type { McpConnectionTarget } from '../lib/config/mcpConnection.js';
 import { ConfigMissingError } from '../lib/config/resolver.js';
 import type { ModelBackedAgentKey, ResolveCtx } from '../lib/config/types.js';
+import type { AgentConnectionTenant } from '../lib/connectionAccess.js';
 import { assertBudgetAvailable } from '../lib/costTracking.js';
 import { resolveRunEgressPolicy } from '../lib/egressWiring.js';
 import { throwIfActivityCancelled, withHeartbeat } from '../lib/execUtils.js';
@@ -104,6 +112,7 @@ import { requireRepoId } from '../lib/requireRepoId.js';
 import { resolveRunBaseBranch } from '../lib/runBaseBranch.js';
 import { withRunDetection } from '../lib/runDetection.js';
 import { loadRunKnowledgeBases } from '../lib/runKnowledgeBases.js';
+import { currentRunLauncherId } from '../lib/runLauncher.js';
 import { createSteeringPrepareStep } from '../lib/runSteering.js';
 import { getScmProvider, toRepoRef } from '../lib/scm/index.js';
 import { DraftPullRequestUnsupportedError } from '../lib/scm/types.js';
@@ -283,11 +292,19 @@ export interface AgentTaskCoreInput extends PauseOptions {
   pathScopes?: readonly string[];
   /** The run is an orchestration child: scopes are mandatory for a delivering one. */
   orchestrated?: boolean;
+  /** The run re-runs an orchestration's child as a standalone run; recorded as an event. */
+  rerunOfOrchestrationId?: string;
   /**
    * Bind no MCP tool on either loop and record `agent.mcp_withheld`. For a run that has no
    * approval guard of its own but continues an orchestration child's work (its PR follow-up).
    */
   withholdMcp?: boolean;
+  /**
+   * Who the run acts for. A delivering run needs their push permission (`agentRun.requirePushPermission`),
+   * checked before the clone and again before the push; the agent's MCP connection binds only when
+   * they can reach it, else the run binds no MCP tool (`mcp: 'dropped_unreachable'`).
+   */
+  launcher: AgentRunLauncher;
   /** `push` delivers through the fresh trusted container; `none` reports the agent's own diff. */
   deliver: 'push' | 'none';
   /** Whether the gate lets the agent touch workflow files. */
@@ -349,6 +366,10 @@ export interface AgentTaskCoreResult {
   /** `deliver: none` only: git could not produce the agent's diff, so `diff` is empty, not "no change". */
   diffUnreadable?: boolean;
   headSha?: string;
+  /** The agent's MCP connection: bound, or dropped because the launcher cannot reach it. */
+  mcp?: 'bound' | 'dropped_unreachable';
+  /** Set when MCP narrowed the workspace's `open` egress to `restricted`. */
+  mcpEgress?: 'restricted';
   steps?: number;
   stoppedReason?: 'max_steps' | 'wall_clock';
   text: string;
@@ -502,11 +523,37 @@ export async function runAgentTaskCore(
         versionFallbacks,
       })
     : undefined;
+  // The verifier the version names, resolved like the adversary (a follow-up reproduces its
+  // recorded row) but always on its own model: a launch's adversary model is the adversary's. A
+  // verifier that is the adversary's own key is the adversary, resolved and recorded once.
+  const verifier =
+    adversaryPlan?.verifierKey && adversary && adversaryPlan.verifierKey === adversaryPlan.agentKey
+      ? adversary
+      : adversaryPlan?.verifierKey && adversary
+        ? await resolveAdversary(
+            { agentKey: adversaryPlan.verifierKey },
+            agentCtx,
+            {
+              key,
+              originalPins: input.originalPins,
+              originalResolutions: input.originalResolutions,
+              resolutionsMismatch: input.originalRunPins?.resolutionsMismatch === true,
+              versionFallbacks,
+            },
+            'verifier'
+          )
+        : undefined;
   // Advisory: both models of one family make the review less independent. Recorded on the
   // outcome and the PR body; never refuses or delays the run.
   const sameFamily = adversary
     ? await adversarySameFamily(resolved.model.spec, adversary.model.spec)
     : false;
+  const verifierSameFamily =
+    verifier === adversary
+      ? sameFamily
+      : verifier
+        ? await adversarySameFamily(resolved.model.spec, verifier.model.spec)
+        : false;
   // A follow-up runs on the loop and plugin versions its original execution ran with, unless the
   // worker's own row fell back (they belonged to that row): caller-supplied pins, ahead of this
   // run's own and never written back. What could not be reproduced is recorded below.
@@ -543,7 +590,8 @@ export async function runAgentTaskCore(
   // container runs no agent code (git commit, scan, push) and needs only the repository's git
   // host, so under any restricting policy it is locked to exactly that — `blocked` — rather than
   // inheriting the agent's proxy wiring; under `open` it is unchanged.
-  const egressPolicy = await resolveRunEgressPolicy(repo.teamId);
+  // An MCP connection that binds narrows `open` to `restricted` (planAgentRunMcp, below).
+  let egressPolicy = await resolveRunEgressPolicy(repo.teamId);
 
   const tracer = new AgentTracer();
   // Claude Code runs with the profile the Agent is bound to (or fails closed
@@ -563,7 +611,33 @@ export async function runAgentTaskCore(
   // Each Mastra round hands over the close of the MCP client and browser it opened.
   const closers: Array<() => Promise<void>> = [];
   const stopTraceFlushing = startTraceFlushing(tracer, resolved.key);
+  // The launcher's MCP reach, set below before any container exists.
+  let mcpPlan: AgentRunMcpPlan | undefined;
+  const mcpTenant = { ...settingsCtx, launcher: input.launcher };
   try {
+    // Before any container exists: a delivering run's launcher must be able to push (asked again
+    // before the push), and the agent's MCP binds only when the launcher can reach it.
+    if (deliver === 'push') {
+      await assertAgentRunMayPush({
+        launcher: input.launcher,
+        repo,
+        settingsCtx,
+        stage: 'start',
+        tracer,
+      });
+    }
+    mcpPlan = await planAgentRunMcp({
+      agentCtx,
+      egressPolicy,
+      key,
+      profiles,
+      settingsCtx,
+      tenant: mcpTenant,
+      toolKeys: resolved.toolKeys,
+      tracer,
+      withhold: input.withholdMcp === true,
+    });
+    egressPolicy = mcpPlan.egressPolicy;
     // The agent's container is cloned with the credential (a private repo needs
     // it) but the credential is never written into it: origin is the clean URL
     // and only `gitAuthed` injects the header, which the agent run never calls
@@ -618,6 +692,12 @@ export async function runAgentTaskCore(
         source: loop.source,
       },
     });
+    if (input.rerunOfOrchestrationId) {
+      tracer.addActivityEvent({
+        name: 'agent_run.rerun_of_orchestration',
+        outputJson: { orchestrationId: input.rerunOfOrchestrationId },
+      });
+    }
     if (input.withholdMcp) {
       tracer.addActivityEvent({
         name: 'agent.mcp_withheld',
@@ -683,7 +763,9 @@ export async function runAgentTaskCore(
       resolved,
       settingsCtx,
       ...(input.orchestrated ? { orchestrated: true } : {}),
-      ...(input.withholdMcp ? { withholdMcp: true } : {}),
+      ...(input.withholdMcp || mcpPlan.mcp === 'dropped_unreachable' ? { withholdMcp: true } : {}),
+      mcpTenant,
+      plannedMcp: mcpPlan.target,
       ...(input.steeringRunId ? { steeringRunId: input.steeringRunId } : {}),
       tracer,
       workspace: agentWs,
@@ -734,6 +816,7 @@ export async function runAgentTaskCore(
         rounds: adversaryPlan.rounds,
         task: prompt,
         tracer,
+        ...(verifier ? { verifier } : {}),
         workerKey: key,
         workerModelSpec: resolved.model.spec,
         workerVersion: versionResolved.version,
@@ -761,6 +844,21 @@ export async function runAgentTaskCore(
       ...(lastVerdict?.summary ? { summary: outcomeSummary(lastVerdict.summary) } : {}),
       workerModelSpec: resolved.model.spec,
       ...(sameFamily ? { sameFamily: true } : {}),
+      ...(verifier
+        ? {
+            verifier: {
+              agentKey: verifier.key,
+              modelSpec: verifier.model.spec,
+              // Whether a verifier call was made in any round (none is made without new
+              // blocking findings to check).
+              ran: (session?.outcomeFields().rounds ?? []).some(
+                (r) => r.verify !== undefined && !('skipped' in r.verify)
+              ),
+              version: verifier.version,
+              ...(verifierSameFamily ? { sameFamily: true } : {}),
+            },
+          }
+        : {}),
       ...(lastChunks > 1 ? { chunks: lastChunks } : {}),
       ...(lastVerdict?.truncatedFindings
         ? { truncatedFindings: lastVerdict.truncatedFindings }
@@ -948,6 +1046,8 @@ export async function runAgentTaskCore(
       baseSha,
       costUsd,
       effective,
+      ...(mcpPlan.mcp !== 'none' ? { mcp: mcpPlan.mcp } : {}),
+      ...(mcpPlan.egressRestrictedForMcp ? { mcpEgress: 'restricted' as const } : {}),
       steps,
       stoppedReason,
       text,
@@ -1009,6 +1109,14 @@ export async function runAgentTaskCore(
       orchestrated: input.orchestrated === true,
       pathScopes: input.pathScopes,
       sha: committed.sha,
+      tracer,
+    });
+    // Asked again at the push: access revoked while the run worked is not used.
+    await assertAgentRunMayPush({
+      launcher: input.launcher,
+      repo,
+      settingsCtx,
+      stage: 'push',
       tracer,
     });
     await pushGatedCommit(trusted, gated, branch);
@@ -1223,6 +1331,20 @@ async function runAgentTaskImpl({
   // ── 4. The shared core: resolve the agent at GLOBAL + ORGANIZATION (never the
   // owning team's scope — a member of a team the repo is shared with launches
   // this), run it in its container, gate the commit and push it.
+  // Who the run acts for: this execution's launcher, else the service principal that requested it.
+  // A re-run is for people only (the route refuses service tokens) and records the person re-running
+  // as `launchedById`, so a principal's `requestedByServiceId` decides only a run no person launched.
+  const launcher = await agentRunLauncherOf({
+    launchedById: await currentRunLauncherId(),
+    requestedByServiceId: request.workRequestId
+      ? (
+          await prisma.runInput.findUnique({
+            select: { requestedByServiceId: true },
+            where: { id: request.workRequestId },
+          })
+        )?.requestedByServiceId
+      : null,
+  });
   if (repoId === null) {
     // No clone, container, push policy, gate or delivery.
     return await runRepolessAgent({
@@ -1230,6 +1352,7 @@ async function runAgentTaskImpl({
       baseCtx,
       effective,
       key,
+      launcher,
       prompt: request.description,
       runId: orchestrationRunId as string,
       ...(version !== undefined ? { version } : {}),
@@ -1269,7 +1392,11 @@ async function runAgentTaskImpl({
     commitMessage: `auto: agent run ${request.externalTicketId} (${payload.agentRef})`,
     deliver: payload.deliver === 'none' ? 'none' : 'push',
     effective,
+    launcher,
     orchestrated: payload.orchestrationId !== undefined,
+    ...(payload.rerunOfOrchestrationId
+      ? { rerunOfOrchestrationId: payload.rerunOfOrchestrationId }
+      : {}),
     ...(payload.pathScopes ? { pathScopes: payload.pathScopes } : {}),
     initialChange,
     key,
@@ -1427,7 +1554,7 @@ function bindHarness(
  * adversary that is the worker's own key keeps the worker's version, as it did in the original run.
  */
 async function resolveAdversary(
-  plan: AdversaryPlan,
+  plan: Pick<AdversaryPlan, 'agentKey' | 'modelOverride'>,
   agentCtx: ResolveCtx,
   followUp: {
     key: string;
@@ -1436,7 +1563,8 @@ async function resolveAdversary(
     /** The original run's row record was another execution's, so none was passed. */
     resolutionsMismatch?: boolean;
     versionFallbacks: AgentRunVersionFallback[];
-  }
+  },
+  side: 'adversary' | 'verifier' = 'adversary'
 ): Promise<ResolvedAgent> {
   const ownKey = plan.agentKey === followUp.key;
   const originalRow = ownKey ? undefined : followUp.originalResolutions?.[plan.agentKey];
@@ -1465,11 +1593,11 @@ async function resolveAdversary(
         key: plan.agentKey,
         requested: originalRow.version,
         resolved: base.version,
-        side: 'adversary',
+        side,
       });
     } else {
       followUp.versionFallbacks.push(
-        ...inheritedFallbacks(base, followUp.originalResolutions, 'adversary')
+        ...inheritedFallbacks(base, followUp.originalResolutions, side)
       );
     }
   } else if (originalPin === undefined || originalPin === ownPin) {
@@ -1489,7 +1617,7 @@ async function resolveAdversary(
         key: plan.agentKey,
         requested: originalPin,
         resolved: base.version,
-        side: 'adversary',
+        side,
       });
     }
   }
@@ -1499,7 +1627,7 @@ async function resolveAdversary(
       key: plan.agentKey,
       reason: 'execution_mismatch',
       resolved: base.version,
-      side: 'adversary',
+      side,
     });
   }
   const adversary = plan.modelOverride
@@ -1514,7 +1642,7 @@ async function resolveAdversary(
  * any other run's target comes back as it was.
  */
 function guardedMcpTarget(
-  target: Awaited<ReturnType<typeof resolveAgentMcpUrl>>,
+  target: McpConnectionTarget | null,
   input: Pick<AgentLoopInput, 'deadline' | 'orchestrated' | 'steeringRunId'>,
   tracer: AgentTracer
 ) {
@@ -1538,8 +1666,15 @@ function guardedMcpTarget(
 interface AgentLoopInput {
   /** The run belongs to an orchestration: its MCP target must carry the approval guard. */
   orchestrated?: boolean;
-  /** Bind no MCP tool (a follow-up of an orchestration child, which has no approval guard). */
+  /** Bind no MCP tool (a follow-up of an orchestration child, or a launcher who cannot reach it). */
   withholdMcp?: boolean;
+  /** What the plugins' MCP connections are checked against: team and launcher. */
+  mcpTenant: AgentConnectionTenant;
+  /**
+   * The agent's own connection as `planAgentRunMcp` decided it before the workspace existed (its
+   * egress was narrowed for it). The loops bind this and never resolve the connection again.
+   */
+  plannedMcp: McpConnectionTarget | null;
   /** The agent may stop to ask a person (set only for a runtime that can). */
   allowPause?: true;
   agentCtx: ResolveCtx;
@@ -1663,13 +1798,10 @@ async function runOnMastra(
   // MCP per the agent's own configuration (a known exfiltration channel next
   // to a workspace; documented in docs/agent-runs.md). The agent resolves with
   // no team, so the connection is checked against the repository's team.
-  const mcpTarget = input.withholdMcp
-    ? null
-    : await guardedMcpTarget(
-        await resolveAgentMcpUrl(key, agentCtx, { tenant: input.settingsCtx, tracer }),
-        input,
-        tracer
-      );
+  const mcpTarget =
+    input.withholdMcp || !input.plannedMcp
+      ? null
+      : await guardedMcpTarget(input.plannedMcp, input, tracer);
   let mcpTools: AgentTools | undefined;
   if (mcpTarget) {
     const loaded = await loadMcpTools(mcpTarget, tracer);
@@ -1717,7 +1849,7 @@ async function runOnHarness(
   input: AgentLoopInput,
   harness: BoundHarness
 ): Promise<AgentLoopResult> {
-  const { agentCtx, key, resolved, tracer } = input;
+  const { key, resolved, tracer } = input;
   // Prompt and skills come from `resolved`, the resolution the harness is bound to.
   const systemPrompt = composeAgentPrompt(resolved);
   const runtime = harness.build({
@@ -1737,13 +1869,10 @@ async function runOnHarness(
     loadProjectSettings: true,
     maxTurns: input.maxSteps,
     // The connection the Mastra loop would bind, relayed from the worker.
-    mcp: input.withholdMcp
-      ? null
-      : await guardedMcpTarget(
-          await resolveAgentMcpUrl(key, agentCtx, { tenant: input.settingsCtx, tracer }),
-          input,
-          tracer
-        ),
+    mcp:
+      input.withholdMcp || !input.plannedMcp
+        ? null
+        : await guardedMcpTarget(input.plannedMcp, input, tracer),
     // The worker-side tools the Mastra branch binds for the same grants
     // (`workerToolsFor`); a harness without them ignores this.
     workerTools: workerToolsFor({
@@ -1762,7 +1891,7 @@ async function runOnHarness(
       ? {
           pluginMcp: {
             guard: (target) => guardedMcpTarget(target, input, tracer),
-            tenant: input.settingsCtx,
+            tenant: input.mcpTenant,
             toolKeys: resolved.toolKeys,
           },
         }

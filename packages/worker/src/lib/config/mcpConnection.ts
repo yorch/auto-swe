@@ -5,7 +5,11 @@ import { allowedToolsOfConfig, isQodoConnectionConfig } from '@auto-swe/shared/l
 import { isMcpToolEnabled } from '../../agents/mcpTools.js';
 import { logWarn } from '../activityLog.js';
 import type { AgentTracer } from '../agentTracer.js';
-import { type AgentConnectionTenant, agentMayUseConnection } from '../connectionAccess.js';
+import {
+  type AgentConnectionAccess,
+  type AgentConnectionTenant,
+  agentMayUseConnection,
+} from '../connectionAccess.js';
 import type { McpApprovalGuard } from '../mcpApproval.js';
 import { fetchActiveAgent } from './agentResolver.js';
 import { parseToolKeys } from './toolKeys.js';
@@ -144,7 +148,12 @@ export async function mcpUrlForConnection(
 /** What binding an Agent's MCP configuration yields for this run. */
 export type AgentMcpBinding =
   | { kind: 'none' }
-  | { kind: 'refused'; connectionId: string }
+  | {
+      kind: 'refused';
+      connectionId: string;
+      /** `launcher_unreachable`: the run's team may use it, the agent run's launcher may not. */
+      reason: Exclude<AgentConnectionAccess, 'allowed'>;
+    }
   | { kind: 'bound'; target: McpConnectionTarget };
 
 export interface AgentMcpOptions {
@@ -206,7 +215,7 @@ export async function resolveAgentMcpBinding(
       name: 'mcp.binding_refused',
       outputJson: { agentKey: key, connectionId, reason: access },
     });
-    return { connectionId, kind: 'refused' };
+    return { connectionId, kind: 'refused', reason: access };
   }
   const target = await mcpUrlForConnection(connectionId);
   return target ? { kind: 'bound', target } : { kind: 'none' };

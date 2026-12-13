@@ -120,7 +120,9 @@ export interface AdversaryPairingError {
     | 'ADVERSARY_NOT_LAUNCHABLE'
     | 'ADVERSARY_ROUNDS_INVALID'
     | 'ADVERSARY_ROUNDS_WITHOUT_KEY'
-    | 'ADVERSARY_GROUNDING_WITHOUT_KEY';
+    | 'ADVERSARY_GROUNDING_WITHOUT_KEY'
+    | 'ADVERSARY_VERIFIER_WITHOUT_KEY'
+    | 'ADVERSARY_VERIFIER_WITHOUT_VERIFY';
   message: string;
 }
 
@@ -128,8 +130,10 @@ export interface AdversaryPairingError {
  * The checks on an adversary pairing that need no database, or `null`: rounds are a whole number
  * from {@link ADVERSARY_MIN_ROUNDS} to {@link ADVERSARY_MAX_ROUNDS} and need a key, as does any
  * grounding flag (`adversaryRunTests`, `adversaryTools`, `adversaryVerify`); the key is
- * well formed and, when `checkLaunchable`, launchable. The agent library applies these on save
- * (and then looks the key up), bundle install and the SDK apply them to a bundle's agents.
+ * well formed and, when `checkLaunchable`, launchable. A verifier key (`adversaryVerifierKey`)
+ * needs a key and `adversaryVerify`, and is held to the same grammar and launchability
+ * (`checkVerifierLaunchable`, default `checkLaunchable`). The agent library applies these on save
+ * (and then looks the keys up), bundle install and the SDK apply them to a bundle's agents.
  */
 export function adversaryPairingError(
   pairing: {
@@ -138,11 +142,14 @@ export function adversaryPairingError(
     adversaryRunTests?: boolean | null;
     adversaryTools?: boolean | null;
     adversaryVerify?: boolean | null;
+    adversaryVerifierKey?: string | null;
   },
-  checkLaunchable: boolean
+  checkLaunchable: boolean,
+  checkVerifierLaunchable: boolean = checkLaunchable
 ): AdversaryPairingError | null {
   const key = pairing.adversaryKey ?? null;
   const rounds = pairing.adversaryRounds ?? null;
+  const verifierKey = pairing.adversaryVerifierKey ?? null;
   const grounded =
     pairing.adversaryRunTests === true ||
     pairing.adversaryTools === true ||
@@ -155,6 +162,34 @@ export function adversaryPairingError(
       code: 'ADVERSARY_ROUNDS_INVALID',
       message: `adversaryRounds must be a whole number from ${ADVERSARY_MIN_ROUNDS} to ${ADVERSARY_MAX_ROUNDS}.`,
     };
+  }
+  if (verifierKey !== null) {
+    if (key === null) {
+      return {
+        code: 'ADVERSARY_VERIFIER_WITHOUT_KEY',
+        message:
+          'adversaryVerifierKey needs an adversaryKey: the verifier checks the paired adversary’s findings.',
+      };
+    }
+    if (pairing.adversaryVerify !== true) {
+      return {
+        code: 'ADVERSARY_VERIFIER_WITHOUT_VERIFY',
+        message:
+          'adversaryVerifierKey needs adversaryVerify on: it names the agent that runs the verifier pass.',
+      };
+    }
+    if (!ADVERSARY_KEY_GRAMMAR.test(verifierKey)) {
+      return {
+        code: 'ADVERSARY_KEY_INVALID',
+        message: `'${verifierKey}' is not a valid agent key for the verifier.`,
+      };
+    }
+    if (checkVerifierLaunchable && !isLaunchableAgentKey(verifierKey)) {
+      return {
+        code: 'ADVERSARY_NOT_LAUNCHABLE',
+        message: `Agent '${verifierKey}' is not launchable, so it cannot be a verifier.`,
+      };
+    }
   }
   if (key === null) {
     if (grounded) {
@@ -352,6 +387,19 @@ export interface AgentRunAdversaryOutcome {
   deliveryFallback?: 'restore_failed' | 'tree_unavailable';
   /** The grounding the agent version turned on (`adversaryRunTests`, `adversaryTools`, `adversaryVerify`). */
   grounding?: { runTests?: boolean; tools?: boolean; verify?: boolean };
+  /**
+   * The agent that ran the verifier pass, when the version names one (`adversaryVerifierKey`):
+   * its key, version and bound model. `sameFamily` is set when its model and the worker's are of
+   * one family; `ran`, whether any round made the verifier call (one is made only for new blocking
+   * findings). Absent when the adversary verifies its own findings.
+   */
+  verifier?: {
+    agentKey: string;
+    version?: number;
+    modelSpec: string;
+    sameFamily?: boolean;
+    ran?: boolean;
+  };
 }
 
 /** The test run that grounded one adversary review, on a review copy of the round's change. */
@@ -364,6 +412,24 @@ export interface AgentRunAdversaryTests {
   command?: string;
   durationMs?: number;
   reason?: string;
+  /**
+   * How the copy got its dependencies: `reused`, the archive of what setup installed at the base,
+   * made once per run; `per_round`, setup ran on this copy. `setupNote` says why the archive was
+   * not used (`archive_too_large`, `archive_unavailable`, `archive_distrusted`, `archive_time`).
+   */
+  setup?: 'reused' | 'per_round';
+  setupNote?: string;
+  /**
+   * The offline install run because the change touched a manifest or lockfile: `installed`;
+   * `deps_missing`, the manager reported a package its offline cache lacks (a failing test run is
+   * then a MEDIUM finding, not HIGH); `install_failed`, any other failure, a timeout included
+   * (`reason`; the test run keeps its severity); `skipped`, no offline install was made (`reason`).
+   */
+  deps?: {
+    status: 'installed' | 'deps_missing' | 'install_failed' | 'skipped';
+    manager?: string;
+    reason?: string;
+  };
 }
 
 /** One review round of an agent run's adversary. */
@@ -394,7 +460,7 @@ export interface AgentRunAdversaryRound {
  * resolves.
  */
 export interface AgentRunVersionFallback {
-  side: 'worker' | 'adversary';
+  side: 'worker' | 'adversary' | 'verifier';
   key: string;
   requested?: number;
   resolved: number;
@@ -402,8 +468,11 @@ export interface AgentRunVersionFallback {
   inheritedBy?: string;
 }
 
-/** The most version fallbacks an outcome lists: both sides, their parents and a mismatch each. */
-export const AGENT_RUN_MAX_VERSION_FALLBACKS = 8;
+/**
+ * The most version fallbacks an outcome lists: each side (worker, adversary, verifier), its
+ * parent and a mismatch.
+ */
+export const AGENT_RUN_MAX_VERSION_FALLBACKS = 12;
 
 /**
  * One version fallback as a sentence, for the pull request body and the outcome card. `code`
@@ -481,6 +550,11 @@ export const AgentRunPayloadSchema = z
         });
       })
       .optional(),
+    /**
+     * The orchestration whose child this run re-runs. Only a note: the run is standalone, launched
+     * by the person who re-ran it, with no orchestration id or path scopes of its own.
+     */
+    rerunOfOrchestrationId: z.string().uuid().optional(),
     reviewFixOfRunId: z.string().uuid().optional(),
   })
   .superRefine((v, ctx) => {
@@ -573,6 +647,8 @@ export const AGENT_RUN_SPEC = {
         gate: { from: 'nodes.run.output.gate' },
         gateParts: { from: 'nodes.run.output.gateParts' },
         headSha: { from: 'nodes.run.output.headSha' },
+        mcp: { from: 'nodes.run.output.mcp' },
+        mcpEgress: { from: 'nodes.run.output.mcpEgress' },
         prNumber: { from: 'nodes.run.output.prNumber' },
         prUrl: { from: 'nodes.run.output.prUrl' },
         stoppedReason: { from: 'nodes.run.output.stoppedReason' },

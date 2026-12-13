@@ -80,6 +80,11 @@ const FAILURES: Record<string, Omit<AgentRunFailureView, 'code'>> = {
       'The branch was pushed, but opening the pull request failed. The branch is still there.',
     title: 'Pull request could not be opened',
   },
+  PUSH_PERMISSION_REQUIRED: {
+    explanation:
+      "Delivering an agent run needs the push permission (write, maintain or admin) on GitHub of the person it acts for, and that could not be confirmed: they lack it, have no linked GitHub identity, the run acts for no person (a service principal), the repository's host cannot be asked, or GitHub could not be reached. Nothing was pushed. Re-run with deliver none, or re-run as someone with push access; an administrator can waive the requirement with agentRun.requirePushPermission.",
+    title: 'Push permission required',
+  },
   SECURITY_GATE_FAILURE: {
     explanation:
       'The security gate found a critical issue in the change. Nothing was pushed and no pull request was opened.',
@@ -217,6 +222,8 @@ const NOT_FIXED_BY_RETRY: Record<string, string> = {
     'The model has no price while a USD budget applies, so another attempt fails the same way until it is priced.',
   PLUGIN_NOT_ENABLED:
     'The run needs a plugin that is not enabled, so another attempt fails the same way until it is.',
+  PUSH_PERMISSION_REQUIRED:
+    'Delivering this run needs push permission on GitHub for the person it acts for, so another attempt is refused until they have write access and a linked GitHub identity, or an administrator waives the requirement.',
   REPO_CREDENTIAL_HOST_MISMATCH:
     "No platform credential is configured for the repository's host, so another attempt fails the same way until one is.",
   REPO_HOST_MISCONFIGURED:
@@ -260,11 +267,13 @@ const REFUSED_UP_FRONT: ReadonlySet<string> = new Set([
 
 /**
  * Codes refused up front only when the re-run goes through the agent-run launch
- * (`gateway/lib/agentRunLaunch.ts`: the agent-runs switch and the approved-host check). A template
- * run's `/retry` checks neither, so there the attempt starts and fails the same way.
+ * (`gateway/lib/agentRunLaunch.ts`: the agent-runs switch, the approved-host check and, for a
+ * delivering run, the re-runner's push permission). A template run's `/retry` checks none of them,
+ * so there the attempt starts and fails the same way (a follow-up's push is checked in the worker).
  */
 const REFUSED_UP_FRONT_FOR_AGENT_RUNS: ReadonlySet<string> = new Set([
   'AGENT_RUNS_DISABLED',
+  'PUSH_PERMISSION_REQUIRED',
   'REPO_HOST_NOT_ALLOWED',
 ]);
 

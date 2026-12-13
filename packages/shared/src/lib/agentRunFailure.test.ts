@@ -104,7 +104,11 @@ describe('retryAdvice', () => {
     'REPO_HOST_MISCONFIGURED',
     'REPO_INSTALLATION_HOST_MISMATCH',
   ];
-  const UP_FRONT_FOR_AGENT_RUNS = ['AGENT_RUNS_DISABLED', 'REPO_HOST_NOT_ALLOWED'];
+  const UP_FRONT_FOR_AGENT_RUNS = [
+    'AGENT_RUNS_DISABLED',
+    'PUSH_PERMISSION_REQUIRED',
+    'REPO_HOST_NOT_ALLOWED',
+  ];
   const ALL = [
     'AGENT_NOT_LAUNCHABLE',
     'AGENT_RUNS_DISABLED',
@@ -116,6 +120,7 @@ describe('retryAdvice', () => {
     'MODEL_CONFIG_INVALID',
     'MODEL_UNPRICED',
     'PLUGIN_NOT_ENABLED',
+    'PUSH_PERMISSION_REQUIRED',
     'REPO_CREDENTIAL_HOST_MISMATCH',
     'REPO_HOST_MISCONFIGURED',
     'REPO_HOST_NOT_ALLOWED',
@@ -140,8 +145,24 @@ describe('retryAdvice', () => {
   });
 
   it('knows exactly the withheld codes', () => {
-    expect(ALL).toHaveLength(17);
+    expect(ALL).toHaveLength(18);
     expect(retryAdvice('AGENT_RUN_PUSH_POLICY: x')).toBeNull();
     expect(retryAdvice('AGENT_RUN_PATH_OUT_OF_SCOPE: x')).toBeNull();
+  });
+
+  // The launcher's GitHub access or an administrator's waiver fixes it, not instructions; the agent
+  // re-run's launch asks GitHub again before the attempt starts.
+  it('offers a plain Retry for a push-permission refusal, refused up front on an agent re-run', () => {
+    const agentRun = retryAdvice('PUSH_PERMISSION_REQUIRED: no push', { isAgentRun: true });
+    expect(agentRun).toMatchObject({ permanent: false, refusedUpFront: true });
+    expect(agentRun?.reason).toMatch(/push permission/);
+    expect(agentRun?.reason).toMatch(/administrator waives/);
+    expect(retryAdvice('PUSH_PERMISSION_REQUIRED: no push')?.refusedUpFront).toBe(false);
+  });
+
+  // A best-round restore failing is the container, not the configuration: another attempt can
+  // succeed, so the retry with instructions stays.
+  it('keeps the retry with instructions for a round-restore failure', () => {
+    expect(retryAdvice('AGENT_RUN_ROUND_RESTORE_FAILED: x', { isAgentRun: true })).toBeNull();
   });
 });

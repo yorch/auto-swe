@@ -97,6 +97,11 @@ export interface AgentBaseInput {
   adversaryTools?: boolean;
   adversaryVerify?: boolean;
   /**
+   * The agent the verifier pass runs instead of the adversary, on its own model. null = the
+   * adversary verifies. Needs `adversaryKey` and `adversaryVerify`; platform-ADMIN only.
+   */
+  adversaryVerifierKey?: string | null;
+  /**
    * Activation belongs to the lineage, not to a version: it is preserved, not set, unless the
    * caller asks for it back. `true` reactivates a deactivated lineage deliberately — what a restore
    * refuses to do as a side effect. There is no `false`: deactivating is `deactivateAgentLineage`,
@@ -124,33 +129,41 @@ export async function adversarySaveError(
     adversaryRunTests?: boolean;
     adversaryTools?: boolean;
     adversaryVerify?: boolean;
+    adversaryVerifierKey?: string | null;
   },
   scopeKey: AgentScopeKey,
-  keyChanged: boolean
+  keyChanged: boolean,
+  verifierChanged = false
 ): Promise<AdversarySaveError | null> {
-  const local = adversaryPairingError(merged, keyChanged);
+  const local = adversaryPairingError(merged, keyChanged, verifierChanged);
   if (local) {
     return local;
   }
-  const key = merged.adversaryKey ?? null;
-  if (key === null || !keyChanged) {
-    return null;
-  }
   const scoped = scopeWhere(scopeKey);
-  const found = await prisma.agent.findFirst({
-    select: { id: true },
-    where: {
-      isActive: true,
-      key,
-      OR: [{ scope: 'GLOBAL' }, { ...scoped, key }],
-    },
-  });
-  return found
-    ? null
-    : {
-        code: 'ADVERSARY_NOT_FOUND',
-        message: `No active agent '${key}' is reachable from this agent's scope.`,
-      };
+  const reachable = async (key: string) =>
+    prisma.agent.findFirst({
+      select: { id: true },
+      where: {
+        isActive: true,
+        key,
+        OR: [{ scope: 'GLOBAL' }, { ...scoped, key }],
+      },
+    });
+  const key = merged.adversaryKey ?? null;
+  if (key !== null && keyChanged && !(await reachable(key))) {
+    return {
+      code: 'ADVERSARY_NOT_FOUND',
+      message: `No active agent '${key}' is reachable from this agent's scope.`,
+    };
+  }
+  const verifierKey = merged.adversaryVerifierKey ?? null;
+  if (verifierKey !== null && verifierChanged && !(await reachable(verifierKey))) {
+    return {
+      code: 'ADVERSARY_NOT_FOUND',
+      message: `No active agent '${verifierKey}' is reachable from this agent's scope, so it cannot be the verifier.`,
+    };
+  }
+  return null;
 }
 
 /** The runtime and model a version would end up with after merging `base` over `current`. */
@@ -795,9 +808,10 @@ async function effectiveModelSpec(
 }
 
 /**
- * Advisory: the paired adversary runs on the same model family as the agent. The adversary is
- * the latest active agent of its key at the version's own scope, then a team's organization,
- * then GLOBAL (the order a run resolves it in); each side's model follows `inheritsModelFrom`. Empty with no pairing.
+ * Advisory: the paired adversary, or the verifier the version names, runs on the same model family
+ * as the agent. Each is the latest active agent of its key at the version's own scope, then a
+ * team's organization, then GLOBAL (the order a run resolves it in); each side's model follows
+ * `inheritsModelFrom`. Empty with no pairing.
  */
 export async function adversaryFamilyWarnings(
   prisma: PrismaClient,
@@ -806,42 +820,61 @@ export async function adversaryFamilyWarnings(
   if (!agent.adversaryKey) {
     return [];
   }
-  const adversaryKey = agent.adversaryKey;
   const select = { inheritsModelFrom: true, modelSpec: true } as const;
-  // The order a run resolves it in: the version's own scope, a team's organization, then GLOBAL.
-  const candidates: AgentScopeKey[] = [];
-  if (agent.scope !== 'GLOBAL') {
-    candidates.push({ ...agent, key: adversaryKey });
-  }
-  if (agent.scope === 'TEAM' && agent.teamId) {
-    const team = await prisma.team.findUnique({
-      select: { orgId: true },
-      where: { id: agent.teamId },
-    });
-    if (team?.orgId) {
-      candidates.push({ key: adversaryKey, orgId: team.orgId, scope: 'ORGANIZATION' });
+  let orgId: string | null | undefined;
+  const paired = async (pairedKey: string) => {
+    // The order a run resolves it in: the version's own scope, a team's organization, then GLOBAL.
+    const candidates: AgentScopeKey[] = [];
+    if (agent.scope !== 'GLOBAL') {
+      candidates.push({ ...agent, key: pairedKey });
     }
-  }
-  candidates.push({ key: adversaryKey, scope: 'GLOBAL' });
-  let adversary: { inheritsModelFrom: string | null; modelSpec: string | null } | null = null;
-  for (const candidate of candidates) {
-    adversary = await prisma.agent.findFirst({
-      orderBy: { version: 'desc' },
-      select,
-      where: { ...scopeWhere(candidate), isActive: true },
-    });
-    if (adversary) {
-      break;
+    if (agent.scope === 'TEAM' && agent.teamId) {
+      if (orgId === undefined) {
+        const team = await prisma.team.findUnique({
+          select: { orgId: true },
+          where: { id: agent.teamId },
+        });
+        orgId = team?.orgId ?? null;
+      }
+      if (orgId) {
+        candidates.push({ key: pairedKey, orgId, scope: 'ORGANIZATION' });
+      }
     }
-  }
-  if (!adversary) {
+    candidates.push({ key: pairedKey, scope: 'GLOBAL' });
+    for (const candidate of candidates) {
+      const row = await prisma.agent.findFirst({
+        orderBy: { version: 'desc' },
+        select,
+        where: { ...scopeWhere(candidate), isActive: true },
+      });
+      if (row) {
+        return row;
+      }
+    }
+    return null;
+  };
+  const adversary = await paired(agent.adversaryKey);
+  const verifier =
+    agent.adversaryVerify && agent.adversaryVerifierKey
+      ? await paired(agent.adversaryVerifierKey)
+      : null;
+  if (!adversary && !verifier) {
     return [];
   }
-  return pairingFamilyWarnings(
-    prisma,
-    await effectiveModelSpec(prisma, agent),
-    await effectiveModelSpec(prisma, adversary)
-  );
+  const workerSpec = await effectiveModelSpec(prisma, agent);
+  return [
+    ...(adversary
+      ? await pairingFamilyWarnings(prisma, workerSpec, await effectiveModelSpec(prisma, adversary))
+      : []),
+    ...(verifier
+      ? await pairingFamilyWarnings(
+          prisma,
+          workerSpec,
+          await effectiveModelSpec(prisma, verifier),
+          'verifier'
+        )
+      : []),
+  ];
 }
 
 /**
@@ -946,6 +979,7 @@ export async function createAgent(
           adversaryRounds: base.adversaryRounds ?? null,
           adversaryRunTests: base.adversaryRunTests ?? false,
           adversaryTools: base.adversaryTools ?? false,
+          adversaryVerifierKey: base.adversaryVerifierKey ?? null,
           adversaryVerify: base.adversaryVerify ?? false,
           channelId: scopeWhere(key).channelId,
           createdById: actorId,
@@ -1084,6 +1118,7 @@ export async function updateAgent(
           adversaryRounds: pick(base.adversaryRounds, current.adversaryRounds),
           adversaryRunTests: pick(base.adversaryRunTests, current.adversaryRunTests),
           adversaryTools: pick(base.adversaryTools, current.adversaryTools),
+          adversaryVerifierKey: pick(base.adversaryVerifierKey, current.adversaryVerifierKey),
           adversaryVerify: pick(base.adversaryVerify, current.adversaryVerify),
           channelId: current.channelId,
           createdById: actorId,

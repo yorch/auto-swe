@@ -192,7 +192,7 @@ describe("resolveAgentMcpBinding: the run's team must reach the bound connection
   const agent = () => ({ key: 'implementer', mcpConnectionId: 'c1', toolKeys: ['mcp'] }) as never;
   const conn = (over: Record<string, unknown> = {}) =>
     mcpConn({ shares: [], teamId: 'team-b', ...over });
-  const refused = { connectionId: 'c1', kind: 'refused' };
+  const refused = { connectionId: 'c1', kind: 'refused', reason: 'refused' };
 
   it("binds a connection shared with the run's team", async () => {
     mockedFetchActiveAgent.mockResolvedValue(agent());
@@ -304,14 +304,70 @@ describe("resolveAgentMcpBinding: the run's team must reach the bound connection
     mockedFetchActiveAgent.mockResolvedValue(agent());
     findUnique.mockRejectedValueOnce(new Error('db down'));
     const tracer = { addActivityEvent: vi.fn() };
-    expect(await resolveAgentMcpBinding('implementer', { teamId: 'team-b' }, { tracer })).toEqual(
-      refused
-    );
+    expect(await resolveAgentMcpBinding('implementer', { teamId: 'team-b' }, { tracer })).toEqual({
+      ...refused,
+      reason: 'check_failed',
+    });
     expect(findUnique).toHaveBeenCalledTimes(1);
     expect(tracer.addActivityEvent).toHaveBeenCalledWith({
       name: 'mcp.binding_refused',
       outputJson: { agentKey: 'implementer', connectionId: 'c1', reason: 'check_failed' },
     });
+  });
+
+  it("binds an agent run's connection only when its launcher reaches it", async () => {
+    mockedFetchActiveAgent.mockResolvedValue(agent());
+    const tracer = { addActivityEvent: vi.fn() };
+    const members = (userIds: string[]) => ({
+      shares: [],
+      team: { memberships: userIds.map((userId) => ({ userId })) },
+    });
+    // The run's team owns it, but the launcher is a member of neither it nor a team it is shared with.
+    findUnique.mockResolvedValueOnce(conn() as never).mockResolvedValueOnce(members([]) as never);
+    expect(
+      await resolveAgentMcpBinding(
+        'implementer',
+        { orgId: 'org-1' },
+        { tenant: { launcher: { kind: 'user', userId: 'u1' }, teamId: 'team-b' }, tracer }
+      )
+    ).toEqual({ ...refused, reason: 'launcher_unreachable' });
+    expect(tracer.addActivityEvent).toHaveBeenCalledWith({
+      name: 'mcp.binding_refused',
+      outputJson: { agentKey: 'implementer', connectionId: 'c1', reason: 'launcher_unreachable' },
+    });
+    // A member of the owning team: bound.
+    findUnique
+      .mockResolvedValueOnce(conn() as never)
+      .mockResolvedValueOnce(members(['u1']) as never)
+      .mockResolvedValueOnce(conn() as never);
+    expect(
+      await resolveAgentMcpUrl(
+        'implementer',
+        { orgId: 'org-1' },
+        { tenant: { launcher: { kind: 'user', userId: 'u1' }, teamId: 'team-b' } }
+      )
+    ).toEqual({ url: 'https://mcp.example.com/mcp' });
+    // Nobody to act for (a run with no recorded launcher): refused.
+    findUnique.mockResolvedValueOnce(conn() as never);
+    expect(
+      await resolveAgentMcpBinding(
+        'implementer',
+        { orgId: 'org-1' },
+        { tenant: { launcher: { kind: 'none' }, teamId: 'team-b' } }
+      )
+    ).toEqual({ ...refused, reason: 'launcher_unreachable' });
+    // A service principal's team that owns it: bound.
+    findUnique
+      .mockResolvedValueOnce(conn() as never)
+      .mockResolvedValueOnce({ shares: [], teamId: 'team-b' } as never)
+      .mockResolvedValueOnce(conn() as never);
+    expect(
+      await resolveAgentMcpUrl(
+        'implementer',
+        { orgId: 'org-1' },
+        { tenant: { launcher: { kind: 'team', teamId: 'team-b' }, teamId: 'team-b' } }
+      )
+    ).toEqual({ url: 'https://mcp.example.com/mcp' });
   });
 
   it('binds nothing, and refuses nothing, for an inactive connection', async () => {

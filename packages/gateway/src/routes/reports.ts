@@ -779,6 +779,7 @@ export const reportsRoutes: FastifyPluginAsync = async (fastify) => {
                     agentKey: true,
                     delivered: true,
                     humanActedOn: true,
+                    humanActedOnFile: true,
                     ruling: true,
                     runId: true,
                     verified: true,

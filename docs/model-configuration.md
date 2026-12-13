@@ -502,7 +502,7 @@ agent run's worker with an adversary from a **different family** where the deplo
 one provider. A catalog row's optional `family` (`claude`, `gpt`, `gemini` for the built-in rows)
 names the family; a row without one is classed from its spec (the provider for `anthropic`,
 `openai` and `google`, the vendor segment of a routed spec, a known model-name prefix, else the
-provider name). Set `family` on a custom row at `/api/v1/platform/model-catalog` to group an
+provider name). Set `family` on a custom row in the **Family** field of the catalog tab's add/edit form (lowercase letters, digits, `.` `_` `-`; blank lets the spec decide), or at `/api/v1/platform/model-catalog`, to group an
 OpenAI-compatible model with the family it belongs to. A same-family pairing is only advised
 against — in the agent library save, the launch form and response, and the run's outcome — see
 [agent runs, model family](./agent-runs.md#model-family).

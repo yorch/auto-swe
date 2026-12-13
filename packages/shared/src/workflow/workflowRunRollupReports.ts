@@ -196,6 +196,7 @@ export function qualityAdversaryFromRollups(
     | 'findings'
     | 'fixed'
     | 'humanActedOn'
+    | 'humanActedOnFile'
     | 'ruled'
     | 'verifiedFalse'
     | 'verifiedTrue'
@@ -213,6 +214,8 @@ export function qualityAdversaryFromRollups(
       findings: 0,
       fixed: 0,
       humanActedOn: 0,
+      humanActedOnFile: 0,
+      humanActedOnFileRate: null,
       humanActedOnRate: null,
       resolutionRate: null,
       ruled: 0,
@@ -230,12 +233,14 @@ export function qualityAdversaryFromRollups(
     group.verifiedTrue += row.verifiedTrue;
     group.verifiedFalse += row.verifiedFalse;
     group.humanActedOn += row.humanActedOn;
+    group.humanActedOnFile += row.humanActedOnFile;
     group.delivered += row.delivered;
     groups.set(key, group);
   }
   const byAdversary = [...groups.values()]
     .map((group) => ({
       ...group,
+      humanActedOnFileRate: rate(group.humanActedOnFile, group.findings),
       humanActedOnRate: rate(group.humanActedOn, group.findings),
       resolutionRate: rate(group.fixed, group.ruled),
       unconfirmedRate: rate(group.verifiedFalse, group.verifiedTrue + group.verifiedFalse),

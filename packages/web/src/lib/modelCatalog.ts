@@ -6,6 +6,29 @@
 export type ModelKind = 'CHAT' | 'EMBEDDING';
 export type ModelStatus = 'ACTIVE' | 'DEPRECATED' | 'RETIRED';
 
+/** The shape the gateway accepts for a catalog row's `family` (`routes/modelCatalog.ts`). */
+export const MODEL_FAMILY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+/**
+ * Normalise a typed family the way the API does (trim, lower-case) and check it. A blank value is
+ * valid and means null, so the spec decides the family.
+ */
+export function parseModelFamily(
+  raw: string
+): { ok: true; family: string | null } | { ok: false; error: string } {
+  const family = raw.trim().toLowerCase();
+  if (family === '') {
+    return { family: null, ok: true };
+  }
+  if (!MODEL_FAMILY_PATTERN.test(family)) {
+    return {
+      error: 'Family must be lowercase letters, digits, . _ or - (up to 64 characters).',
+      ok: false,
+    };
+  }
+  return { family, ok: true };
+}
+
 export interface ModelCatalogEntry {
   id: string;
   provider: string;

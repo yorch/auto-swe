@@ -51,6 +51,7 @@ vi.mock('../lib/runSteering.js', () => ({ createSteeringPrepareStep: vi.fn(() =>
 vi.mock('../lib/usdCapGuard.js', () => ({ assertModelPricedForUsdCap: vi.fn(async () => {}) }));
 vi.mock('./runAgent.js', () => ({ runAgent: m.runAgent }));
 
+import { resolveAgentMcpUrl } from '../lib/config/mcpConnection.js';
 import { runRepolessAgent } from './runRepolessAgentTask.js';
 
 const input = {
@@ -58,6 +59,7 @@ const input = {
   baseCtx: { orgId: 'org-1', teamId: 'team-1' },
   effective: { maxSteps: 7, maxWallClockSeconds: 60 },
   key: 'contentWriter',
+  launcher: { kind: 'user', userId: 'user-1' } as const,
   prompt: 'look at the docs site',
   runId: 'run-1',
 };
@@ -208,4 +210,13 @@ describe('a repo-less child that does not grant the browser', () => {
       expect(event('agent.browser_egress')).toBeUndefined();
     }
   );
+});
+
+describe("a repo-less child's MCP", () => {
+  it('is checked against the team it is billed to and the launcher it acts for', async () => {
+    await runRepolessAgent(input);
+    expect(vi.mocked(resolveAgentMcpUrl).mock.calls[0]?.[2]).toMatchObject({
+      tenant: { launcher: { kind: 'user', userId: 'user-1' }, teamId: 'team-1' },
+    });
+  });
 });

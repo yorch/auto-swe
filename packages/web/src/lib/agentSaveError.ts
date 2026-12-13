@@ -28,12 +28,17 @@ const ADVERSARY_MESSAGES: Record<string, string> = {
     'Running tests, read-only tools and verification ground the adversary, so they need an adversary agent. Choose one, or turn them off.',
   ADVERSARY_KEY_INVALID:
     'The adversary key is not valid. Use letters, digits, dot, dash or underscore, or clear it for no adversary.',
-  ADVERSARY_NOT_FOUND: 'No agent has that adversary key. Pick an existing agent from the library.',
+  ADVERSARY_NOT_FOUND:
+    'No agent has that adversary (or verifier) key. Pick an existing agent from the library.',
   ADVERSARY_NOT_LAUNCHABLE:
     'That agent cannot act as an adversary: it is inactive or not launchable. Pick another one.',
   ADVERSARY_ROUNDS_INVALID: 'Reviews per run must be a whole number from 1 to 5.',
   ADVERSARY_ROUNDS_WITHOUT_KEY:
     'Reviews per run needs an adversary agent. Choose one, or clear the number of reviews.',
+  ADVERSARY_VERIFIER_WITHOUT_KEY:
+    'A verifier agent checks the adversary’s findings, so it needs an adversary agent. Choose one, or clear the verifier.',
+  ADVERSARY_VERIFIER_WITHOUT_VERIFY:
+    'A verifier agent needs Verify blocking findings on. Turn it on, or clear the verifier.',
 };
 
 /**

@@ -35,6 +35,7 @@ export interface QualityAdversaryRow {
   adversaryModelSpec: string;
   agentKey: string;
   findings: number;
+  humanActedOnFileRate?: number | null;
   humanActedOnRate: number | null;
   resolutionRate: number | null;
   ruled: number;
@@ -257,7 +258,7 @@ export function ReportTabPanel({ data, tab }: { data: ReportTabData; tab: Report
             <Rows
               rows={(report.adversary?.byAdversary ?? []).map(
                 (row) =>
-                  `${row.agentKey} reviewed by ${row.adversaryModelSpec} (worker ${row.workerModelSpec}): ${row.findings} findings · ${percent(row.resolutionRate)} fixed of ${row.ruled} ruled · ${percent(row.withdrawnRate)} withdrawn · ${percent(row.unconfirmedRate)} unconfirmed by a verifier · ${percent(row.humanActedOnRate)} raised again by a person`
+                  `${row.agentKey} reviewed by ${row.adversaryModelSpec} (worker ${row.workerModelSpec}): ${row.findings} findings · ${percent(row.resolutionRate)} fixed of ${row.ruled} ruled · ${percent(row.withdrawnRate)} withdrawn · ${percent(row.unconfirmedRate)} unconfirmed by a verifier · ${percent(row.humanActedOnRate)} raised again by a person near the line · ${percent(row.humanActedOnFileRate ?? null)} raised on the file only`
               )}
             />
           </>

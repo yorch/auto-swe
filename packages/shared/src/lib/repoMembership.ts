@@ -8,7 +8,7 @@
  * unable to do there what they can do everywhere else. Management is a
  * different question (owning team only) and is not answered here.
  */
-import type { Prisma } from '../index.js';
+import type { Prisma, PrismaClient } from '../index.js';
 
 /** The membership rows a repository's owning team and shared teams carry. */
 export interface RepoMembers<M> {
@@ -164,4 +164,41 @@ export function templateMayUseConnection(
   templateTeamId: string | null
 ): boolean {
   return templateTeamId === null || teamMayUseConnection(connection, templateTeamId);
+}
+
+/**
+ * Who a run acts for, when deciding whether it may use a connection the run's own configuration
+ * names (an agent run's MCP connection): a person, a service principal's team, or nobody.
+ */
+export type ConnectionReacher =
+  | { kind: 'user'; userId: string }
+  | { kind: 'team'; teamId: string }
+  | { kind: 'none' };
+
+/**
+ * May `reacher` use the connection? A person must be a member of its owning team or of a team it
+ * is shared with ({@link isRepoMember}); a service principal's team must own it or have it shared
+ * ({@link isRepoTeam}); nobody may not. A missing connection is false. Throws on a database error:
+ * the caller decides what an unanswered question means.
+ */
+export async function reacherMayUseConnection(
+  prisma: PrismaClient,
+  connectionId: string,
+  reacher: ConnectionReacher
+): Promise<boolean> {
+  if (reacher.kind === 'none') {
+    return false;
+  }
+  if (reacher.kind === 'team') {
+    const connection = await prisma.connection.findUnique({
+      select: { shares: { select: { teamId: true } }, teamId: true },
+      where: { id: connectionId },
+    });
+    return connection ? isRepoTeam(connection, reacher.teamId) : false;
+  }
+  const connection = await prisma.connection.findUnique({
+    select: repoMembersSelect({ userId: true }, { userId: reacher.userId }),
+    where: { id: connectionId },
+  });
+  return connection ? isRepoMember(connection, reacher.userId) : false;
 }

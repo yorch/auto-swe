@@ -63,7 +63,7 @@ import {
   scopeLabel,
   toolKeysLabel,
 } from '@/lib/agentDisplay';
-import { buildAgentUpdate } from '@/lib/agentEditPatch';
+import { buildAgentUpdate, normaliseAdversaryCreate } from '@/lib/agentEditPatch';
 import { describeAgentSaveError } from '@/lib/agentSaveError';
 import { errMsg } from '@/lib/errors';
 import { HELP_LINKS } from '@/lib/helpLinks';
@@ -293,10 +293,12 @@ function AgentLibraryContent() {
     setCreateError(null);
     try {
       const res = await createAgent.mutateAsync(
-        cleanAgentPayload({
-          ...createForm,
-          harnessProfiles: createProfiles,
-        }) as CreateAgentBody
+        cleanAgentPayload(
+          normaliseAdversaryCreate({
+            ...createForm,
+            harnessProfiles: createProfiles,
+          })
+        ) as CreateAgentBody
       );
       finishSave('Agent created', res);
       closeCreate();

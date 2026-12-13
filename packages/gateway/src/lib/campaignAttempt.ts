@@ -656,7 +656,7 @@ export async function startCampaignAttempt(c: AttemptContext): Promise<AttemptRe
   if (!decision.ok) {
     return refuse('LAUNCH_REFUSED', `The launch is no longer authorized: ${decision.reason}`);
   }
-  const push = await checkPushPermission(prisma, launcher.id, repo);
+  const push = await checkPushPermission(prisma, { kind: 'user', userId: launcher.id }, repo);
   if (!push.ok) {
     return refuse('PUSH_PERMISSION_REQUIRED', push.reason);
   }

@@ -7,6 +7,7 @@ import { assertEncryptionKeyConfigured } from '@auto-swe/shared/lib/crypto';
 import { assertWorkspaceInfraEnv, resolveWorkspaceInfra } from '@auto-swe/shared/lib/systemConfig';
 import { assertBuiltinStepsRegistered } from '@auto-swe/shared/workflow';
 import { DefaultLogger, NativeConnection, Runtime, Worker } from '@temporalio/worker';
+import { sweepStaleSetupArchives } from './activities/agentRunSetupArchive.js';
 import * as activities from './activities/index.js';
 import { otel } from './instrument.js';
 import { activityNodeTagInterceptor } from './lib/activityNodeTag.js';
@@ -114,6 +115,15 @@ async function run() {
   // editor cannot render it. Cheap, synchronous, and better failed here than
   // discovered on the first template save.
   assertBuiltinStepsRegistered();
+
+  // An agent run's adversary keeps its setup archive in the temp directory until its activity
+  // ends; one a killed worker left behind would otherwise stay until the disk filled.
+  const staleArchives = await sweepStaleSetupArchives();
+  if (staleArchives > 0) {
+    console.warn(
+      `Removed ${staleArchives} stale adversary setup archive(s) from the temp directory.`
+    );
+  }
 
   // Temporal reads the concurrency cap when the worker is created, so it is an
   // environment variable (`WORKER_MAX_CONCURRENT_ACTIVITIES`): changing it means
