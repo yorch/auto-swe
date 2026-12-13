@@ -1,4 +1,4 @@
-import { cacheMultipliers } from '@auto-swe/shared/lib/builtinModels';
+import { builtinModelFamily, cacheMultipliers } from '@auto-swe/shared/lib/builtinModels';
 import { knownModels } from '@auto-swe/shared/lib/modelDiscovery';
 import { runModelDiscovery } from '@auto-swe/shared/lib/modelSuggestions';
 import { DEFAULT_ROLE_PRICING } from '@auto-swe/shared/workflow/costEstimator';
@@ -35,6 +35,14 @@ const CatalogFields = {
   cacheWrite1hMultiplier: Multiplier,
   cacheWrite5mMultiplier: Multiplier,
   displayName: z.string().trim().min(1).max(200).nullable().optional(),
+  /** The model family (`claude`, `gpt`, ...); null clears it so the spec decides. Advisory only. */
+  family: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, 'family must be lowercase letters, digits, . _ or -')
+    .nullable()
+    .optional(),
   inputUsdPerMTok: Price,
   kind: KindSchema.optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
@@ -436,6 +444,7 @@ export const modelCatalogRoutes: FastifyPluginAsync = async (fastify) => {
           cacheReadMultiplier: null,
           cacheWrite1hMultiplier: null,
           cacheWrite5mMultiplier: null,
+          family: builtinModelFamily(builtin),
           inputUsdPerMTok: builtin.inputUsdPerMTok,
           isCustomized: false,
           kind: builtin.kind,

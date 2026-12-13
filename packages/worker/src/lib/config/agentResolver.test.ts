@@ -7,6 +7,7 @@ const {
   inActivity,
   persistTrace,
   profileFindMany,
+  recordResolution,
   ttls,
   revisionFindMany,
   warn,
@@ -17,6 +18,7 @@ const {
   inActivity: { value: false },
   persistTrace: vi.fn(async () => undefined),
   profileFindMany: vi.fn(),
+  recordResolution: vi.fn(async () => undefined),
   revisionFindMany: vi.fn(),
   ttls: [] as number[],
   warn: vi.fn(),
@@ -26,6 +28,7 @@ vi.mock('@temporalio/activity', () => ({
 }));
 vi.mock('../activityContext.js', () => ({ persistActivityTrace: persistTrace }));
 vi.mock('../activityLog.js', () => ({ logWarn: warn }));
+vi.mock('./agentResolutions.js', () => ({ recordAgentResolution: recordResolution }));
 vi.mock('@auto-swe/shared/db', () => ({
   prisma: {
     agent: { findFirst: agentFindFirst },
@@ -204,6 +207,36 @@ describe('resolveAgent — model inheritance', () => {
     expect(r.model.spec).toBe('anthropic/claude-opus-4-8');
     expect(r.skills.map((s) => s.name)).toEqual(['sec']); // sub-role's own skills
     expect(mockedResolveCred).toHaveBeenCalledWith('anthropic', undefined);
+  });
+
+  it('reports the chain it walked and records each parent beside the agent', async () => {
+    // biome-ignore lint/suspicious/noExplicitAny: arg inspection
+    agentFindFirst.mockImplementation(async (args: any) =>
+      args.where.key === 'securityReviewer'
+        ? agentRow({
+            id: 'sec-row',
+            inheritsModelFrom: 'reviewer',
+            key: 'securityReviewer',
+            modelSpec: null,
+            version: 3,
+          })
+        : agentRow({ id: 'rev-row', key: 'reviewer', version: 5 })
+    );
+    const r = await resolveAgent('securityReviewer');
+    expect(r.modelChain).toEqual([{ id: 'rev-row', key: 'reviewer', scope: 'GLOBAL', version: 5 }]);
+    expect(recordResolution.mock.calls).toEqual([
+      ['securityReviewer', { id: 'sec-row', scope: 'GLOBAL', version: 3 }],
+      ['reviewer', { id: 'rev-row', scope: 'GLOBAL', version: 5 }],
+    ]);
+  });
+
+  it('records no parent for an agent that carries its own model', async () => {
+    agentFindFirst.mockResolvedValue(agentRow({ id: 'rev-row' }));
+    const r = await resolveAgent('reviewer');
+    expect(r.modelChain).toEqual([]);
+    expect(recordResolution.mock.calls).toEqual([
+      ['reviewer', { id: 'rev-row', scope: 'GLOBAL', version: 1 }],
+    ]);
   });
 
   it('throws ConfigMissingError when the inherited parent is missing', async () => {
@@ -606,6 +639,27 @@ describe('resolveAgent — a row named by id (a follow-up’s recorded row)', ()
       key: 'reviewer',
       scope: 'GLOBAL',
     });
+  });
+
+  it('resolves a parent named by id too, within the same tenancy', async () => {
+    agentFindFirst
+      .mockResolvedValueOnce(
+        agentRow({ id: 'child-row', inheritsModelFrom: 'reviewer', key: 'sec', modelSpec: null })
+      )
+      .mockResolvedValueOnce(agentRow({ id: 'parent-row', scope: 'ORGANIZATION' }));
+    const r = await resolveAgent('sec', {
+      agentRowIds: { reviewer: 'parent-row', sec: 'child-row' },
+      orgId: 'o1',
+    });
+    expect(agentFindFirst.mock.calls[1]?.[0].where).toEqual({
+      id: 'parent-row',
+      isActive: true,
+      key: 'reviewer',
+      OR: [{ scope: 'GLOBAL' }, { orgId: 'o1', scope: 'ORGANIZATION' }],
+    });
+    expect(r.modelChain).toEqual([
+      { id: 'parent-row', key: 'reviewer', scope: 'ORGANIZATION', version: 1 },
+    ]);
   });
 
   it('is part of the cache key', async () => {

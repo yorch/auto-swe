@@ -503,6 +503,11 @@ model PullRequest {
   /// text, untrusted: capped on write and rendered as plain text.
   title      String?
   isDraft    Boolean         @default(false) @map("is_draft")
+  /// The Temporal run id of the execution that opened the pull request (an agent run's), so a
+  /// follow-up reproduces that execution's recorded agent rows, runtimes and plugin versions and
+  /// not a later execution's under the same workflow id. NULL for rows written before it existed
+  /// and for pull requests opened outside an agent run.
+  temporalRunId String?      @map("temporal_run_id")
   openedAt   DateTime        @default(now()) @map("opened_at") @db.Timestamptz
   mergedAt   DateTime?       @map("merged_at") @db.Timestamptz
   closedAt   DateTime?       @map("closed_at") @db.Timestamptz
@@ -2682,6 +2687,8 @@ model WorkflowRun {
   /// resolves its original run's rows by id from here. Null until the run resolves an agent, and
   /// for runs created before the column existed (their follow-ups read `agentVersions`).
   agentResolutions  Json?             @map("agent_resolutions")
+  /// What an adversary reported against this run's output, one row per finding (measurement).
+  adversaryFindings AdversaryFinding[]
   /// Snapshot of every run-pinned registry setting, taken when the run began.
   /// `resolveSetting` reads these instead of the live cascade for keys marked
   /// `runPinned`, so changing a knob mid-run cannot alter a decision the run
@@ -2989,6 +2996,83 @@ model ReviewVerdictDailyRollup {
   @@index([repoId, day])
   @@index([launchedById, day])
   @@map("review_verdict_daily_rollups")
+}
+
+/// One finding an adversary agent reported against a run's output, recorded per review round so a
+/// deployment can measure whether a pairing finds real problems: how many the worker fixed, how many
+/// the adversary withdrew, how many a verifier could not confirm, and how many a person later acted
+/// on in a pull-request review thread. `findingId` is the stable id the review loop gave it
+/// (`f<round>-<n>`); a row is written once per `(run, execution, findingId)` and later only gains
+/// its ruling, `delivered` and `humanActedOn` marks. Removed with its run.
+model AdversaryFinding {
+  id                 String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  runId              String      @map("run_id") @db.Uuid
+  run                WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  /// Temporal run id of the execution that recorded the finding; a rerun reusing the workflow id
+  /// records its own rows.
+  temporalRunId      String      @map("temporal_run_id")
+  round              Int
+  findingId          String      @map("finding_id")
+  severity           String
+  path               String
+  line               Int?
+  title              String
+  category           String?
+  isNew              Boolean     @default(true) @map("is_new")
+  /// `fixed`, `not_fixed` or `withdrawn`: the adversary's ruling on this finding in the round after
+  /// it was raised. Null until a later round ruled on it.
+  ruling             String?
+  rulingReason       String?     @map("ruling_reason")
+  /// Whether a verifier confirmed it; null when no verifier ran.
+  verified           Boolean?
+  /// Whether this finding belongs to the round whose tree the run delivered.
+  delivered          Boolean     @default(false)
+  /// A person raised the same path (and line, when both are known) in a pull-request review thread
+  /// that a feedback run answered.
+  humanActedOn       Boolean     @default(false) @map("human_acted_on")
+  agentKey           String      @map("agent_key")
+  agentVersion       Int?        @map("agent_version")
+  adversaryModelSpec String      @map("adversary_model_spec")
+  workerModelSpec    String      @map("worker_model_spec")
+  createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([runId, temporalRunId, findingId])
+  @@index([runId])
+  @@index([createdAt])
+  @@map("adversary_findings")
+}
+
+/// Daily aggregate of `AdversaryFinding` per adversary model and agent, built by the workflow-run
+/// rollup sweep in the same transaction as `ReviewVerdictDailyRollup`. `day` is the run's start day.
+model AdversaryFindingDailyRollup {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  day                DateTime @db.Date
+  bucketVersion      Int      @default(4) @map("bucket_version")
+  dimensionKey       String   @map("dimension_key")
+  orgId              String?  @map("org_id") @db.Uuid
+  teamId             String?  @map("team_id") @db.Uuid
+  repoId             String?  @map("repo_id") @db.Uuid
+  launchedById       String?  @map("launched_by_id") @db.Uuid
+  agentKey           String   @map("agent_key")
+  adversaryModelSpec String   @map("adversary_model_spec")
+  workerModelSpec    String   @map("worker_model_spec")
+  findings           Int
+  ruled              Int
+  fixed              Int
+  withdrawn          Int
+  verifiedTrue       Int      @map("verified_true")
+  verifiedFalse      Int      @map("verified_false")
+  humanActedOn       Int      @map("human_acted_on")
+  delivered          Int
+  builtAt            DateTime @default(now()) @map("built_at") @db.Timestamptz
+
+  @@unique([day, dimensionKey])
+  @@index([day])
+  @@index([orgId, day])
+  @@index([teamId, day])
+  @@index([repoId, day])
+  @@index([launchedById, day])
+  @@map("adversary_finding_daily_rollups")
 }
 
 /// Watermark for a scheduled derived-data sweep. A capped rollup sweep keeps the
@@ -4063,6 +4147,9 @@ model ModelCatalogEntry {
   cacheWrite1hMultiplier Float?      @map("cache_write_1h_multiplier")
   status                 ModelStatus @default(ACTIVE)
   notes                  String?
+  /// The model family (`claude`, `gpt`, `gemini`, ...); null = derive it from the spec
+  /// (`modelFamily`). Advisory: it only drives the worker/adversary pairing warning.
+  family                 String?
   isBuiltIn              Boolean     @default(false) @map("is_built_in")
   /// Set by any admin edit to a built-in row; seeding then leaves it alone.
   isCustomized           Boolean     @default(false) @map("is_customized")
@@ -5003,6 +5090,13 @@ model Agent {
   // a version field like the others, and not inherited along `inheritsModelFrom`.
   adversaryKey       String?     @map("adversary_key")
   adversaryRounds    Int?        @map("adversary_rounds")
+  // Opt-in grounding of the paired adversary, version fields like the pairing (they need it):
+  // run the repository's test command on a review copy of each round's change before the review,
+  // give the adversary read-only tools over that copy, and confirm its CRITICAL/HIGH findings with
+  // one more call.
+  adversaryRunTests  Boolean     @default(false) @map("adversary_run_tests")
+  adversaryTools     Boolean     @default(false) @map("adversary_tools")
+  adversaryVerify    Boolean     @default(false) @map("adversary_verify")
   // Provenance: null = core platform; 'swe-starter' = SWE seed content.
   origin             String?
   isBuiltIn          Boolean     @default(false) @map("is_built_in")

@@ -19,6 +19,8 @@
  *  - Gemini 2.5 Pro / 3.1 Pro >200K-token surcharge (input doubles)
  */
 
+import { builtinProviderFamily } from './modelFamily.js';
+
 /**
  * Where this table lives in the repository. The `model-catalog-refresh` template, its
  * precondition step, its changed-files guard and its gate all name this one constant;
@@ -48,6 +50,15 @@ export interface BuiltinModel {
    * row nor the header can widen the allowlist.
    */
   priceSourceUrl: string;
+}
+
+/**
+ * The family a built-in model belongs to, seeded into the catalog's `family` column:
+ * `anthropic` → `claude`, `openai` → `gpt`, `google` → `gemini`. A provider this repo ships
+ * no client for has none.
+ */
+export function builtinModelFamily(model: Pick<BuiltinModel, 'provider'>): string | null {
+  return builtinProviderFamily(model.provider) ?? null;
 }
 
 export function builtinModelSpec(model: Pick<BuiltinModel, 'provider' | 'modelId'>): string {

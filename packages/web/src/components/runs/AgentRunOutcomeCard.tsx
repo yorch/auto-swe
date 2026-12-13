@@ -1,7 +1,10 @@
 'use client';
 
 import type { AdversaryFinding, AgentRunAdversaryOutcome } from '@auto-swe/shared/lib/agentRun';
-import { AGENT_RUN_MAX_OUTPUT_DIFF_CHARS } from '@auto-swe/shared/lib/agentRun';
+import {
+  AGENT_RUN_MAX_OUTPUT_DIFF_CHARS,
+  versionFallbackText,
+} from '@auto-swe/shared/lib/agentRun';
 import type { ReactNode } from 'react';
 import { Badge, type BadgeTone } from '@/components/ui/Badge';
 import { Card } from '@/components/ui/Card';
@@ -73,6 +76,37 @@ const SEVERITY_TONE: Record<AdversaryFinding['severity'], BadgeTone> = {
   MEDIUM: 'warning',
 };
 
+/** What grounded one review round (tests, tools, the verifier, what was skipped), or null. */
+export function roundGroundingText(
+  r: NonNullable<AgentRunAdversaryOutcome['rounds']>[number]
+): string | null {
+  const parts: string[] = [];
+  if (r.tests) {
+    const t = r.tests;
+    parts.push(
+      t.status === 'passed' || t.status === 'failed'
+        ? `tests ${t.status}${t.command ? ` (${t.command}${t.durationMs !== undefined ? `, ${Math.round(t.durationMs / 1000)} s` : ''})` : ''}`
+        : t.status === 'no_command'
+          ? 'no test command configured'
+          : `tests not run (${t.reason === 'time' ? 'not enough time left' : (t.reason ?? 'unavailable')})`
+    );
+  }
+  if (r.toolSteps !== undefined) {
+    parts.push(plural(r.toolSteps, 'tool step'));
+  }
+  if (r.verify) {
+    parts.push(
+      'skipped' in r.verify
+        ? `verifier not run (${r.verify.skipped === 'time' ? 'not enough time left' : r.verify.skipped})`
+        : `verifier confirmed ${r.verify.confirmed}, downgraded ${r.verify.downgraded}`
+    );
+  }
+  for (const s of r.skipped ?? []) {
+    parts.push(`skipped ${s}`);
+  }
+  return parts.length ? `Review ${r.round}: ${parts.join('; ')}.` : null;
+}
+
 /** The adversary's models, verdict, rounds and the last verdict's findings. Text, never HTML. */
 function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }) {
   const badge = adversaryBadge(adversary);
@@ -114,14 +148,53 @@ function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }
           </OutcomeRow>
         ))}
         {adversary.versionFallbacks?.map((f) => (
-          <OutcomeRow key={f.side} label="Version fallback">
-            <span className="text-xs text-paper-200">
-              Version {f.requested} of the {f.side} agent <span className="font-mono">{f.key}</span>
-              , which the original run used, no longer resolves; version {f.resolved} ran instead.
-            </span>
+          <OutcomeRow
+            key={`${f.side}:${f.key}:${f.reason ?? ''}:${f.inheritedBy ?? ''}`}
+            label="Version fallback"
+          >
+            <span className="text-xs text-paper-200">{versionFallbackText(f)}</span>
           </OutcomeRow>
         ))}
       </dl>
+      {adversary.sameFamily && (
+        <p className="text-xs text-warning-400">
+          The adversary and the worker are of the same model family, so this review is less
+          independent than one from a different family.
+        </p>
+      )}
+      {adversary.deliveredRound !== undefined && (
+        <p className="text-xs text-warning-400">
+          Delivered the tree of review {adversary.deliveredRound} of{' '}
+          {adversary.rounds?.at(-1)?.round ?? adversary.roundsRun}: a later round reviewed worse
+          (more CRITICAL, HIGH or MEDIUM findings, or failing tests), so the findings below are
+          round {adversary.deliveredRound}’s.
+        </p>
+      )}
+      {adversary.deliveryFallback && (
+        <p className="text-xs text-warning-400">
+          {adversary.deliveryFallback === 'restore_failed'
+            ? 'An earlier round reviewed better, but its tree could not be restored, so the last round’s tree was delivered.'
+            : 'An earlier round reviewed better, but the last round’s tree could not be read to fall back on, so it was delivered as it was.'}
+        </p>
+      )}
+      {(adversary.rounds ?? []).flatMap((r) => {
+        const text = roundGroundingText(r);
+        return text
+          ? [
+              <p className="text-xs text-paper-400" key={`round-${r.round}`}>
+                {text}
+              </p>,
+            ]
+          : [];
+      })}
+      {(adversary.rulings ?? [])
+        .filter((r) => r.ruling === 'withdrawn')
+        .map((r) => (
+          <p className="break-words text-xs text-paper-400" key={`withdrawn-${r.id}`}>
+            Finding <span className="font-mono">{r.id}</span> was withdrawn by the adversary
+            {r.reason ? `: ${r.reason}` : '.'}
+          </p>
+        ))}
       {adversary.chunks && (
         <p className="text-xs text-warning-400">
           Reviewed in {adversary.chunks} parts (+ a cross-part pass): the diff was too large for one
@@ -158,10 +231,21 @@ function AdversarySection({ adversary }: { adversary: AgentRunAdversaryOutcome }
                     <Badge tone={SEVERITY_TONE[f.severity]}>{f.severity}</Badge>
                   </td>
                   <td className="break-all px-2.5 py-1.5 font-mono text-paper-300">
-                    {f.path ?? '—'}
+                    {f.path ? `${f.path}${f.line ? `:${f.line}` : ''}` : '—'}
                   </td>
                   <td className="px-2.5 py-1.5 text-paper-200">
-                    <div className="font-medium">{f.title}</div>
+                    <div className="font-medium">
+                      {f.id && <span className="mr-1.5 font-mono text-paper-500">{f.id}</span>}
+                      {f.title}
+                    </div>
+                    {f.verified === false && (
+                      <div className="text-paper-500">
+                        Not confirmed by the verifier; downgraded.
+                      </div>
+                    )}
+                    {f.isNew === false && (
+                      <div className="text-paper-500">Not fixed since an earlier review.</div>
+                    )}
                     {f.detail && (
                       <details className="mt-1">
                         <summary

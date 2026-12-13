@@ -516,6 +516,9 @@ async function bindPlugin(
       data: {
         adversaryKey: head.adversaryKey,
         adversaryRounds: head.adversaryRounds,
+        adversaryRunTests: head.adversaryRunTests,
+        adversaryTools: head.adversaryTools,
+        adversaryVerify: head.adversaryVerify,
         channelId: head.channelId,
         createdById: installedById,
         credentialId: head.credentialId,

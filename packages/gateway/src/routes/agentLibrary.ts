@@ -104,6 +104,10 @@ const AgentBaseFields = {
     .max(ADVERSARY_MAX_ROUNDS)
     .nullable()
     .optional(),
+  // The pairing's opt-in grounding; ADMIN-only and each needs adversaryKey (adversarySaveError).
+  adversaryRunTests: z.boolean().optional(),
+  adversaryTools: z.boolean().optional(),
+  adversaryVerify: z.boolean().optional(),
   credentialId: z.string().uuid().nullable().optional(),
   description: z.string().max(2_000).nullable().optional(),
   // The NAME of an approved harness profile; ADMIN-only, claude-code runtime only.
@@ -159,14 +163,31 @@ async function runtimeChangeForbidden(
  */
 async function adversaryChangeForbidden(
   request: FastifyRequest,
-  requested: { adversaryKey?: string | null; adversaryRounds?: number | null },
-  current: { adversaryKey: string | null; adversaryRounds: number | null } | null
+  requested: {
+    adversaryKey?: string | null;
+    adversaryRounds?: number | null;
+    adversaryRunTests?: boolean;
+    adversaryTools?: boolean;
+    adversaryVerify?: boolean;
+  },
+  current: {
+    adversaryKey: string | null;
+    adversaryRounds: number | null;
+    adversaryRunTests?: boolean;
+    adversaryTools?: boolean;
+    adversaryVerify?: boolean;
+  } | null
 ): Promise<boolean> {
+  const flagChanged = (flag: 'adversaryRunTests' | 'adversaryTools' | 'adversaryVerify') =>
+    requested[flag] !== undefined && requested[flag] !== (current?.[flag] ?? false);
   const changes =
     (requested.adversaryKey !== undefined &&
       requested.adversaryKey !== (current?.adversaryKey ?? null)) ||
     (requested.adversaryRounds !== undefined &&
-      requested.adversaryRounds !== (current?.adversaryRounds ?? null));
+      requested.adversaryRounds !== (current?.adversaryRounds ?? null)) ||
+    flagChanged('adversaryRunTests') ||
+    flagChanged('adversaryTools') ||
+    flagChanged('adversaryVerify');
   return changes && !(await can(request, 'platform.agents.runtime.set')).allowed;
 }
 
@@ -199,7 +220,13 @@ function agentInactive(err: AgentInactiveError) {
 function adversaryEditError(
   prisma: PrismaClient,
   current: AgentRow,
-  body: { adversaryKey?: string | null; adversaryRounds?: number | null }
+  body: {
+    adversaryKey?: string | null;
+    adversaryRounds?: number | null;
+    adversaryRunTests?: boolean;
+    adversaryTools?: boolean;
+    adversaryVerify?: boolean;
+  }
 ) {
   return adversarySaveError(
     prisma,
@@ -207,6 +234,9 @@ function adversaryEditError(
       adversaryKey: body.adversaryKey === undefined ? current.adversaryKey : body.adversaryKey,
       adversaryRounds:
         body.adversaryRounds === undefined ? current.adversaryRounds : body.adversaryRounds,
+      adversaryRunTests: body.adversaryRunTests ?? current.adversaryRunTests,
+      adversaryTools: body.adversaryTools ?? current.adversaryTools,
+      adversaryVerify: body.adversaryVerify ?? current.adversaryVerify,
     },
     {
       channelId: current.channelId,
@@ -455,7 +485,13 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
       }
       const adversaryError = await adversarySaveError(
         fastify.prisma,
-        { adversaryKey: body.adversaryKey ?? null, adversaryRounds: body.adversaryRounds ?? null },
+        {
+          adversaryKey: body.adversaryKey ?? null,
+          adversaryRounds: body.adversaryRounds ?? null,
+          adversaryRunTests: body.adversaryRunTests,
+          adversaryTools: body.adversaryTools,
+          adversaryVerify: body.adversaryVerify,
+        },
         {
           channelId: body.channelId,
           key: body.key,
@@ -507,12 +543,8 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         workflowTemplateId: body.workflowTemplateId,
       };
       try {
-        const { agent, catalogWarnings, credentialWarnings, scanWarnings } = await createAgent(
-          fastify.prisma,
-          key,
-          { ...body, harnessProfiles, runtime },
-          actor.sub
-        );
+        const { agent, catalogWarnings, credentialWarnings, pairingWarnings, scanWarnings } =
+          await createAgent(fastify.prisma, key, { ...body, harnessProfiles, runtime }, actor.sub);
         await writeAuditLog(fastify, {
           action: 'CREATE',
           actor,
@@ -525,6 +557,7 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           ...(scanWarnings.length > 0 ? { scanWarnings } : {}),
           ...(catalogWarnings.length > 0 ? { catalogWarnings } : {}),
           ...(credentialWarnings.length > 0 ? { credentialWarnings } : {}),
+          ...(pairingWarnings.length > 0 ? { pairingWarnings } : {}),
           ...(starting ? { profileCarried: starting.carried } : {}),
           ...(starting?.notes.length ? { profileNotes: starting.notes } : {}),
         });
@@ -615,7 +648,14 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         }
         throw err;
       }
-      const { agent, catalogWarnings, credentialWarnings, scanWarnings, wasActive } = saved;
+      const {
+        agent,
+        catalogWarnings,
+        credentialWarnings,
+        pairingWarnings,
+        scanWarnings,
+        wasActive,
+      } = saved;
       // A new model can strand harness agents that inherit it: say so, refuse nothing.
       const runtimeWarnings =
         request.body.modelSpec !== undefined
@@ -631,6 +671,9 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         after: {
           adversaryKey: agent.adversaryKey ?? null,
           adversaryRounds: agent.adversaryRounds ?? null,
+          adversaryRunTests: agent.adversaryRunTests,
+          adversaryTools: agent.adversaryTools,
+          adversaryVerify: agent.adversaryVerify,
           harnessProfiles: agent.harnessProfiles,
           isActive: agent.isActive,
           modelSpec: agent.modelSpec,
@@ -641,6 +684,9 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         before: {
           adversaryKey: current.adversaryKey ?? null,
           adversaryRounds: current.adversaryRounds ?? null,
+          adversaryRunTests: current.adversaryRunTests,
+          adversaryTools: current.adversaryTools,
+          adversaryVerify: current.adversaryVerify,
           harnessProfiles: current.harnessProfiles,
           isActive: wasActive,
           modelSpec: current.modelSpec,
@@ -656,6 +702,7 @@ export const agentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         ...(scanWarnings.length > 0 ? { scanWarnings } : {}),
         ...(catalogWarnings.length > 0 ? { catalogWarnings } : {}),
         ...(credentialWarnings.length > 0 ? { credentialWarnings } : {}),
+        ...(pairingWarnings.length > 0 ? { pairingWarnings } : {}),
         ...(runtimeWarnings.length > 0 ? { runtimeWarnings } : {}),
       });
     }
@@ -791,6 +838,9 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         {
           adversaryKey: request.body.adversaryKey ?? null,
           adversaryRounds: request.body.adversaryRounds ?? null,
+          adversaryRunTests: request.body.adversaryRunTests,
+          adversaryTools: request.body.adversaryTools,
+          adversaryVerify: request.body.adversaryVerify,
         },
         { key: request.body.key, scope: 'TEAM', teamId: request.params.id },
         request.body.adversaryKey !== undefined
@@ -860,12 +910,13 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         teamId: request.params.id,
       };
       try {
-        const { agent, catalogWarnings, credentialWarnings, scanWarnings } = await createAgent(
-          fastify.prisma,
-          key,
-          { ...request.body, harnessProfiles, runtime },
-          actor.sub
-        );
+        const { agent, catalogWarnings, credentialWarnings, pairingWarnings, scanWarnings } =
+          await createAgent(
+            fastify.prisma,
+            key,
+            { ...request.body, harnessProfiles, runtime },
+            actor.sub
+          );
         await writeAuditLog(fastify, {
           action: 'CREATE',
           actor,
@@ -878,6 +929,7 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
           ...(scanWarnings.length > 0 ? { scanWarnings } : {}),
           ...(catalogWarnings.length > 0 ? { catalogWarnings } : {}),
           ...(credentialWarnings.length > 0 ? { credentialWarnings } : {}),
+          ...(pairingWarnings.length > 0 ? { pairingWarnings } : {}),
           ...(starting ? { profileCarried: starting.carried } : {}),
           ...(starting?.notes.length ? { profileNotes: starting.notes } : {}),
         });
@@ -980,7 +1032,14 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         }
         throw err;
       }
-      const { agent, catalogWarnings, credentialWarnings, scanWarnings, wasActive } = saved;
+      const {
+        agent,
+        catalogWarnings,
+        credentialWarnings,
+        pairingWarnings,
+        scanWarnings,
+        wasActive,
+      } = saved;
       // A new model can strand harness agents that inherit it: say so, refuse nothing.
       const runtimeWarnings =
         request.body.modelSpec !== undefined
@@ -1003,6 +1062,9 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         after: {
           adversaryKey: agent.adversaryKey ?? null,
           adversaryRounds: agent.adversaryRounds ?? null,
+          adversaryRunTests: agent.adversaryRunTests,
+          adversaryTools: agent.adversaryTools,
+          adversaryVerify: agent.adversaryVerify,
           harnessProfiles: agent.harnessProfiles,
           isActive: agent.isActive,
           modelSpec: agent.modelSpec,
@@ -1013,6 +1075,9 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         before: {
           adversaryKey: current.adversaryKey ?? null,
           adversaryRounds: current.adversaryRounds ?? null,
+          adversaryRunTests: current.adversaryRunTests,
+          adversaryTools: current.adversaryTools,
+          adversaryVerify: current.adversaryVerify,
           harnessProfiles: current.harnessProfiles,
           isActive: wasActive,
           key: current.key,
@@ -1031,6 +1096,7 @@ export const teamAgentLibraryRoutes: FastifyPluginAsync = async (fastify) => {
         ...(scanWarnings.length > 0 ? { scanWarnings } : {}),
         ...(catalogWarnings.length > 0 ? { catalogWarnings } : {}),
         ...(credentialWarnings.length > 0 ? { credentialWarnings } : {}),
+        ...(pairingWarnings.length > 0 ? { pairingWarnings } : {}),
         ...(runtimeWarnings.length > 0 ? { runtimeWarnings } : {}),
       });
     }

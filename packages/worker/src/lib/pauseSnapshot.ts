@@ -27,7 +27,6 @@ export const MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024;
  * checkout, never in it, so `git add -A` cannot sweep it into the patch it is.
  */
 const STAGING_DIR = '/workspace/.pause';
-const STAGED_PATCH = `${STAGING_DIR}/tree.patch`;
 /** Raw bytes per read; the base64 form must stay under the exec's stdout buffer. */
 const READ_CHUNK_BYTES = 4 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 300_000;
@@ -69,15 +68,117 @@ export async function snapshotWorkingTree(
   }
   const branchName = (await workspace.exec('git rev-parse --abbrev-ref HEAD')).trim();
   const branch = branchName && branchName !== 'HEAD' ? branchName : undefined;
+  let body: Buffer;
+  try {
+    body = await readTreePatch(workspace, baseSha);
+  } catch (err) {
+    if (err instanceof TreePatchTooLargeError) {
+      throw ApplicationFailure.nonRetryable(
+        `The working tree is too large to keep while waiting for an answer (over ${MAX_SNAPSHOT_BYTES / (1024 * 1024)} MB).`,
+        'NEEDS_INPUT_SNAPSHOT_TOO_LARGE'
+      );
+    }
+    throw err;
+  }
+  if (body.length === 0) {
+    return { snapshot: null };
+  }
+  const sha256 = createHash('sha256').update(body).digest('hex');
+  // The git and read-back commands pump heartbeats through `workspace.exec`; the upload of a
+  // patch of up to 20 MB is not an exec, so it is kept alive here.
+  const ref = await withHeartbeat(
+    'pause: storing the working tree',
+    putArtifact({
+      body,
+      contentType: 'application/octet-stream',
+      kind: 'needs_input.snapshot',
+      runId: options.runId,
+    })
+  );
+  return {
+    snapshot: {
+      artifactId: ref.id,
+      baseSha,
+      ...(branch ? { branch } : {}),
+      bytes: body.length,
+      sha256,
+    },
+  };
+}
+
+/** A working tree whose patch is over the size a caller keeps. */
+export class TreePatchTooLargeError extends Error {
+  constructor(readonly maxBytes: number) {
+    super(`The working tree patch is over ${maxBytes} bytes.`);
+    this.name = 'TreePatchTooLargeError';
+  }
+}
+
+/**
+ * Configuration every patch read runs under, whatever the checkout's own config says: no system or
+ * global config, no hooks or fsmonitor, no line-ending conversion, and a diff in the one shape
+ * `git apply` reads (`a/` and `b/` prefixes, the whole tree, no colour, no renames, no external diff
+ * or textconv). Set through `GIT_CONFIG_COUNT`, which outranks the repository's `.git/config`.
+ */
+const PATCH_GIT_CONFIG: ReadonlyArray<readonly [string, string]> = [
+  ['core.hooksPath', '/dev/null'],
+  ['core.fsmonitor', 'false'],
+  ['core.autocrlf', 'false'],
+  ['core.safecrlf', 'false'],
+  ['core.attributesFile', '/dev/null'],
+  ['diff.noprefix', 'false'],
+  ['diff.mnemonicPrefix', 'false'],
+  ['diff.relative', 'false'],
+  ['diff.renames', 'false'],
+  ['diff.external', ''],
+  ['color.ui', 'false'],
+  ['color.diff', 'false'],
+];
+
+const PATCH_GIT_ENV = [
+  'GIT_NO_REPLACE_OBJECTS=1',
+  'GIT_CONFIG_NOSYSTEM=1',
+  'GIT_CONFIG_GLOBAL=/dev/null',
+  `GIT_CONFIG_COUNT=${PATCH_GIT_CONFIG.length}`,
+  ...PATCH_GIT_CONFIG.flatMap(([k, v], i) => [
+    `GIT_CONFIG_KEY_${i}=${k}`,
+    `GIT_CONFIG_VALUE_${i}=${shellQuote(v)}`,
+  ]),
+].join(' ');
+
+/**
+ * The working tree as one binary patch against `baseSha`: every change, untracked files and local
+ * commits included, read out in base64 chunks. Empty when nothing changed. Throws
+ * {@link TreePatchTooLargeError} past `maxBytes`.
+ *
+ * The tree is staged into a temporary index beside the checkout, started from `baseSha`'s tree, so
+ * the checkout's own index (skip-worktree or assume-unchanged bits, a half-done merge) plays no
+ * part and is left as it was. Untracked files are included unless ignored, by the tree's
+ * `.gitignore` files or the repository's exclude files, as delivery leaves them out (its
+ * `git clean -fdX`); a tracked file is included whatever the ignore rules say. Configuration is
+ * neutralised ({@link PATCH_GIT_CONFIG}), but the git binary and repository are the workspace's own,
+ * so from an agent's container the patch is only as honest as that container; a caller applies it
+ * to a clean checkout of the base, where it can carry nothing but file changes.
+ */
+export async function readTreePatch(
+  workspace: Workspace,
+  baseSha: string,
+  opts: { maxBytes?: number; stagingDir?: string } = {}
+): Promise<Buffer> {
+  const maxBytes = opts.maxBytes ?? MAX_SNAPSHOT_BYTES;
+  const stagingDir = opts.stagingDir ?? STAGING_DIR;
+  const staged = `${stagingDir}/tree.patch`;
   try {
     const size = Number(
       (
         await workspace.exec(
           [
-            `mkdir -p ${STAGING_DIR}`,
+            `mkdir -p ${stagingDir}`,
+            `export ${PATCH_GIT_ENV} GIT_INDEX_FILE=${stagingDir}/index`,
+            `git read-tree ${shellQuote(baseSha)}`,
             'git add -A',
-            `git diff --cached --binary --no-ext-diff --no-textconv ${shellQuote(baseSha)} > ${STAGED_PATCH}`,
-            `wc -c < ${STAGED_PATCH}`,
+            `git diff --cached --binary --full-index --no-ext-diff --no-textconv --no-color --no-renames --src-prefix=a/ --dst-prefix=b/ ${shellQuote(baseSha)} > ${staged}`,
+            `wc -c < ${staged}`,
           ].join(' && '),
           { timeoutMs: GIT_TIMEOUT_MS }
         )
@@ -86,19 +187,13 @@ export async function snapshotWorkingTree(
     if (!Number.isInteger(size) || size < 0) {
       throw new Error('Could not measure the working tree patch.');
     }
-    if (size > MAX_SNAPSHOT_BYTES) {
-      throw ApplicationFailure.nonRetryable(
-        `The working tree is too large to keep while waiting for an answer (over ${MAX_SNAPSHOT_BYTES / (1024 * 1024)} MB).`,
-        'NEEDS_INPUT_SNAPSHOT_TOO_LARGE'
-      );
-    }
-    if (size === 0) {
-      return { snapshot: null };
+    if (size > maxBytes) {
+      throw new TreePatchTooLargeError(maxBytes);
     }
     const chunks: Buffer[] = [];
     for (let offset = 0; offset < size; offset += READ_CHUNK_BYTES) {
       const encoded = await workspace.exec(
-        `tail -c +${offset + 1} ${STAGED_PATCH} | head -c ${READ_CHUNK_BYTES} | base64 | tr -d '\\n'`,
+        `tail -c +${offset + 1} ${staged} | head -c ${READ_CHUNK_BYTES} | base64 | tr -d '\\n'`,
         { timeoutMs: GIT_TIMEOUT_MS }
       );
       chunks.push(Buffer.from(encoded.trim(), 'base64'));
@@ -107,29 +202,9 @@ export async function snapshotWorkingTree(
     if (body.length !== size) {
       throw new Error('The working tree patch was read back incompletely.');
     }
-    const sha256 = createHash('sha256').update(body).digest('hex');
-    // The git and read-back commands above pump heartbeats through `workspace.exec`; the
-    // upload of a patch of up to 20 MB is not an exec, so it is kept alive here.
-    const ref = await withHeartbeat(
-      'pause: storing the working tree',
-      putArtifact({
-        body,
-        contentType: 'application/octet-stream',
-        kind: 'needs_input.snapshot',
-        runId: options.runId,
-      })
-    );
-    return {
-      snapshot: {
-        artifactId: ref.id,
-        baseSha,
-        ...(branch ? { branch } : {}),
-        bytes: body.length,
-        sha256,
-      },
-    };
+    return body;
   } finally {
-    await workspace.exec(`rm -rf ${STAGING_DIR}`).catch(() => undefined);
+    await workspace.exec(`rm -rf ${stagingDir}`).catch(() => undefined);
   }
 }
 

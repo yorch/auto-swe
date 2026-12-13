@@ -24,6 +24,8 @@ export const isProfileSaveError = (err: unknown): err is ApiError =>
   err instanceof ApiError && err.code !== null && err.code in PROFILE_TITLES;
 
 const ADVERSARY_MESSAGES: Record<string, string> = {
+  ADVERSARY_GROUNDING_WITHOUT_KEY:
+    'Running tests, read-only tools and verification ground the adversary, so they need an adversary agent. Choose one, or turn them off.',
   ADVERSARY_KEY_INVALID:
     'The adversary key is not valid. Use letters, digits, dot, dash or underscore, or clear it for no adversary.',
   ADVERSARY_NOT_FOUND: 'No agent has that adversary key. Pick an existing agent from the library.',

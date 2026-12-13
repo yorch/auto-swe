@@ -756,7 +756,13 @@ export interface AgentRunAgent {
   /** GLOBAL versions a `key@version` pin can select; empty while an org override shadows the key. */
   pinnableVersions: number[];
   /** The resolved version's adversary pairing (key and default reviews); null when it has none. */
-  adversary?: { key: string; rounds: number } | null;
+  adversary?: {
+    key: string;
+    rounds: number;
+    /** The worker's and the adversary's default models, when known: for the same-family note. */
+    workerModel?: string;
+    model?: string;
+  } | null;
 }
 
 /** `GET /api/v1/agent-runs/limits`: ceilings, hard bounds and the kill switch. */
@@ -781,7 +787,14 @@ export interface AgentRunLaunchResponse {
     /** The worker model override, when the launch named one. */
     model?: string;
     /** The adversary the run will use (model absent = the adversary agent's own model). */
-    adversary?: { key: string; model?: string; rounds: number } | null;
+    adversary?: {
+      key: string;
+      model?: string;
+      rounds: number;
+      /** Advisory: the adversary's model is of the worker's family, so its review is less independent. */
+      sameFamily?: true;
+      warning?: string;
+    } | null;
   };
 }
 

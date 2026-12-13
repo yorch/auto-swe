@@ -62,6 +62,14 @@ Remaining malformed verdict payloads are excluded from reviewer statistics and c
 `nonVerdictRows`. The merge comparison groups cohort runs with pull requests by whether any parsed
 verdict rejects the run.
 
+Where agents run with an [adversary](./agent-runs.md#measuring-a-pairing), the quality report also
+carries an `adversary` section, one row per worker agent key, adversary model and worker model:
+`findings`, `ruled`, `fixed`, `withdrawn`, `verifiedTrue`, `verifiedFalse`, `humanActedOn` and
+`delivered`, and the rates `resolutionRate` (fixed over ruled), `withdrawnRate` (withdrawn over ruled),
+`unconfirmedRate` (not confirmed over verified) and `humanActedOnRate` (over findings). The rows come
+from `adversary_finding_daily_rollups` for rolled-up days and from `adversary_findings` for live days,
+under the same attribution predicate as the review verdicts.
+
 ## Budget
 
 Each authorized organization shows its monthly budget, alert threshold, month-to-date spend,

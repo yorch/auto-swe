@@ -460,6 +460,10 @@ export async function exportBundle(
       // The pairing only when set: an export with no pairing is written as v3 and hashes as before.
       ...(a.adversaryKey ? { adversaryKey: a.adversaryKey } : {}),
       ...(a.adversaryRounds != null ? { adversaryRounds: a.adversaryRounds } : {}),
+      // The grounding flags only when on, for the same reason.
+      ...(a.adversaryRunTests ? { adversaryRunTests: true } : {}),
+      ...(a.adversaryTools ? { adversaryTools: true } : {}),
+      ...(a.adversaryVerify ? { adversaryVerify: true } : {}),
       description: a.description,
       inheritsModelFrom: a.inheritsModelFrom,
       isVerified: a.isVerified,
@@ -791,7 +795,13 @@ function validateBundleForInstall(raw: unknown, opts: InstallOptions): Validated
 /** A bundle agent entry and the GLOBAL lineage head the install wrote for it. */
 interface WrittenAgent {
   entry: BundleAgent;
-  row: { adversaryKey?: string | null; adversaryRounds?: number | null };
+  row: {
+    adversaryKey?: string | null;
+    adversaryRounds?: number | null;
+    adversaryRunTests?: boolean;
+    adversaryTools?: boolean;
+    adversaryVerify?: boolean;
+  };
 }
 
 /**
@@ -806,7 +816,13 @@ async function assertBundlePairings(tx: InstallTx, written: WrittenAgent[]): Pro
   for (const { entry, row } of written) {
     const issue = await adversarySaveError(
       tx,
-      { adversaryKey: row.adversaryKey ?? null, adversaryRounds: row.adversaryRounds ?? null },
+      {
+        adversaryKey: row.adversaryKey ?? null,
+        adversaryRounds: row.adversaryRounds ?? null,
+        adversaryRunTests: row.adversaryRunTests,
+        adversaryTools: row.adversaryTools,
+        adversaryVerify: row.adversaryVerify,
+      },
       { key: entry.key, scope: 'GLOBAL' },
       entry.adversaryKey !== undefined && entry.adversaryKey !== null
     );
@@ -986,6 +1002,9 @@ export async function installBundle(
           ...(a.reasoning !== undefined ? { reasoning: a.reasoning } : {}),
           ...(a.adversaryKey !== undefined ? { adversaryKey: a.adversaryKey } : {}),
           ...(a.adversaryRounds !== undefined ? { adversaryRounds: a.adversaryRounds } : {}),
+          ...(a.adversaryRunTests !== undefined ? { adversaryRunTests: a.adversaryRunTests } : {}),
+          ...(a.adversaryTools !== undefined ? { adversaryTools: a.adversaryTools } : {}),
+          ...(a.adversaryVerify !== undefined ? { adversaryVerify: a.adversaryVerify } : {}),
           // DbNull (not undefined) so a re-install clears a stale toolKeys override
           // rather than leaving the prior value on the managed base-layer row.
           toolKeys: a.toolKeys ?? Prisma.DbNull,

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   catalogWarnings,
   findUnpricedSpecs,
+  pairingFamilyWarnings,
   rolePricing,
   suggestSpec,
   UNPRICED_TRACE_LOOKBACK_DAYS,
@@ -207,5 +208,38 @@ describe('rolePricing', () => {
       { inheritsModelFrom: 'a', key: 'b', modelSpec: null },
     ]);
     expect(await rolePricing(prisma, ['a'])).toEqual({});
+  });
+});
+
+describe('pairingFamilyWarnings', () => {
+  const { prisma } = (() => {
+    const p = {
+      modelCatalogEntry: {
+        findMany: vi.fn(async () => [{ family: 'house', modelId: 'a', provider: 'acme' }]),
+      },
+    };
+    return { prisma: p as unknown as PrismaClient };
+  })();
+
+  it('warns when both models are of one family', async () => {
+    const [w] = await pairingFamilyWarnings(
+      prisma,
+      'anthropic/claude-opus-5-5',
+      'anthropic/claude-haiku-4-5'
+    );
+    expect(w).toContain('claude-family');
+  });
+
+  it('is silent across families, with an unknown side, or without a pairing', async () => {
+    expect(await pairingFamilyWarnings(prisma, 'anthropic/claude-x', 'openai/gpt-6')).toEqual([]);
+    expect(await pairingFamilyWarnings(prisma, null, 'openai/gpt-6')).toEqual([]);
+    expect(await pairingFamilyWarnings(prisma, 'openai/gpt-6', null)).toEqual([]);
+  });
+
+  it('uses the catalog family over the name', async () => {
+    // acme/a is cataloged as family `house`; by name alone it would be `acme`.
+    const [w] = await pairingFamilyWarnings(prisma, 'acme/a', 'house/b');
+    expect(w).toContain('house-family');
+    expect(await pairingFamilyWarnings(prisma, 'acme/a', 'acme/z')).toEqual([]);
   });
 });

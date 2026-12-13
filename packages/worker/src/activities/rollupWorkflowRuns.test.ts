@@ -44,6 +44,10 @@ vi.mock('@temporalio/activity', () => ({
 
 vi.mock('@auto-swe/shared/db', () => {
   const txClient = {
+    adversaryFindingDailyRollup: {
+      createMany: async () => undefined,
+      deleteMany: async () => undefined,
+    },
     humanStepDailyRollup: {
       createMany: async ({ data }: { data: unknown[] }) => {
         mocks.createManySizes.push(data.length);
@@ -87,6 +91,7 @@ vi.mock('@auto-swe/shared/db', () => {
         return callback(txClient);
       },
       activeWorkflow: { findMany: async () => [] },
+      adversaryFinding: { findMany: async () => [] },
       agentTrace: { findMany: async () => mocks.dirtyReviewerTraces },
       pullRequest: { findMany: async () => mocks.dirtyPullRequests },
       rollupBuiltDay: {

@@ -91,6 +91,7 @@ export function AgentHistoryModal({
           <ModelSaveWarnings
             catalogWarnings={modelWarnings.catalogWarnings}
             credentialWarnings={modelWarnings.credentialWarnings}
+            pairingWarnings={modelWarnings.pairingWarnings}
             runtimeWarnings={modelWarnings.runtimeWarnings}
           />
           <QueryBoundary

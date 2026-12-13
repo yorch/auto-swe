@@ -22,6 +22,11 @@ describe('ModelSaveWarnings', () => {
     expect(screen.getByText('Credentials: No apiBase.')).toBeTruthy();
   });
 
+  it('renders the pairing advisory', () => {
+    render(<ModelSaveWarnings pairingWarnings={['Same family.']} />);
+    expect(screen.getByText('Adversary pairing: Same family.')).toBeTruthy();
+  });
+
   it('lists the harness agents a model change would break', () => {
     render(<ModelSaveWarnings runtimeWarnings={['harness-agent']} />);
     expect(screen.getByText('harness-agent')).toBeTruthy();

@@ -7,6 +7,7 @@ import {
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import { isPlatformAdmin } from '@auto-swe/shared/permissions';
 import {
+  buildAdversaryFindingDailyRollups,
   buildHumanStepDailyRollups,
   buildReviewVerdictDailyRollups,
   buildWorkflowRunDailyRollups,
@@ -15,6 +16,7 @@ import {
   computeQualityReport,
   deliveryReportFromRollups,
   humanStepMetricsFromRollups,
+  qualityAdversaryFromRollups,
   qualityMetricsFromRollups,
   qualityReviewFromRollups,
   WORKFLOW_RUN_ROLLUP_BUCKET_VERSION,
@@ -746,10 +748,69 @@ export const reportsRoutes: FastifyPluginAsync = async (fastify) => {
         }),
       ];
       report.review = qualityReviewFromRollups(reviewerRollups);
+      const [adversaryRollupRows, liveAdversaryFindingRows] = await Promise.all([
+        reviewPlan.rollupDays.length
+          ? runUnscoped(
+              'quality adversary rollups use the persisted attribution scope',
+              ['AdversaryFindingDailyRollup'],
+              () =>
+                fastify.prisma.adversaryFindingDailyRollup.findMany({
+                  where: {
+                    AND: [
+                      {
+                        bucketVersion: WORKFLOW_RUN_ROLLUP_BUCKET_VERSION,
+                        day: { in: reviewPlan.rollupDays },
+                      },
+                      workflowRunRollupAttributionWhere(scope),
+                    ],
+                  },
+                })
+            )
+          : Promise.resolve([]),
+        liveReviewRunIds.length
+          ? runUnscoped(
+              'quality report reads adversary findings only for visible cohort runs',
+              ['AdversaryFinding'],
+              () =>
+                fastify.prisma.adversaryFinding.findMany({
+                  orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                  select: {
+                    adversaryModelSpec: true,
+                    agentKey: true,
+                    delivered: true,
+                    humanActedOn: true,
+                    ruling: true,
+                    runId: true,
+                    verified: true,
+                    workerModelSpec: true,
+                  },
+                  take: REPORT_ROW_CAP + 1,
+                  where: { runId: { in: liveReviewRunIds } },
+                })
+            )
+          : Promise.resolve([]),
+      ]);
+      const adversaryFindingsTruncated = liveAdversaryFindingRows.length > REPORT_ROW_CAP;
+      const liveAdversaryFindings = liveAdversaryFindingRows.slice(0, REPORT_ROW_CAP);
+      report.adversary = qualityAdversaryFromRollups([
+        ...adversaryRollupRows,
+        ...buildAdversaryFindingDailyRollups({
+          findings: liveAdversaryFindings,
+          runs: liveReviewRuns.map((run) => ({
+            attributedOrgId: run.attributedOrgId,
+            attributedTeamId: run.attributedTeamId,
+            id: run.id,
+            launchedById: run.launchedById,
+            repoId: run.attributedRepoId,
+            startedAt: run.startedAt,
+          })),
+        }),
+      ]);
       Object.assign(report, qualityMetricsFromRollups(metricRollups));
       return {
         data: {
           ...report,
+          adversaryFindingsTruncated,
           liveDays: plan.live.reduce(
             (sum, live) => sum + (live.lt.getTime() - live.gte.getTime()) / 86_400_000,
             0
@@ -769,7 +830,8 @@ export const reportsRoutes: FastifyPluginAsync = async (fastify) => {
             metricRunsTruncated ||
             metricPrsTruncated ||
             metricStepsTruncated ||
-            metricTracesTruncated,
+            metricTracesTruncated ||
+            adversaryFindingsTruncated,
           windowEnd: range.windowEnd,
           windowStart: range.windowStart,
         },

@@ -31,7 +31,20 @@ export interface DeliveryReportData {
   liveDays?: number;
 }
 
+export interface QualityAdversaryRow {
+  adversaryModelSpec: string;
+  agentKey: string;
+  findings: number;
+  humanActedOnRate: number | null;
+  resolutionRate: number | null;
+  ruled: number;
+  unconfirmedRate: number | null;
+  withdrawnRate: number | null;
+  workerModelSpec: string;
+}
+
 export interface QualityReportData {
+  adversary?: { byAdversary: QualityAdversaryRow[] };
   ciSelfHealRate: number | null;
   fixLoops: Array<{
     avgAttemptsPerRun: number | null;
@@ -197,7 +210,8 @@ export function ReportTabPanel({ data, tab }: { data: ReportTabData; tab: Report
       report.review.nonVerdictRows > 0 ||
       report.gates.some((gate) => gate.attempts > 0) ||
       report.fixLoops.some((loop) => loop.runsWithFix > 0) ||
-      report.review.byReviewer.some((reviewer) => reviewer.verdicts > 0);
+      report.review.byReviewer.some((reviewer) => reviewer.verdicts > 0) ||
+      (report.adversary?.byAdversary.length ?? 0) > 0;
     if (!populated) {
       return (
         <EmptyState
@@ -237,6 +251,17 @@ export function ReportTabPanel({ data, tab }: { data: ReportTabData; tab: Report
             )}
         />
         <Metric label="Review rows without verdict" value={report.review.nonVerdictRows} />
+        {(report.adversary?.byAdversary.length ?? 0) > 0 && (
+          <>
+            <h2 className="text-lg font-semibold text-paper-100">Adversary findings</h2>
+            <Rows
+              rows={(report.adversary?.byAdversary ?? []).map(
+                (row) =>
+                  `${row.agentKey} reviewed by ${row.adversaryModelSpec} (worker ${row.workerModelSpec}): ${row.findings} findings · ${percent(row.resolutionRate)} fixed of ${row.ruled} ruled · ${percent(row.withdrawnRate)} withdrawn · ${percent(row.unconfirmedRate)} unconfirmed by a verifier · ${percent(row.humanActedOnRate)} raised again by a person`
+              )}
+            />
+          </>
+        )}
         <h2 className="text-lg font-semibold text-paper-100">Merge rate by review outcome</h2>
         <Rows
           rows={Object.entries(report.mergeRateByReviewOutcome).map(

@@ -29,6 +29,7 @@ import { repositoryHostsAllowed } from '@auto-swe/shared/lib/connectionCredentia
 import { isGitRepoConnection } from '@auto-swe/shared/lib/connectionGuards';
 import { type EgressPolicy, egressPolicySchema } from '@auto-swe/shared/lib/egressPolicy';
 import { BaseBranchSchema, isPlatformWorkBranch } from '@auto-swe/shared/lib/gitRef';
+import { modelFamily, sameFamilyWarning } from '@auto-swe/shared/lib/modelFamily';
 import { isAnthropicSpec } from '@auto-swe/shared/lib/modelSpec';
 import { isOrchestrationRefusalCode } from '@auto-swe/shared/lib/orchestration';
 import { type CallbackRequest, CallbackRequestSchema } from '@auto-swe/shared/lib/runCallbacks';
@@ -53,6 +54,7 @@ import {
   refuseFailedPreflight,
 } from './launchPreflight.js';
 import { assertMcpWriteAllowed, sendRunCapRefusal } from './mcpWriteGuard.js';
+import { familyCatalogFor } from './modelCatalogService.js';
 import { authorizeTeamLaunch } from './orchestrationAccess.js';
 import {
   callbackScopeForCaller,
@@ -389,7 +391,14 @@ const MAX_MODEL_CHAIN = 10;
 
 /** The effective model choices of a launch, echoed in the response's `effective`. */
 export interface LaunchModelPlan {
-  adversary: { key: string; model?: string; rounds: number } | null;
+  adversary: {
+    key: string;
+    model?: string;
+    rounds: number;
+    /** Set when the adversary's model is of the same family as the worker's; advisory. */
+    sameFamily?: true;
+    warning?: string;
+  } | null;
   model?: string;
 }
 
@@ -502,7 +511,64 @@ async function planLaunchModels(
       ok: false,
     };
   }
+  if (plannedAdversary && workerSpec) {
+    const adversarySpec =
+      adversary?.model ??
+      (await chainModelSpec(
+        readRows,
+        pickLaunchVersion(await readRows(plannedAdversary.key), undefined)
+      ));
+    const warning = await sameFamilyNote(fastify, workerSpec, adversarySpec);
+    if (warning) {
+      plannedAdversary = { ...plannedAdversary, sameFamily: true, warning };
+    }
+  }
   return { ok: true, plan: { adversary: plannedAdversary, ...(model ? { model } : {}) } };
+}
+
+/** The model a launchable agent runs: its own, else the one it inherits (the worker's chain walk). */
+async function chainModelSpec(
+  readRows: (key: string) => Promise<LaunchAgentRow[]>,
+  start: LaunchAgentRow | null | undefined
+): Promise<string | null> {
+  const seen = new Set<string>();
+  let row = start ?? null;
+  for (let depth = 0; row && depth < MAX_MODEL_CHAIN; depth++) {
+    if (row.modelSpec) {
+      return row.modelSpec;
+    }
+    const parentKey: string | null = row.inheritsModelFrom ?? null;
+    if (!parentKey || seen.has(parentKey)) {
+      return null;
+    }
+    seen.add(parentKey);
+    row = pickLaunchVersion(await readRows(parentKey), undefined);
+  }
+  return null;
+}
+
+/**
+ * The advisory sentence when the worker and the adversary share a model family, else null. Never
+ * throws: a launch is not refused over a pairing it can still run.
+ */
+async function sameFamilyNote(
+  fastify: FastifyInstance,
+  workerSpec: string,
+  adversarySpec: string | null
+): Promise<string | null> {
+  if (!adversarySpec) {
+    return null;
+  }
+  try {
+    const catalog = await familyCatalogFor(fastify.prisma, [workerSpec, adversarySpec]);
+    const family = modelFamily(workerSpec, catalog);
+    return family && family === modelFamily(adversarySpec, catalog)
+      ? sameFamilyWarning(family, workerSpec, adversarySpec)
+      : null;
+  } catch (err) {
+    fastify.log.warn({ err }, 'could not compare the worker and adversary model families');
+    return null;
+  }
 }
 
 export function createAgentRunLauncher(fastify: FastifyInstance) {

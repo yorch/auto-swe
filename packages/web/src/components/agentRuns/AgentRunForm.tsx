@@ -1,5 +1,6 @@
 'use client';
 
+import { sameModelFamily } from '@auto-swe/shared/lib/modelFamily';
 import Link from 'next/link';
 import { useRef, useState } from 'react';
 import { KnowledgeBasePicker } from '@/components/knowledgeBases/KnowledgeBasePicker';
@@ -77,6 +78,18 @@ function ModelsSection({
     ...models.map((spec) => ({ label: spec, value: spec })),
   ];
   const defaultRounds = adversary?.rounds;
+  // The models each side would run: the picked override, else the agent's default. Advisory, and
+  // judged on the model names alone; the launch response repeats it with the catalog's families.
+  const workerSpec =
+    values.workerModel && values.workerModel !== MODEL_DEFAULT
+      ? values.workerModel
+      : adversary?.workerModel;
+  const adversarySpec =
+    values.adversaryModel && values.adversaryModel !== MODEL_DEFAULT
+      ? values.adversaryModel
+      : adversary?.model;
+  const sameFamily =
+    adversary && workerSpec && adversarySpec ? sameModelFamily(workerSpec, adversarySpec) : false;
   return (
     <fieldset className="m-0 min-w-0 space-y-3 border-0 p-0">
       <legend className="mb-2 text-sm font-medium text-paper-200">Models</legend>
@@ -106,6 +119,12 @@ function ModelsSection({
           />
         </div>
       </div>
+      {sameFamily && (
+        <Alert variant="warning">
+          The adversary and the worker are of the same model family, so the review is less
+          independent. A model from a different family catches more of what the worker missed.
+        </Alert>
+      )}
       {defaultRounds !== undefined && (
         <Select
           hint={`The agent's default is ${defaultRounds}. A launch can lower it, not raise it or switch the adversary off.`}
@@ -282,6 +301,9 @@ export function AgentRunForm({
           The launch was accepted. The worker prepares a workspace before the agent begins. Follow
           progress from the request.
         </Alert>
+        {launched.effective.adversary?.warning && (
+          <Alert variant="warning">{launched.effective.adversary.warning}</Alert>
+        )}
         <ReviewList
           items={[
             {

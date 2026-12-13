@@ -598,6 +598,10 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/modelDiscovery.ts'),
       },
       {
+        find: '@auto-swe/shared/lib/modelFamily',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/modelFamily.ts'),
+      },
+      {
         find: '@auto-swe/shared/lib/modelPriceList',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/modelPriceList.ts'),
       },

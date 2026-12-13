@@ -16,6 +16,8 @@ vi.mock('@auto-swe/shared/lib/billing', () => ({
 function mockPrisma() {
   return {
     activeWorkflow: { findMany: vi.fn().mockResolvedValue([]) },
+    adversaryFinding: { findMany: vi.fn().mockResolvedValue([]) },
+    adversaryFindingDailyRollup: { findMany: vi.fn().mockResolvedValue([]) },
     agentTrace: { findMany: vi.fn().mockResolvedValue([]) },
     automation: { findMany: vi.fn().mockResolvedValue([]) },
     automationFire: { findMany: vi.fn().mockResolvedValue([]) },
@@ -595,6 +597,18 @@ describe('report routes', () => {
       workflow: null,
     }));
     prisma.pullRequest.findMany.mockResolvedValue(cappedRows);
+    prisma.adversaryFinding.findMany.mockResolvedValue(
+      Array.from({ length: 10_001 }, () => ({
+        adversaryModelSpec: 'openai/gpt-6.1-sol',
+        agentKey: 'implementer',
+        delivered: false,
+        humanActedOn: false,
+        ruling: null,
+        runId: 'run-1',
+        verified: null,
+        workerModelSpec: 'anthropic/claude-opus-5-5',
+      }))
+    );
     prisma.agentTrace.findMany.mockResolvedValue(
       Array.from({ length: 10_001 }, () => ({
         error: null,
@@ -611,6 +625,7 @@ describe('report routes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json().data).toMatchObject({
+      adversaryFindingsTruncated: true,
       prsTruncated: true,
       runsTruncated: false,
       tracesTruncated: true,
@@ -707,6 +722,53 @@ describe('report routes', () => {
     for (const [args] of prisma.agentTrace.findMany.mock.calls) {
       expect(args.where).toMatchObject({ nodeId: 'runReviewNetwork' });
     }
+  });
+
+  it('reports adversary findings from rollups and live runs under the attribution predicate', async () => {
+    const { app, prisma } = await buildApp('ENGINEER');
+    prisma.teamMembership.findMany.mockResolvedValue([{ teamId: 'team-1' }]);
+    prisma.rollupBuiltDay.findMany.mockResolvedValue([
+      { day: new Date('2020-01-01T00:00:00.000Z') },
+    ]);
+    prisma.adversaryFindingDailyRollup.findMany.mockResolvedValue([
+      {
+        adversaryModelSpec: 'openai/gpt-6.1-sol',
+        agentKey: 'implementer',
+        delivered: 1,
+        findings: 4,
+        fixed: 2,
+        humanActedOn: 1,
+        ruled: 3,
+        verifiedFalse: 1,
+        verifiedTrue: 3,
+        withdrawn: 1,
+        workerModelSpec: 'anthropic/claude-opus-5-5',
+      },
+    ]);
+    const response = await app.inject({
+      headers: AUTH,
+      method: 'GET',
+      url: '/api/v1/reports/quality?since=2020-01-01&until=2020-01-01',
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(prisma.adversaryFindingDailyRollup.findMany.mock.calls[0]?.[0].where.AND[1]).toEqual({
+      OR: [
+        { teamId: { in: ['team-1'] } },
+        { orgId: { in: [] } },
+        { repoId: { in: [] } },
+        { launchedById: 'user-1' },
+      ],
+    });
+    expect(response.json().data.adversary.byAdversary).toEqual([
+      expect.objectContaining({
+        adversaryModelSpec: 'openai/gpt-6.1-sol',
+        findings: 4,
+        humanActedOnRate: 0.25,
+        resolutionRate: 2 / 3,
+        unconfirmedRate: 0.25,
+        withdrawnRate: 1 / 3,
+      }),
+    ]);
   });
 
   it('reads live and rollup HITL rows under the same attribution predicate', async () => {

@@ -3,6 +3,7 @@
 import type { ImplementerRuntimeKind, ReasoningLevel } from '@auto-swe/shared/types/api';
 import { type ReactNode, useRef, useState } from 'react';
 import { ModelSpecPicker } from '@/components/modelConfig/ModelSpecPicker';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { Combobox } from '@/components/ui/Combobox';
 import { FieldWrapper } from '@/components/ui/FieldWrapper';
 import { Input } from '@/components/ui/Input';
@@ -35,6 +36,12 @@ export interface AgentFormValue {
   adversaryKey?: string | null;
   /** Reviews per run, 1-5; null = none set. */
   adversaryRounds?: number | null;
+  /** Run the repository's tests on a review copy before each review. Needs an adversary. */
+  adversaryRunTests?: boolean;
+  /** Give the adversary read-only tools over a review copy. Needs an adversary. */
+  adversaryTools?: boolean;
+  /** Confirm each CRITICAL or HIGH finding with one more call. Needs an adversary. */
+  adversaryVerify?: boolean;
 }
 
 const REASONING_OPTIONS: { label: string; value: '' | ReasoningLevel }[] = [
@@ -399,6 +406,34 @@ export function AgentFormFields({
               }}
               type="number"
               value={value.adversaryRounds ?? ''}
+            />
+          </div>
+          <div className="space-y-2">
+            {!value.adversaryKey?.trim() && (
+              <p className="text-xs text-paper-500">
+                These need an adversary agent; without one they are off.
+              </p>
+            )}
+            <Checkbox
+              checked={Boolean(value.adversaryKey?.trim()) && value.adversaryRunTests === true}
+              disabled={!value.adversaryKey?.trim()}
+              hint="Before each review, set up a copy of the repository at the base commit, apply the change and run the repository’s test command there (no network, the base commit’s test files; dependencies the change adds are not installed). A failing run is a HIGH finding the adversary may withdraw with a reason."
+              label="Run the tests before each review"
+              onChange={(e) => onChange({ adversaryRunTests: e.target.checked })}
+            />
+            <Checkbox
+              checked={Boolean(value.adversaryKey?.trim()) && value.adversaryTools === true}
+              disabled={!value.adversaryKey?.trim()}
+              hint="Read a file, list a directory and search a copy of the change. No writing, no shell, no network; each tool call is a step, capped by agentRun.adversaryMaxSteps."
+              label="Give the adversary read-only tools"
+              onChange={(e) => onChange({ adversaryTools: e.target.checked })}
+            />
+            <Checkbox
+              checked={Boolean(value.adversaryKey?.trim()) && value.adversaryVerify === true}
+              disabled={!value.adversaryKey?.trim()}
+              hint="One more call by the adversary must confirm each new CRITICAL or HIGH finding; one it does not confirm is downgraded to MEDIUM."
+              label="Verify blocking findings"
+              onChange={(e) => onChange({ adversaryVerify: e.target.checked })}
             />
           </div>
         </fieldset>

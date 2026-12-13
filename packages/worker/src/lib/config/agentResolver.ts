@@ -14,7 +14,7 @@ import { asyncLocalStorage } from '@temporalio/activity';
 import { persistActivityTrace } from '../activityContext.js';
 import { logWarn } from '../activityLog.js';
 import { AgentTracer } from '../agentTracer.js';
-import { recordAgentResolution } from './agentResolutions.js';
+import { type AgentResolution, recordAgentResolution } from './agentResolutions.js';
 import { bindingNeedsEnablement, enabledProfileIds, enablementTeamId } from './pluginEnablement.js';
 import {
   ConfigMissingError,
@@ -80,6 +80,19 @@ export interface ResolvedAgent {
   adversaryKey?: string | null;
   /** The number of adversary reviews the pairing allows (`Agent.adversaryRounds`); null = the default. */
   adversaryRounds?: number | null;
+  /**
+   * The pairing's opt-in grounding (`Agent.adversaryRunTests`, `adversaryTools`, `adversaryVerify`),
+   * read from the resolved version itself like the pairing. Optional; absent reads as off.
+   */
+  adversaryRunTests?: boolean;
+  adversaryTools?: boolean;
+  adversaryVerify?: boolean;
+  /**
+   * The rows the model chain walked past this agent (`inheritsModelFrom`), nearest parent first:
+   * each one's key, id, scope and version. Recorded beside the agent's own row for follow-ups
+   * (`WorkflowRun.agentResolutions`). Empty or absent when the agent carries its own model.
+   */
+  modelChain?: Array<{ key: string } & AgentResolution>;
 }
 
 export type AgentRow = NonNullable<Awaited<ReturnType<typeof fetchActiveAgent>>>;
@@ -400,9 +413,10 @@ async function resolveModelForAgent(
 ): Promise<{
   credentialPinId: string | null;
   model: ResolvedModelConfig;
+  modelChain: Array<{ key: string } & AgentResolution>;
   runtime: ImplementerRuntimeKind | null;
 }> {
-  const { reasoning, runtime, source } = await walkModelChain(agent, (key) =>
+  const { parents, reasoning, runtime, source } = await walkModelChain(agent, (key) =>
     fetchActiveAgent(key, ctx)
   );
   if (!source.modelSpec) {
@@ -425,6 +439,7 @@ async function resolveModelForAgent(
       spec,
       systemPrompt: agent.systemPrompt ?? undefined,
     },
+    modelChain: parents.map((p) => ({ id: p.id, key: p.key, scope: p.scope, version: p.version })),
     runtime,
   };
 }
@@ -494,10 +509,13 @@ async function walkModelChain<Row extends ChainRow>(
   agent: Row,
   fetch: (key: string) => Promise<Row | null>
 ): Promise<{
+  /** The rows walked past `agent`, nearest parent first; `source` is the last when non-empty. */
+  parents: Row[];
   reasoning: ReasoningLevel | null;
   runtime: ImplementerRuntimeKind | null;
   source: Row;
 }> {
+  const parents: Row[] = [];
   let source = agent;
   let runtime = runtimeOf(agent);
   let reasoning = reasoningOf(agent);
@@ -514,10 +532,11 @@ async function walkModelChain<Row extends ChainRow>(
       );
     }
     source = parent;
+    parents.push(parent);
     runtime ??= runtimeOf(parent);
     reasoning ??= reasoningOf(parent);
   }
-  return { reasoning, runtime, source };
+  return { parents, reasoning, runtime, source };
 }
 
 /**
@@ -646,12 +665,20 @@ export async function resolveAgent(key: string, ctx?: ResolveCtx): Promise<Resol
     () => resolveAgentUncached(key, ctx)
   );
   // Outside the cache fill, so a run whose resolution was a cache hit records it too. Inside a
-  // run this records the row the key resolved to the first time; it never throws.
+  // run this records the row the key resolved to the first time; it never throws. The parents its
+  // model was inherited from are recorded too, so a follow-up reproduces the whole chain.
   await recordAgentResolution(key, {
     id: resolved.id,
     scope: resolved.scope,
     version: resolved.version,
   });
+  for (const parent of resolved.modelChain ?? []) {
+    await recordAgentResolution(parent.key, {
+      id: parent.id,
+      scope: parent.scope,
+      version: parent.version,
+    });
+  }
   return resolved;
 }
 
@@ -715,11 +742,14 @@ async function resolveAgentUncached(key: string, ctx?: ResolveCtx): Promise<Reso
     );
   }
 
-  const { credentialPinId, model, runtime } = await resolveModelForAgent(agent, ctx);
+  const { credentialPinId, model, modelChain, runtime } = await resolveModelForAgent(agent, ctx);
 
   return {
     adversaryKey: agent.adversaryKey ?? null,
     adversaryRounds: agent.adversaryRounds ?? null,
+    adversaryRunTests: agent.adversaryRunTests === true,
+    adversaryTools: agent.adversaryTools === true,
+    adversaryVerify: agent.adversaryVerify === true,
     credentialPinId,
     harnessProfiles: agent.harnessProfiles,
     id: agent.id,
@@ -727,6 +757,7 @@ async function resolveAgentUncached(key: string, ctx?: ResolveCtx): Promise<Reso
     key,
     mcpConnectionId: agent.mcpConnectionId ?? null,
     model,
+    modelChain,
     origin: agent.origin ?? null,
     runtime,
     scope: agent.scope,

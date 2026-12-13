@@ -418,4 +418,64 @@ describe('runAgentPrFeedbackTask — the original run’s agent version', () => 
     // A run from before the record existed: no rows, so the pins decide.
     expect(args.originalResolutions).toEqual({});
   });
+  it('reproduces the record, runtimes and plugins of the execution that opened the pull request', async () => {
+    base();
+    m.findPr.mockResolvedValue({
+      temporalRunId: 'exec-1',
+      workflow: { temporalWorkflowId: 'wf-original' },
+    });
+    m.findRun.mockResolvedValue({
+      agentResolutions: {
+        __execution: 'exec-1',
+        impl: { id: '0b1c2d3e-0000-4000-8000-0000000000a1', scope: 'ORGANIZATION', version: 2 },
+      },
+      agentRuntimes: { impl: 'claude-code' },
+      harnessProfileVersions: { __execution: 'exec-1' },
+      template: { name: 'Agent Run', origin: 'system:agent-run', teamId: null },
+      temporalRunId: 'exec-1',
+      workRequest: { description: 'the original task', payload: { agentRef: 'impl' } },
+    });
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    const args = vi.mocked(runAgentTaskCore).mock.calls.at(-1)?.[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(args.originalResolutions).toEqual({
+      impl: { id: '0b1c2d3e-0000-4000-8000-0000000000a1', scope: 'ORGANIZATION', version: 2 },
+    });
+    expect(args.originalRunPins).toMatchObject({
+      agentRuntimes: { impl: 'claude-code' },
+      pinFallbacks: [],
+      resolutionsMismatch: false,
+    });
+  });
+
+  it('falls back to the pins when the record belongs to a later execution, and says so', async () => {
+    base();
+    m.findPr.mockResolvedValue({
+      temporalRunId: 'exec-1',
+      workflow: { temporalWorkflowId: 'wf-original' },
+    });
+    m.findRun.mockResolvedValue({
+      agentResolutions: {
+        __execution: 'exec-2',
+        impl: { id: '0b1c2d3e-0000-4000-8000-0000000000a1', scope: 'ORGANIZATION', version: 2 },
+      },
+      agentRuntimes: { impl: 'claude-code' },
+      template: { name: 'Agent Run', origin: 'system:agent-run', teamId: null },
+      temporalRunId: 'exec-0',
+      workRequest: { description: 'the original task', payload: { agentRef: 'impl' } },
+    });
+    await runAgentPrFeedbackTask({ gather: gather(), request: request() });
+    const args = vi.mocked(runAgentTaskCore).mock.calls.at(-1)?.[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(args.originalResolutions).toEqual({});
+    expect(args.originalRunPins).toMatchObject({
+      pinFallbacks: [{ pins: 'agentRuntimes', reason: 'execution_mismatch' }],
+      resolutionsMismatch: true,
+    });
+    expect(args.originalRunPins).not.toHaveProperty('agentRuntimes');
+  });
 });

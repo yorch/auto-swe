@@ -3,7 +3,8 @@ import { AGENT_RUN_TEMPLATE_ORIGIN, AgentRunPayloadSchema } from '@auto-swe/shar
 import { ApplicationFailure } from '@temporalio/activity';
 import { z } from 'zod';
 import { parseAgentRef } from './config/agentRef.js';
-import { resolutionsOf } from './config/agentResolutions.js';
+import { resolutionsForExecution } from './config/agentResolutions.js';
+import { followUpReproduction } from './followUpReproduction.js';
 import { readReviewFeedback } from './reviewFeedback.js';
 
 const Result = z.object({
@@ -53,17 +54,42 @@ export async function loadStoredAgentChange(sourceRunId: string, repoId: string)
     );
   }
   const payload = AgentRunPayloadSchema.safeParse(source.workRequest?.payload);
+  // The execution that produced the result: a follow-up reproduces that execution's record only.
+  const sourceExecution =
+    executionRunIdOf(snapshot?.result) ?? executionRunIdOf(source.steps[0]?.outputs);
   return {
     ...parsed.data,
     agentPayload: payload.success && payload.data.deliver === 'none' ? payload.data : undefined,
-    /** The Agent rows the source run resolved, by key; empty for a run that predates the record. */
-    agentResolutions: resolutionsOf(source.agentResolutions),
+    /**
+     * The Agent rows the source execution resolved, by key; empty for a run that predates the
+     * record, or whose record belongs to another execution of its workflow (`resolutionsMismatch`).
+     */
+    agentResolutions: resolutionsForExecution(source.agentResolutions, sourceExecution).resolutions,
     /** The source run's run-start agent version pins. */
     agentVersions: pinsOf(source.agentVersions),
     baseBranch: payload.success ? payload.data.baseBranch : undefined,
     description: source.workRequest?.description ?? '',
     launchedById: source.launchedById,
+    /** The source run's pin columns, for {@link followUpReproduction}. */
+    originalRun: {
+      agentResolutions: source.agentResolutions,
+      agentRuntimes: source.agentRuntimes,
+      harnessProfileVersions: source.harnessProfileVersions,
+      pinnedSettings: source.pinnedSettings,
+      temporalRunId: source.temporalRunId,
+    },
+    /** The Temporal run id of the execution whose result this is; undefined for an older result. */
+    sourceExecution,
   };
+}
+
+/** The `executionRunId` a stored agent-run result names, when it names one. */
+function executionRunIdOf(result: unknown): string | undefined {
+  const value =
+    result && typeof result === 'object' && !Array.isArray(result)
+      ? (result as Record<string, unknown>).executionRunId
+      : undefined;
+  return typeof value === 'string' && value ? value : undefined;
 }
 
 export async function storedFixInput(reviewRunId: string, repoId: string, agentRef: string) {
@@ -92,6 +118,7 @@ export async function storedFixInput(reviewRunId: string, repoId: string, agentR
       'REVIEW_FIX_INVALID'
     );
   }
+  const reproduction = await followUpReproduction(source.originalRun, source.sourceExecution);
   return {
     baseSha: source.baseSha,
     diff: source.diff,
@@ -101,7 +128,19 @@ export async function storedFixInput(reviewRunId: string, repoId: string, agentR
      * The Agent rows the source run resolved: its worker and adversary resolve by row id from
      * here, ahead of the pins, when the source run recorded them.
      */
-    sourceResolutions: source.agentResolutions,
+    sourceResolutions: reproduction.resolutions,
+    /**
+     * What else of the source execution the fix reproduces: its runtimes and plugin versions, and
+     * the record mismatch and pins it could not reproduce (`followUpReproduction`).
+     */
+    sourceRunPins: {
+      ...(reproduction.agentRuntimes ? { agentRuntimes: reproduction.agentRuntimes } : {}),
+      ...(reproduction.harnessProfileVersions
+        ? { harnessProfileVersions: reproduction.harnessProfileVersions }
+        : {}),
+      pinFallbacks: reproduction.pinFallbacks,
+      resolutionsMismatch: reproduction.resolutionsMismatch,
+    },
     sourceVersion: originalAgentVersion(agentRef, source.agentVersions),
   };
 }

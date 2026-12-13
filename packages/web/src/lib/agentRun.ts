@@ -3,9 +3,11 @@ import {
   ADVERSARY_MIN_ROUNDS,
   ADVERSARY_STATUSES,
   type AdversaryFinding,
+  type AdversaryRuling,
   type AdversaryStatus,
   AGENT_RUN_MAX_PROMPT_CHARS,
   type AgentRunAdversaryOutcome,
+  type AgentRunAdversaryRound,
   type AgentRunDelivery,
 } from '@auto-swe/shared/lib/agentRun';
 import type { EgressPolicy } from '@auto-swe/shared/lib/egressPolicy';
@@ -482,9 +484,71 @@ function parseFinding(f: Record<string, unknown>): AdversaryFinding {
   return {
     detail: typeof f.detail === 'string' ? f.detail : '',
     ...(str(f.path) ? { path: str(f.path) as string } : {}),
+    ...(typeof f.line === 'number' && Number.isInteger(f.line) && f.line > 0
+      ? { line: f.line }
+      : {}),
     severity,
     title: typeof f.title === 'string' ? f.title : '(untitled)',
+    ...(str(f.id) ? { id: str(f.id) as string } : {}),
+    ...(typeof f.isNew === 'boolean' ? { isNew: f.isNew } : {}),
+    ...(str(f.category) ? { category: str(f.category) as string } : {}),
+    ...(typeof f.verified === 'boolean' ? { verified: f.verified } : {}),
+    ...(str(f.note) ? { note: str(f.note) as string } : {}),
   };
+}
+
+const RULINGS = ['fixed', 'not_fixed', 'withdrawn'] as const;
+const TEST_STATUSES = ['passed', 'failed', 'no_command', 'skipped'] as const;
+
+function parseRuling(r: Record<string, unknown>): AdversaryRuling[] {
+  const ruling = RULINGS.find((x) => x === r.ruling);
+  const id = str(r.id);
+  return ruling && id
+    ? [{ id, ruling, ...(str(r.reason) ? { reason: str(r.reason) as string } : {}) }]
+    : [];
+}
+
+function parseRound(r: Record<string, unknown>): AgentRunAdversaryRound[] {
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  if (n(r.round) < 1) {
+    return [];
+  }
+  const counts = isRecord(r.counts) ? r.counts : {};
+  const tests = isRecord(r.tests) ? r.tests : null;
+  const testStatus = tests ? TEST_STATUSES.find((s) => s === tests.status) : undefined;
+  const verify = isRecord(r.verify) ? r.verify : null;
+  return [
+    {
+      blocking: n(r.blocking),
+      counts: {
+        CRITICAL: n(counts.CRITICAL),
+        HIGH: n(counts.HIGH),
+        LOW: n(counts.LOW),
+        MEDIUM: n(counts.MEDIUM),
+      },
+      modelApproved: r.modelApproved === true,
+      round: n(r.round),
+      ...(tests && testStatus
+        ? {
+            tests: {
+              status: testStatus,
+              ...(str(tests.command) ? { command: str(tests.command) as string } : {}),
+              ...(typeof tests.durationMs === 'number' ? { durationMs: tests.durationMs } : {}),
+              ...(str(tests.reason) ? { reason: str(tests.reason) as string } : {}),
+            },
+          }
+        : {}),
+      ...(typeof r.toolSteps === 'number' ? { toolSteps: r.toolSteps } : {}),
+      ...(verify && str(verify.skipped)
+        ? { verify: { skipped: str(verify.skipped) as string } }
+        : verify
+          ? { verify: { confirmed: n(verify.confirmed), downgraded: n(verify.downgraded) } }
+          : {}),
+      ...(Array.isArray(r.skipped)
+        ? { skipped: r.skipped.filter((x): x is string => typeof x === 'string') }
+        : {}),
+    },
+  ];
 }
 
 /** Reads the `adversary` field of a terminate result; `null` unless it carries a known status. */
@@ -509,14 +573,18 @@ function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
     .flatMap((f) =>
       (f.side === 'worker' || f.side === 'adversary') &&
       str(f.key) &&
-      count(f.requested) > 0 &&
+      (count(f.requested) > 0 || f.reason === 'execution_mismatch') &&
       count(f.resolved) > 0
         ? [
             {
               key: str(f.key) as string,
-              requested: count(f.requested),
+              ...(count(f.requested) > 0 ? { requested: count(f.requested) } : {}),
               resolved: count(f.resolved),
               side: f.side as 'worker' | 'adversary',
+              ...(f.reason === 'execution_mismatch'
+                ? { reason: 'execution_mismatch' as const }
+                : {}),
+              ...(str(f.inheritedBy) ? { inheritedBy: str(f.inheritedBy) as string } : {}),
             },
           ]
         : []
@@ -528,6 +596,7 @@ function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
     ...(str(raw.reason) ? { reason: str(raw.reason) as string } : {}),
     roundsAllowed: count(raw.roundsAllowed),
     roundsRun: count(raw.roundsRun),
+    ...(raw.sameFamily === true ? { sameFamily: true } : {}),
     status,
     ...(str(raw.summary) ? { summary: str(raw.summary) as string } : {}),
     workerModelSpec: typeof raw.workerModelSpec === 'string' ? raw.workerModelSpec : '',
@@ -540,6 +609,16 @@ function parseAdversary(raw: unknown): AgentRunAdversaryOutcome | null {
       : {}),
     ...(fallbacks.length > 0 ? { modelFallbacks: fallbacks } : {}),
     ...(versionFallbacks.length > 0 ? { versionFallbacks } : {}),
+    ...(count(raw.deliveredRound) > 0 ? { deliveredRound: count(raw.deliveredRound) } : {}),
+    ...(raw.deliveryFallback === 'restore_failed' || raw.deliveryFallback === 'tree_unavailable'
+      ? { deliveryFallback: raw.deliveryFallback }
+      : {}),
+    ...(Array.isArray(raw.rounds) && raw.rounds.length > 0
+      ? { rounds: raw.rounds.filter(isRecord).flatMap(parseRound) }
+      : {}),
+    ...(Array.isArray(raw.rulings) && raw.rulings.length > 0
+      ? { rulings: raw.rulings.filter(isRecord).flatMap(parseRuling) }
+      : {}),
   };
 }
 

@@ -47,6 +47,24 @@ describe('buildAgentUpdate', () => {
     ).toEqual({ adversaryKey: null, adversaryRounds: null });
   });
 
+  it('turns the grounding switches off with the key, and sends them only when changed', () => {
+    const grounded: AgentRow = {
+      ...BASE,
+      adversaryKey: 'adversarialReviewer',
+      adversaryRunTests: true,
+      adversaryTools: false,
+      adversaryVerify: true,
+    };
+    expect(buildAgentUpdate(grounded, { ...grounded, adversaryTools: true })).toEqual({
+      adversaryTools: true,
+    });
+    expect(buildAgentUpdate(grounded, { ...grounded, adversaryKey: '' })).toEqual({
+      adversaryKey: null,
+      adversaryRunTests: false,
+      adversaryVerify: false,
+    });
+  });
+
   it('sends the harness profile only when it changed, and clears it with an empty list', () => {
     const bound: AgentRow = { ...BASE, harnessProfiles: ['review-kit'], runtime: 'claude-code' };
     expect(buildAgentUpdate(bound, { ...bound, name: 'R2' })).toEqual({ name: 'R2' });

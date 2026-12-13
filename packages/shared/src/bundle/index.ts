@@ -60,9 +60,10 @@ import { formatValidationIssue, validateSpec } from '../workflow/validateSpec.js
  *   plugin's bytes never travel: install reads the commit and refuses a content hash that differs.
  *
  * - **v4** — adds `adversaryKey` / `adversaryRounds` on an agent: the adversary pairing of a
- *   multi-model agent run. The hash rule is unchanged. A producer writes v4 only when some agent
- *   carries one of the two fields ({@link bundleSchemaVersionFor}), so a bundle without a pairing
- *   is still written as v3 and hashes exactly as it did before v4 existed.
+ *   multi-model agent run, and the pairing's optional grounding flags `adversaryRunTests`,
+ *   `adversaryTools` and `adversaryVerify`. The hash rule is unchanged. A producer writes v4 only
+ *   when some agent carries one of these fields ({@link bundleSchemaVersionFor}), so a bundle
+ *   without a pairing is still written as v3 and hashes exactly as it did before v4 existed.
  *
  * **v1 bundles are rejected, not silently re-interpreted.** {@link parseBundle}
  * throws {@link BundleSchemaVersionError} for any schema version it does not accept, so a
@@ -110,6 +111,14 @@ export const BundleAgentSchema = z.object({
    */
   adversaryKey: z.string().nullable().optional(),
   adversaryRounds: z.number().nullable().optional(),
+  /**
+   * The pairing's opt-in grounding (schema v4): tests on a review copy, read-only tools, a
+   * verifier. Absent leaves an installed agent's value as it is. Export writes each only when true;
+   * install refuses one without an adversary key, as the agent library does.
+   */
+  adversaryRunTests: z.boolean().optional(),
+  adversaryTools: z.boolean().optional(),
+  adversaryVerify: z.boolean().optional(),
   description: z.string().nullable().optional(),
   inheritsModelFrom: z.string().nullable().optional(),
   isVerified: z.boolean().optional(),
@@ -392,9 +401,15 @@ export interface BuildBundleManifestInput {
   source?: string;
 }
 
-/** Whether an agent entry carries a v4-only field (either half of the adversary pairing). */
+/** Whether an agent entry carries a v4-only field (the adversary pairing or its grounding). */
 function hasAdversaryField(a: BundleAgent): boolean {
-  return a.adversaryKey !== undefined || a.adversaryRounds !== undefined;
+  return (
+    a.adversaryKey !== undefined ||
+    a.adversaryRounds !== undefined ||
+    a.adversaryRunTests !== undefined ||
+    a.adversaryTools !== undefined ||
+    a.adversaryVerify !== undefined
+  );
 }
 
 /**
@@ -476,7 +491,7 @@ export function parseBundle(input: unknown): BundleManifest {
     if (paired.length > 0) {
       throw new BundleSchemaVersionError(
         `bundleSchemaVersion ${manifest.bundleSchemaVersion} cannot carry an adversary pairing ` +
-          `(agent ${paired.join(', ')}); adversaryKey and adversaryRounds need schema 4. ` +
+          `(agent ${paired.join(', ')}); the adversary fields need schema 4. ` +
           'Re-export and re-sign the bundle with a current toolchain.'
       );
     }

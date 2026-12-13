@@ -38,6 +38,10 @@ export interface AgentRow {
   adversaryKey?: string | null;
   /** Reviews per run, 1-5; null when there is no adversary. */
   adversaryRounds?: number | null;
+  /** The pairing's grounding: tests on a review copy, read-only tools, a verifier. */
+  adversaryRunTests?: boolean;
+  adversaryTools?: boolean;
+  adversaryVerify?: boolean;
   origin: string | null;
   isBuiltIn: boolean;
   isVerified: boolean;
@@ -138,6 +142,10 @@ export interface CreateAgentBody {
   /** Platform-admin only. */
   adversaryKey?: string | null;
   adversaryRounds?: number | null;
+  /** Platform-admin only; each needs `adversaryKey`. */
+  adversaryRunTests?: boolean;
+  adversaryTools?: boolean;
+  adversaryVerify?: boolean;
 }
 
 // Activation is an update-only operation; creating an agent always starts it active.
@@ -156,6 +164,8 @@ export interface AgentSaveWarnings {
   scanWarnings?: string[];
   catalogWarnings?: string[];
   credentialWarnings?: string[];
+  /** The adversary runs on the same model family as the agent it checks (advisory). */
+  pairingWarnings?: string[];
   /** Harness agents that inherit a newly saved model and cannot run on it. */
   runtimeWarnings?: string[];
   /** A new team override only: plugins left out of its starting value because the team has not enabled them. */

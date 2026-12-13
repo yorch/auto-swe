@@ -169,6 +169,8 @@ interface SavedNotice {
   scanWarnings: string[];
   catalogWarnings: string[];
   credentialWarnings: string[];
+  /** The adversary runs on the same model family as the agent it checks. */
+  pairingWarnings: string[];
   /** Harness agents that inherit the newly saved model and cannot run on it. */
   runtimeWarnings: string[];
   /** Plugins left out of a new team override because the team has not enabled them. */
@@ -262,18 +264,21 @@ function AgentLibraryContent() {
     const catalogWarnings = res.catalogWarnings ?? [];
     const credentialWarnings = res.credentialWarnings ?? [];
     const runtimeWarnings = res.runtimeWarnings ?? [];
+    const pairingWarnings = res.pairingWarnings ?? [];
     const profileNotes = res.profileNotes ?? [];
     const profileCarried = res.profileCarried ?? [];
     setSaved(
       scanWarnings.length > 0 ||
         catalogWarnings.length > 0 ||
         credentialWarnings.length > 0 ||
+        pairingWarnings.length > 0 ||
         runtimeWarnings.length > 0 ||
         profileNotes.length > 0 ||
         profileCarried.length > 0
         ? {
             catalogWarnings,
             credentialWarnings,
+            pairingWarnings,
             profileCarried,
             profileNotes,
             runtimeWarnings,
@@ -809,6 +814,7 @@ function AgentLibraryContent() {
             <ModelSaveWarnings
               catalogWarnings={saved.catalogWarnings}
               credentialWarnings={saved.credentialWarnings}
+              pairingWarnings={saved.pairingWarnings}
               runtimeWarnings={saved.runtimeWarnings}
             />
             <Button onClick={() => setSaved(null)} size="sm" variant="ghost">

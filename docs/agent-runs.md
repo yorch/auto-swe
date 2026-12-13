@@ -260,22 +260,51 @@ An Agent version carries the default pairing:
 |---|---|
 | `adversaryKey` | The agent that reviews the worker's output. Any launchable agent key (section 6), the agent's own key included; null means no adversary |
 | `adversaryRounds` | The number of adversary reviews, 1 to 5. Null with a key means 2. Rounds without a key are refused |
+| `adversaryRunTests` | Before each review, run the repository's test command on a review copy of the change and give the result to the adversary (see "Grounding the review"). Off by default |
+| `adversaryTools` | Give the adversary read-only `readFile`, `listDirectory` and `grep` over a review copy of the change. Off by default |
+| `adversaryVerify` | Have one more adversary call confirm each new `CRITICAL` or `HIGH` finding; an unconfirmed one is downgraded to `MEDIUM`. Off by default |
 
-Both are set in the agent library by a platform administrator. On a team's agent library routes too, a
-change to either field takes `platform.agents.runtime.set`, the same floor as the runtime; a team write
+All five are set in the agent library by a platform administrator, the three switches next to the
+pairing. On a team's agent library routes too, a change to any of them takes `platform.agents.runtime.set`, the same floor as the runtime; a team write
 that leaves them out or restates them keeps them. They are versioned like the rest of the agent, so an
 edit cuts a new version and a restore carries them. They are **not inherited** along
 `inheritsModelFrom`: a persona has no adversary unless its own row names one. A write is refused with
 `400` when the key is malformed (`ADVERSARY_KEY_INVALID`), is not launchable
 (`ADVERSARY_NOT_LAUNCHABLE`) or names no active agent reachable from the version's scope
 (`ADVERSARY_NOT_FOUND`), when the rounds are outside 1 to 5 (`ADVERSARY_ROUNDS_INVALID`), or when rounds
-are given without a key (`ADVERSARY_ROUNDS_WITHOUT_KEY`). A bundle carries the pairing of the agents it
-exports, and its install applies the same rules ([bundles.md](./bundles.md#adversary-pairing)).
+are given without a key (`ADVERSARY_ROUNDS_WITHOUT_KEY`), or when a grounding switch is on without a key
+(`ADVERSARY_GROUNDING_WITHOUT_KEY`). A bundle carries the pairing of the agents it exports (the switches
+only when on, in schema 4), and its install applies the same rules ([bundles.md](./bundles.md#adversary-pairing)).
 
 The seeded persona `adversarialReviewer` (inherits its model from `reviewer`, no tools) is the default
 adversary. Its prompt critiques a task, the worker's final text and its diff, and returns a structured
 verdict. A pairing may name any other launchable agent instead. `GET /api/v1/agent-runs/agents`
 returns each agent's `adversary` (`{ key, rounds }` or null; never a prompt).
+
+### Model family
+
+An adversary that shares the worker's model family tends to share its blind spots, so a
+cross-family pairing (a Claude worker with a GPT or Gemini adversary, say) gives the more
+independent review. The platform says so and never refuses on it.
+
+A model's family comes from the model catalog's optional `family` column (`claude`, `gpt`, `gemini`
+for the built-in rows), else from its spec: the provider for `anthropic`, `openai` and `google`; the
+vendor segment of a routed spec such as `openrouter/anthropic/claude-opus-4-6` (an unlisted vendor, as in `openrouter/x-ai/grok-4`, is its own family), or of a dotted id such as `bedrock/anthropic.claude-sonnet`; a known model-name
+prefix (`claude`, `gpt`, `gemini`, `llama`, `mistral`, `deepseek`, `qwen`); finally the provider
+name. Where each side's model is not set on its own agent, it is the model that agent inherits.
+
+The note appears in four places:
+
+- **Agent library save.** A create, edit or restore of a version with an `adversaryKey` answers
+  `pairingWarnings` (beside `catalogWarnings`) when the version's model and the adversary agent's
+  default model are of one family. The agent is saved either way.
+- **Launch form.** The form says so when the models each side would run, the agent's defaults or the
+  ones picked, share a family. `GET /api/v1/agent-runs/agents` returns the default models of a pairing
+  (`adversary.workerModel` and `adversary.model`) for it; the form judges on the names alone.
+- **Launch response.** `effective.adversary` carries `sameFamily: true` and a `warning` sentence
+  when the launch's resolved models share a family, judged with the catalog's families.
+- **Outcome.** `adversary.sameFamily` is `true` on the outcome, and the outcome card and the PR's
+  adversarial-review section carry a note. It is absent when the families differ.
 
 ### Launch fields
 
@@ -328,22 +357,50 @@ gives each agent's pairing.
 A stored review fix and a pull-request feedback follow-up (section 12) run the adversary loop too. Each
 re-plans it from the original launch: the stored `model` and `adversary` request plus the Agent row
 the original run resolved, with the same rounds. Every run records, the first time it resolves each
-agent key, the row it resolved to — id, scope and version — in `WorkflowRun.agentResolutions`; the
-first record of a key in a run is kept, and later resolutions never overwrite it. The record names
-the Temporal execution it was taken in, so a later execution that reuses the workflow id records
-afresh. A follow-up resolves
-the original run's recorded row by id for the worker and for the adversary, so an ORGANIZATION
-override the original run used, or an adversary agent created after it started, is reproduced, and a
+agent key, the row it resolved to — id, scope and version — in `WorkflowRun.agentResolutions`, and
+beside it every row the key's model chain walked (`inheritsModelFrom`): the parent a persona inherits
+its model, runtime and reasoning level from. The first record of a key in a run is kept, and later
+resolutions never overwrite it. The record names the Temporal execution it was taken in, so a later
+execution that reuses the workflow id records afresh.
+
+A follow-up knows which execution it continues. An agent run names its execution's Temporal run id in
+its result (`executionRunId`, kept in the step's outputs) and on the pull request row it opens
+(`PullRequest.temporalRunId`). A stored fix reads the first, a feedback follow-up the second, and the
+original run's record is used only when it names that execution. A record of another execution (a
+later one under the same workflow id), or one that names none, is not used: each side resolves through
+the version pins below, and the fallback is recorded with `reason: 'execution_mismatch'`. A result or
+pull request from before the id was recorded uses the record whichever execution it names.
+
+A follow-up resolves every recorded row by id — the worker's, the adversary's and the parents their
+models are inherited from — so an ORGANIZATION override the original run used, an adversary agent
+created after it started, or the parent row a persona took its model from then, is reproduced, and a
 pairing or default rounds changed after the original run do not change the follow-up. A recorded row
 is used only while it is active and at a scope the follow-up reaches (GLOBAL, or the follow-up's own
-organization), so a row of another organization never resolves. A key the original run did not
-record (a run from before the record existed) resolves the version it pinned instead: its
-`key@version` ref, else its run-start pin in `WorkflowRun.agentVersions`. An adversary that is the
-worker's own key keeps the worker's version. When the recorded row or pinned version no longer
-resolves (deleted, deactivated, or out of scope), that side runs what resolves now; each fallback is
-logged, recorded as an `agent_run.version_fallback` activity event and in the outcome's
-`versionFallbacks` (with its `side`, and the recorded and resolved version numbers), and named in the
-**Adversarial review** section and on the outcome card. Both models are re-checked against
+organization), so a row of another organization never resolves; the rows named by id are part of the
+resolution's cache key. A key the original run did not record (a run from before the record existed)
+resolves the version it pinned instead: its `key@version` ref, else its run-start pin in
+`WorkflowRun.agentVersions`. An adversary that is the worker's own key keeps the worker's version.
+When the recorded row or pinned version no longer resolves (deleted, deactivated, or out of scope),
+that side runs what resolves now; a recorded parent that no longer resolves leaves its child's model to
+the parent that resolves now. Each fallback is logged, recorded as an `agent_run.version_fallback`
+activity event and in the outcome's `versionFallbacks` (with its `side`, the recorded and resolved
+version numbers, `inheritedBy` for a parent, and `reason` for an execution mismatch), and named in the
+**Adversarial review** section and on the outcome card.
+
+The follow-up also runs on the loop and plugin versions its original execution ran with. The original
+run's runtimes (`WorkflowRun.agentRuntimes`, which its first execution snapshots) and harness profile
+versions (`WorkflowRun.harnessProfileVersions`, used only when the pin map's owner is that execution)
+reach the follow-up's resolution ahead of its own run's pins; an agent the original run pinned as having
+no runtime of its own takes the `workspace.agentRunRuntime` value the original run pinned. Only the
+plugin version is carried, never the original run's verified bindings, so a plugin bound on a team's
+agent version is checked against the team's enablement as at any run, and a plugin that is no longer
+approved, or whose pinned version is gone, resolves as at any run. None of this applies when the worker's
+own row fell back, since the loop and plugins belonged to that row. Each pin map or plugin not
+reproduced is logged and recorded as an `agent_run.pin_fallback` activity event, with `pins`
+(`agentRuntimes` or `harnessProfileVersions`), a `reason` (`execution_mismatch`, `profile_unavailable`
+or `version_fallback`) and, for one plugin, its `profile`.
+
+Both models are re-checked against
 `models.selectableAllowlist` for the repository's team as it is now, and a follow-up is not refused for
 an override that is no longer allowed: that side (worker or adversary) falls back to the agent's own
 default model. An original launch that added `adversarialReviewer` by naming its model keeps that
@@ -364,9 +421,10 @@ paused and resumed run.
 
 1. The worker works on the prompt.
 2. The adversary reads the task, the worker's final text and its diff, each fenced as untrusted data,
-   and returns one structured verdict through a single model call with no tools: `approved`, a
-   `summary`, and up to 30 findings (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, each with a title, detail and
-   optional path). A diff over 300,000 characters, up to `agentRun.maxReviewedDiffChars`, is split
+   and returns one structured verdict through a single model call (with no tools unless
+   `adversaryTools` is on): `approved`, a `summary`, `rulings` on the findings it carried (below), and
+   up to 30 findings (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, each with a title, detail and optional path
+   and line). Each finding gets a stable id, `f<round>-<n>`. A diff over 300,000 characters, up to `agentRun.maxReviewedDiffChars`, is split
    with the [code review](./code-review.md) splitter (by file, then by hunk) into parts of at most
    300,000 characters, and each part gets its own call, at most two at once. Each call is told it sees
    part *i* of *N* and is given the fenced list of every changed file. One more call by the same
@@ -379,23 +437,111 @@ paused and resumed run.
    HIGH finding (up to 100 in all); `truncatedFindings` counts what was left out, and
    `truncatedBlockingFindings` how many of those were CRITICAL or HIGH (only past that ceiling). Summaries join under
    their part numbers, the cross-part pass's last.
-3. **Approval is decided in code**: a review approves only when the verdict says `approved` and carries
-   no `CRITICAL` or `HIGH` finding.
-4. If not approved and reviews remain, the worker takes a **revision turn** in the same container: the
-   original task plus the findings, fenced as data and screened for prompt injection as a stored review
-   fix is. Findings the screen refuses are left out.
-5. After approval, or after the last allowed review, delivery follows.
+3. **Approval is decided in code**: a review approves when no `CRITICAL` or `HIGH` finding is left
+   after the rulings and the verifier. The model's `approved` is recorded as a label (`modelApproved`
+   per round) and does not decide.
+4. If `CRITICAL` or `HIGH` findings remain and reviews remain, the worker takes a **revision turn** in
+   the same container: the original task plus those findings only, each with its id, fenced as data
+   and screened for prompt injection as a stored review fix is. Findings the screen refuses are left
+   out. `MEDIUM` and `LOW` findings never start a revision; they go to the pull request and the outcome.
+5. After approval, or after the last allowed review, the best-reviewed round's tree is delivered.
 
 `adversaryRounds` is the number of reviews. With 2 the sequence is work, review, revise, review,
 deliver. A run that pauses for a person's answer keeps its round and the findings it answers, and
 resumes in that round.
 
+### Rulings
+
+Review *k* is given the blocking findings of review *k − 1*, fenced, each with its id, and must rule on
+each in `rulings`: `fixed`, `not_fixed`, or `withdrawn` with a `reason`. A missing ruling, or a
+withdrawal without a reason, counts as `not_fixed`. A finding ruled `fixed` or withdrawn with a reason
+is dropped; any other stays in the review's findings, marked not new (`isNew: false`), and is sent to
+the worker again. New findings carry `isNew: true`. When a diff is reviewed in parts, a carried finding
+is ruled on by the part that holds its file, and one with no path or a file in no part by the
+cross-part pass; when parts disagree, `not_fixed` wins over `withdrawn`, which wins over `fixed`. The
+delivered round's rulings are in the outcome (`rulings`, reasons redacted), and a withdrawal and its reason are shown on the
+outcome card and in the pull request section.
+
+### Grounding the review
+
+Three switches on the worker's Agent version ground the adversary in more than the diff. Each runs
+only while the activity has time left for it beyond a reserve kept for the reviews, the delivery gate
+and the push (20 minutes before the activity's start-to-close timeout); otherwise the step is skipped
+and the round says so (`skipped`, for example `tests: time`). No workflow timeout is extended.
+
+- **Review copies.** The round's tree is read from the agent's container as a binary patch against the
+  base commit, staged in a temporary index under neutral git configuration (fixed diff prefixes, no
+  colour, renames or external diff, so the checkout's own config and index cannot reshape it; untracked
+  files ignored by the tree's `.gitignore` or the repository's excludes are left out, as delivery leaves
+  them out), and applied with hardened git to a fresh checkout of the base commit with egress `blocked`,
+  on the repository's executor image. Nothing else is read from the agent's container. A review copy is
+  an ordinary workspace, never `trusted` (that marks the delivery workspace alone, which runs no
+  repository code): the test copy runs the change's code, so it keeps the deployment's sandbox runtime.
+  It runs untrusted code over test files and configuration taken from the base commit. A copy is
+  created only when a switch needs it, and destroyed in the activity's `finally`.
+- **`adversaryRunTests`.** Before each review a fresh copy is created and the repository's setup runs
+  on it at the base commit, as a code review's test copy is set up (`Connection.setup`, else the base's
+  `.auto-swe/setup.yml`, under `workspace.setupEgressPolicy`; then egress is locked to `blocked`). Only
+  then is the round's change applied and committed, the test files restored to the base commit's, and the
+  repository's test command run, resolved as the delivery gate resolves it, from trusted configuration
+  only (the connection's gate commands, then the base commit's
+  `.auto-swe/gates.yml`, then the detected stack, the built-in Yarn command last: the gate's
+  `runTests`). Setup counts against the time left: a test run starts only with at least 5 minutes
+  left, and the command only with at least a minute left after setup (else `skipped`, `time`). The
+  command is bounded by the time left (at most 10 minutes), and the copy is destroyed as soon as it
+  returns. A setup copy is not reused across rounds, because a reset cannot be relied on to restore
+  what setup installed. The output is redacted, cut to its first and last 10,000
+  characters, screened for prompt injection like a CI log (a match withholds it; the status still
+  counts) and given to the adversary fenced as `untrusted_test_output`. A failing run adds a `HIGH`
+  finding (`f<round>-t`, category `tests`) that only a withdrawal with a reason removes, so a failure
+  the change did not cause can be argued away with a stated reason; the next round's own test run
+  replaces it (a round with no run, `no_command` or `skipped`, settles nothing, and the carried finding
+  waits for a ruling). The next revision prompt carries a failed run's output, fenced and cut to its
+  first and last lines, beside its finding. A repository with no test command (a detected stack with
+  none) gets a note (`no_command`) and no finding.
+- **`adversaryTools`.** Every review call, the cross-part pass and the verifier get `readFile`,
+  `listDirectory` and `grep` over another review copy, not set up and one in which no code is ever
+  run (it is reset and re-patched each round). Nothing writes, runs a command of the repository or reaches the network.
+  Every path is resolved inside the container and refused when it, or a symbolic link on the way,
+  leaves the checkout or names `.git`; the search does not follow links. Output is capped at
+  `workspace.maxToolOutputChars`. A call may take up to `agentRun.adversaryMaxSteps` model steps
+  (default 15, 1 to 50, overridable per team and organization), each priced and debited as it lands.
+- **`adversaryVerify`.** One more call reads the task, the text, the diff and each new `CRITICAL` or
+  `HIGH` finding, and confirms or refutes each. An unconfirmed finding is downgraded to `MEDIUM` with a
+  platform note and `verified: false`; a confirmed one gets `verified: true`. A finding the verifier's
+  answer leaves out keeps its severity and stays unverified (no `verified`, and null in measurement).
+  A verifier that fails keeps every finding as reported.
+
+### The delivered round
+
+With more than one review allowed, each reviewed round's tree is kept as a patch (and stored as an
+`agent_run.adversary_round` artifact of the run, best effort). Every round is scored, by fewer
+`CRITICAL` findings, then fewer `HIGH`, then tests not failing, then fewer `MEDIUM`; a tie goes to the
+later round. A round whose tree could not be kept (over 20 MB as a patch, or unreadable) is scored too:
+when it is the best, the tree in the agent's container is delivered as it is, never an earlier round
+that scored worse.
+
+When an earlier round with a kept tree scored better than the last, the last tree is read first, to
+fall back on, and the earlier tree is restored into the agent's container and read back by digest
+before delivery imports and gates it exactly as it would the last. The outcome's findings, rulings,
+summary, text and status are then that round's, `deliveredRound` names it, and the pull request section
+and outcome card say which round was delivered. When the last tree cannot be read, nothing is restored
+and the last tree is delivered (`deliveryFallback: tree_unavailable`); when the restore fails, the last
+tree is put back and delivered (`deliveryFallback: restore_failed`); both are labelled. Only when the
+last tree cannot be put back either does the run fail with `AGENT_RUN_ROUND_RESTORE_FAILED`, rather than
+deliver a tree no review saw. When the worker stopped mid-revision (a cap), the tree as it is is
+delivered, as before.
+
 ### Status
 
 The outcome's `adversary` field (`agentKey`, `modelSpec`, `workerModelSpec`, `roundsRun`,
 `roundsAllowed`, `status`, `reason`, `summary`, bounded `findings`, and when they apply `chunks`, the
-parts the last review's diff was split into, `truncatedFindings`, `modelFallbacks` and
-`versionFallbacks`) carries one status:
+parts the last review's diff was split into, `truncatedFindings`, `modelFallbacks`,
+`versionFallbacks`, `rulings`, `rounds` (per round: the model's label, counts by severity, the blocking
+count, the test result with command and duration, tool steps, what the verifier confirmed and
+downgraded, and what was skipped), `deliveredRound`, `deliveryFallback` and `grounding`, the switches
+in force) carries
+one of these statuses:
 
 | Status | Meaning |
 |---|---|
@@ -436,6 +582,39 @@ failed is still charged.
 A review is priced at the adversary's own model and debited to the run's ledger, and the worker is
 priced at its own, so both models are charged to the run's tier budget and the organization's usage.
 The budget is re-checked before every review.
+With grounding on, a round also records `agent_run.adversary_tests` (the test result),
+`agent_run.adversary_verify` (the verifier's counts, or its error) and `agent_run.adversary_round` (the
+round's record, rulings and patch size), and delivery of an earlier round records
+`agent_run.adversary_delivered_round`. Tool calls are traced like any agent's.
+
+### Measuring a pairing
+
+Every finding an adversary reports is recorded as an `AdversaryFinding` row (`adversary_findings`),
+once per review round, so a deployment can tell whether a pairing finds problems worth fixing. A
+row carries the run and its Temporal execution, the round, a stable id (`f<round>-<n>`), severity,
+path, line when the adversary named one, title and category, whether it was new that round, the
+worker agent's key and version, and the adversary and worker `<provider>/<model-id>` specs. Rows
+gain marks as the run goes on:
+
+| Mark | Set when |
+|---|---|
+| `ruling`, `rulingReason` | A later round's verdict ruled on the finding: `fixed`, `not_fixed` or `withdrawn` |
+| `verified` | A verifier confirmed (`true`) or refuted (`false`) a blocking finding; null when none ran, it failed, or its answer left the finding out |
+| `delivered` | The finding belongs to the round whose tree the run delivered, or was carried into that round still open |
+| `humanActedOn` | A person raised the same path (and the same line, when both name one) in a pull-request review thread that a feedback follow-up of the run's pull request answered |
+
+Recording is best effort: it runs inside the activity, resolves the run from the activity context,
+is idempotent per `(run, execution, finding id)`, truncates and credential-masks the text it stores,
+and a failure is logged and never fails or changes the run. The rows are removed with their run.
+
+The workflow-run rollup sweep aggregates them into `adversary_finding_daily_rollups` (per day the run
+started, adversary model, worker model, agent and the run's attribution) in the same transaction as the
+other report rollups, and the quality report (`GET /api/v1/reports/quality`, the **Quality** tab of the
+reports page, and its CSV export) gains an `adversary` section with, per agent and model pair: findings,
+the resolution rate (fixed over ruled), the withdrawn rate (withdrawn over ruled), the unconfirmed rate
+(`verified = false` over verified findings) and the human-acted-on rate (over findings). Days inside the
+recompute window are read live from the rows; older days come from the rollups, under the same visibility
+predicate as the other quality figures ([reporting](./reporting.md#quality)).
 
 ---
 
@@ -650,15 +829,38 @@ round follows up with *the same agent*: the original task plus the fenced feedba
 the prompt, resolved at GLOBAL and ORGANIZATION scope, run in a container it cannot push
 from, gated in a fresh trusted container and pushed to the pull request's branch. The
 agent-run ceilings and kill switch apply; the concurrency admission does not — a follow-up
-takes no new slot. The follow-up keeps the original run's worker and adversary agent versions
-(each falling back to the current one when it no longer resolves) and worker model, and runs its
-adversary loop. The models are re-checked against the allowlist and fall back to the agent's default
+takes no new slot. The follow-up keeps the worker and adversary agent versions of the execution
+that opened the pull request, with the parents their models are inherited from (each falling back
+to the current one when it no longer resolves), its worker model, and the runtime and plugin
+versions it ran on, and runs its adversary loop. The models are re-checked against the allowlist and fall back to the agent's default
 when no longer allowed (section 5, Follow-ups). The verdict is added to the round's summary comment.
 
 ---
 
 ## Limitations
 
+- **The adversary's test run installs only the base commit's dependencies.** Setup runs at the base
+  commit, before the change is applied, so a dependency the change adds is not installed, and the
+  test command itself runs with egress `blocked`. A test that needs a new dependency, a service or the
+  network fails there, and that failure becomes a `HIGH` finding unless the adversary withdraws it with
+  a reason. Turn `adversaryRunTests` off for such a repository, or give it a test command that runs
+  offline. A setup failure skips the round's tests (`unavailable`).
+- **Grounding costs time and money.** Each grounded round creates up to two review copies, and the test
+  copy is cloned and set up afresh every round; tools and the verifier are further paid model calls.
+  What does not fit the activity's remaining time is skipped and labelled, not queued, but a setup that
+  starts with the time it needs can still run longer than the time left for extra work.
+- **The round's tree is read with the agent container's own git binary and repository.** Configuration
+  and the index are neutralised, but a tampered binary or object store can still misreport the tree;
+  the patch can carry nothing but file changes onto a clean checkout, and delivery re-reads the tree
+  independently either way.
+- **A round's tree larger than 20 MB as a patch is not kept,** so it can be neither delivered as the best
+  round nor copied for tests or tools; that round's tests and tools are skipped as `unavailable`.
+- **The verifier is the same adversary model,** so it can confirm its own mistake; it catches findings
+  it cannot support when asked to, not systematic ones.
+- **The same-family note is advisory and as good as the family it can find.** A model with no catalog
+  `family` is classed by its name, so a routed spec whose vendor segment or model name the heuristic
+  does not know is classed by its vendor segment (or, with none, its provider), and two unlisted models of one vendor or behind one gateway read as the same family. The launch form judges by name only; the launch response and the outcome also read the
+  catalog. Nothing refuses a same-family pairing.
 - **A run title is best-effort and written once.** The model call runs after the launch, so a list
   shows the prompt until it lands, and a run whose call fails, is declined or is skipped (setting
   off, no credential) keeps showing the prompt. A title is never regenerated, and the
@@ -782,24 +984,33 @@ when no longer allowed (section 5, Follow-ups). The verdict is added to the roun
   is best effort: a failure is logged and never fails the run), is followed up through its run-start
   pins, which name GLOBAL versions only: an ORGANIZATION override it used is followed up by that
   override's latest active version, and an adversary agent with no pin resolves its current version.
+  A run recorded before parents were recorded reproduces the worker and adversary rows but resolves
+  their parents through the cascade, so a change to a parent's model since then reaches the follow-up.
 - **A recorded row that no longer resolves falls back to the current one.** Deactivating or deleting
   the row, or a follow-up whose organization differs from the row's, runs what resolves now, with the
   fallback recorded; the version numbers in `versionFallbacks` do not say which scope each came from.
-- **A follow-up of a reused workflow id reads its latest execution's record.** The run row holds one
-  record, and a later execution that reuses the workflow id replaces it, so a follow-up of the earlier
-  execution's result reproduces the rows the later execution used.
-- **A pull-request feedback follow-up does not reproduce the original runtime.** The loop an agent
-  runs on (`WorkflowRun.agentRuntimes`) and its harness profile versions are pinned by the follow-up's
-  own run, so a reproduced row runs on the runtime and profile versions that apply at the follow-up,
-  not the ones the original run used.
-- **Only the worker and adversary rows themselves are reproduced.** The parent a persona inherits its
-  model from (`inheritsModelFrom`) resolves through the cascade under the follow-up's own pins, so a
-  change to the parent's model since the original run reaches the follow-up.
+- **One record per run row.** The run row holds one record, and a later execution that reuses the
+  workflow id replaces it, so a follow-up of the earlier execution's result cannot reproduce its rows:
+  it detects the mismatch and resolves through the run-start pins, which name GLOBAL versions only. The
+  same holds for the runtimes, which the row's first execution snapshots, and for the plugin versions of
+  an execution whose pin map a later one replaced. A result or pull request from before the execution
+  id was recorded cannot detect the mismatch and reproduces whatever the row holds.
+- **Runtimes and plugin versions are reproduced from the original run's pins, not from what ran.** An
+  agent with no runtime pinned at the original run's start, or whose snapshot left it out, resolves its
+  runtime afresh in the follow-up, and a plugin the original execution never pinned is resolved as at
+  any run. The original run's verified plugin bindings are not carried, so a team that has since
+  removed a plugin's enablement fails the follow-up closed, as it would fail a new run.
 - **Each revision is a new turn.** The worker keeps its files in the container, not its earlier
   conversation; the findings in the prompt are all it knows of the review.
 - **The adversary reads an approximate diff.** Fencing rewrites `<` and `>` to `‹` and `›` so the text
   cannot close its own fence.
 - **A failed review call does not fail the run.** It degrades to `skipped` or `incomplete` with the
   reason `adversary_error` and the change is delivered unreviewed.
+- **Adversary measurement is a sample, not a verdict.** A rate counts what the adversary reported and
+  what the loop did with it; a finding the worker fixed may have been wrong, and a finding nobody
+  raised again may have been right. The human-acted-on mark matches by path (and line) only, so an
+  unrelated thread on the same file counts, and a run's findings are only linked while a feedback
+  follow-up runs on the run's own pull request. A day older than the recompute window keeps the rollup
+  it was built with, so a mark set after that (a late review thread) is not added to it.
 - **The allowlist is not a data-residency control on its own.** Every listed model receives the
   repository's code; list only providers you are willing to send code to.
