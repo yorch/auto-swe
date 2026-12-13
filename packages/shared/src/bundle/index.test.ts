@@ -4,6 +4,8 @@ import { normaliseLocation } from '../lib/skillSource/index.js';
 import { BUILTIN_SHELL_IMAGES } from '../workflow/shellImageAllowlist.js';
 import { SPEC_SCHEMA_VERSION } from '../workflow/spec.js';
 import {
+  ACCEPTED_BUNDLE_SCHEMA_VERSIONS,
+  BASE_BUNDLE_SCHEMA_VERSION,
   BUNDLE_SCHEMA_VERSION,
   type BundleEntities,
   type BundleManifest,
@@ -11,6 +13,7 @@ import {
   buildBundleManifest,
   bundleAgentRuntimeWarnings,
   bundleContainerImageWarnings,
+  bundleSchemaVersionFor,
   computeContentHash,
   parseBundle,
   pluginRefProblem,
@@ -234,13 +237,13 @@ describe('buildBundleManifest', () => {
       version: goldenInput.version,
     };
     expect(buildBundleManifest(goldenInput)).toEqual({
-      bundleSchemaVersion: BUNDLE_SCHEMA_VERSION,
+      bundleSchemaVersion: BASE_BUNDLE_SCHEMA_VERSION,
       dependencies,
       entities,
       metadata: {
         ...metadata,
         contentHash: computeContentHash({
-          bundleSchemaVersion: BUNDLE_SCHEMA_VERSION,
+          bundleSchemaVersion: BASE_BUNDLE_SCHEMA_VERSION,
           dependencies,
           entities,
           metadata,
@@ -442,6 +445,79 @@ describe('agent runtimes', () => {
     const without = withAgents([{ key: 'a', name: 'A' }]);
     const withUndefined = withAgents([{ key: 'a', name: 'A', runtime: undefined }]);
     expect(withUndefined.metadata.contentHash).toBe(without.metadata.contentHash);
+  });
+});
+
+describe('schema v4 adversary pairing', () => {
+  const build = (agents: BundleEntities['agents']) =>
+    buildBundleManifest({
+      createdAt: '2026-01-01T00:00:00.000Z',
+      entities: { ...emptyEntities, agents },
+      name: 'pack',
+      version: '1.0.0',
+    });
+  const json = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+
+  it('writes v3 when no agent carries a pairing field, and v4 when one does', () => {
+    const plain = build([{ key: 'a', name: 'A' }]);
+    expect(plain.bundleSchemaVersion).toBe(BASE_BUNDLE_SCHEMA_VERSION);
+    expect(bundleSchemaVersionFor(plain.entities)).toBe(3);
+    // An absent pairing hashes exactly as a bundle written before the fields existed.
+    expect(build([{ adversaryKey: undefined, key: 'a', name: 'A' }]).metadata.contentHash).toBe(
+      plain.metadata.contentHash
+    );
+
+    const paired = build([{ adversaryKey: 'b', adversaryRounds: 2, key: 'a', name: 'A' }]);
+    expect(paired.bundleSchemaVersion).toBe(BUNDLE_SCHEMA_VERSION);
+    expect(BUNDLE_SCHEMA_VERSION).toBe(4);
+    expect(verifyContentHash(parseBundle(json(paired))).ok).toBe(true);
+    // An explicit null (clear on install) is a v4 field too.
+    expect(build([{ adversaryKey: null, key: 'a', name: 'A' }]).bundleSchemaVersion).toBe(4);
+  });
+
+  it('refuses a pairing field on a manifest that declares v2 or v3', () => {
+    for (const version of [2, 3]) {
+      for (const agent of [
+        { adversaryKey: 'b', key: 'a', name: 'A' },
+        { adversaryRounds: 2, key: 'a', name: 'A' },
+        { adversaryKey: null, key: 'a', name: 'A' },
+      ]) {
+        const m = { ...build([agent]), bundleSchemaVersion: version };
+        expect(() => parseBundle(json(m))).toThrow(BundleSchemaVersionError);
+        expect(() => parseBundle(json(m))).toThrow(
+          /adversaryKey and adversaryRounds need schema 4/
+        );
+      }
+    }
+  });
+
+  it('accepts v2, v3 and v4 and names them in the refusal of any other', () => {
+    expect(ACCEPTED_BUNDLE_SCHEMA_VERSIONS).toEqual([2, 3, 4]);
+    expect(() => parseBundle({ ...manifest(), bundleSchemaVersion: 5 })).toThrow(/accepts 2, 3, 4/);
+  });
+
+  it('applies the agent library rules to each pairing', () => {
+    const errors = validateBundleAgents(
+      build([
+        { adversaryKey: 'b', adversaryRounds: 3, key: 'ok', name: 'Ok' },
+        { adversaryKey: 'b', key: 'okNoRounds', name: 'Ok' },
+        { adversaryKey: null, adversaryRounds: null, key: 'cleared', name: 'C' },
+        { adversaryKey: 'b', adversaryRounds: 6, key: 'tooMany', name: 'T' },
+        { adversaryKey: 'b', adversaryRounds: 0, key: 'zero', name: 'Z' },
+        { adversaryKey: 'b', adversaryRounds: 1.5, key: 'fraction', name: 'F' },
+        { adversaryRounds: 2, key: 'noKey', name: 'N' },
+        { adversaryKey: 'has space', key: 'badKey', name: 'B' },
+        { adversaryKey: 'evalJudge', key: 'internal', name: 'I' },
+      ])
+    );
+    expect(errors).toEqual([
+      expect.stringMatching(/^agent 'tooMany' \[ADVERSARY_ROUNDS_INVALID\]/),
+      expect.stringMatching(/^agent 'zero' \[ADVERSARY_ROUNDS_INVALID\]/),
+      expect.stringMatching(/^agent 'fraction' \[ADVERSARY_ROUNDS_INVALID\]/),
+      expect.stringMatching(/^agent 'noKey' \[ADVERSARY_ROUNDS_WITHOUT_KEY\]/),
+      expect.stringMatching(/^agent 'badKey' \[ADVERSARY_KEY_INVALID\]/),
+      expect.stringMatching(/^agent 'internal' \[ADVERSARY_NOT_LAUNCHABLE\]/),
+    ]);
   });
 });
 

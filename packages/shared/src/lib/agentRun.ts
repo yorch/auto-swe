@@ -104,6 +104,60 @@ export const ADVERSARY_MAX_FINDINGS = 30;
 export const ADVERSARY_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
 export type AdversarySeverity = (typeof ADVERSARY_SEVERITIES)[number];
 
+const ADVERSARY_KEY_GRAMMAR = /^[A-Za-z0-9_.-]{1,100}$/;
+
+/** Why an Agent version's adversary pairing is refused; `ADVERSARY_NOT_FOUND` needs a database. */
+export interface AdversaryPairingError {
+  code:
+    | 'ADVERSARY_KEY_INVALID'
+    | 'ADVERSARY_NOT_FOUND'
+    | 'ADVERSARY_NOT_LAUNCHABLE'
+    | 'ADVERSARY_ROUNDS_INVALID'
+    | 'ADVERSARY_ROUNDS_WITHOUT_KEY';
+  message: string;
+}
+
+/**
+ * The checks on an adversary pairing that need no database, or `null`: rounds are a whole number
+ * from {@link ADVERSARY_MIN_ROUNDS} to {@link ADVERSARY_MAX_ROUNDS} and need a key; the key is
+ * well formed and, when `checkLaunchable`, launchable. The agent library applies these on save
+ * (and then looks the key up), bundle install and the SDK apply them to a bundle's agents.
+ */
+export function adversaryPairingError(
+  pairing: { adversaryKey?: string | null; adversaryRounds?: number | null },
+  checkLaunchable: boolean
+): AdversaryPairingError | null {
+  const key = pairing.adversaryKey ?? null;
+  const rounds = pairing.adversaryRounds ?? null;
+  if (
+    rounds !== null &&
+    (!Number.isInteger(rounds) || rounds < ADVERSARY_MIN_ROUNDS || rounds > ADVERSARY_MAX_ROUNDS)
+  ) {
+    return {
+      code: 'ADVERSARY_ROUNDS_INVALID',
+      message: `adversaryRounds must be a whole number from ${ADVERSARY_MIN_ROUNDS} to ${ADVERSARY_MAX_ROUNDS}.`,
+    };
+  }
+  if (key === null) {
+    return rounds === null
+      ? null
+      : {
+          code: 'ADVERSARY_ROUNDS_WITHOUT_KEY',
+          message: 'adversaryRounds needs an adversaryKey: set both, or clear both.',
+        };
+  }
+  if (!ADVERSARY_KEY_GRAMMAR.test(key)) {
+    return { code: 'ADVERSARY_KEY_INVALID', message: `'${key}' is not a valid agent key.` };
+  }
+  if (checkLaunchable && !isLaunchableAgentKey(key)) {
+    return {
+      code: 'ADVERSARY_NOT_LAUNCHABLE',
+      message: `Agent '${key}' is not launchable, so it cannot be an adversary.`,
+    };
+  }
+  return null;
+}
+
 /** Refusal codes shared by the gateway (HTTP error `code`) and the worker (failure type). */
 export const MULTI_MODEL_ERROR_CODES = {
   ADVERSARY_NOT_LAUNCHABLE: 'ADVERSARY_NOT_LAUNCHABLE',
@@ -187,6 +241,34 @@ export interface AgentRunAdversaryOutcome {
   summary?: string;
   /** The last verdict's findings, bounded by ADVERSARY_MAX_FINDINGS. */
   findings: AdversaryFinding[];
+  /** How many parts the last review's diff was split into, when it was more than one. */
+  chunks?: number;
+  /**
+   * A follow-up's model overrides that are no longer on `models.selectableAllowlist`: that side
+   * ran on the agent's own default instead. Absent when nothing fell back.
+   */
+  modelFallbacks?: AgentRunModelFallback[];
+  /**
+   * A follow-up's sides (worker, adversary) whose original run's agent version no longer resolves
+   * (deleted or deactivated): that side ran the version that resolves now instead. Absent when
+   * every version held.
+   */
+  versionFallbacks?: AgentRunVersionFallback[];
+}
+
+/** The agent version a follow-up asked for (its original run's) and the one it ran instead. */
+export interface AgentRunVersionFallback {
+  side: 'worker' | 'adversary';
+  key: string;
+  requested: number;
+  resolved: number;
+}
+
+/** One side of a follow-up whose stored model override fell back to the agent's default. */
+export interface AgentRunModelFallback {
+  side: 'worker' | 'adversary';
+  /** The override the original launch asked for, no longer allowed. */
+  requested: string;
 }
 
 /** `<key>` or `<key>@<version>`, the grammar `parseAgentRef` accepts. */

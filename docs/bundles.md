@@ -12,7 +12,7 @@ Only secret-free, deployment-portable library content is exported:
 
 | Entity | Included |
 |---|---|
-| `Agent` | Global definitions with `modelSpec` or `inheritsModelFrom`, `systemPrompt`, `skillRefs`, `toolKeys`, and `runtime` and `reasoning` when the agent has them |
+| `Agent` | Global definitions with `modelSpec` or `inheritsModelFrom`, `systemPrompt`, `skillRefs`, `toolKeys`, and `runtime`, `reasoning` and the adversary pairing (`adversaryKey`, `adversaryRounds`) when the agent has them |
 | `Skill` | Name, description, prompt text, `origin`, `isVerified` |
 | `ScannerPattern` | Label, type, pattern, flags (safe subset only), `origin` |
 | `WorkflowTemplate` | Active version's `WorkflowSpec`, `name`, `description`, `inputSchema`, `origin` |
@@ -22,7 +22,7 @@ Connection **instances** (URLs, credentials, team bindings, `mcpConnectionId`) a
 exported. A bundle only *declares* the connection types its templates require through
 `dependencies`, so an installer can re-wire them to local `Connection` rows.
 
-## Manifest format (v3)
+## Manifest format (v3 and v4)
 
 `packages/shared/src/bundle/index.ts` owns the schema and the hashing rules. The manifest looks
 like:
@@ -47,11 +47,26 @@ The `contentHash` is a sha256 over the canonicalized manifest **minus** `metadat
 `metadata.signature`, and `metadata.signedBy`. Because the hash covers `metadata.name`,
 `metadata.version`, `createdAt`, `source`, and `description`, a bundle's identity is bound to its
 content: relabeling or re-versioning a signed bundle invalidates the hash and the signature.
-Schema v1 bundles (which signed only entities and dependencies) are rejected outright. Schema v2
-bundles are still accepted: they carry no `plugins`, and they hash exactly as they were signed.
-Every bundle the platform or the SDK writes is v3. `entities.plugins` is left out of the manifest
-when empty, so a bundle with no plugins has one spelling and one hash; a v2 bundle that carries
-`plugins` is refused.
+Schema v1 bundles (which signed only entities and dependencies) are rejected outright. Schema v2,
+v3 and v4 bundles are accepted, each hashing exactly as it was signed. A field a later version added
+is refused in a manifest that declares an earlier one: `plugins` needs v3, and an agent's
+`adversaryKey` or `adversaryRounds` needs v4. The platform and the SDK write the lowest version the
+content needs: v4 when some agent carries an adversary pairing field, v3 otherwise, so a bundle with
+no pairing is byte-for-byte, and hash-for-hash, what it was before v4 existed. `entities.plugins` is
+left out of the manifest when empty, so a bundle with no plugins has one spelling and one hash.
+
+### Adversary pairing
+
+An agent entry may carry the pairing of a multi-model agent run
+([agent-runs.md §5](./agent-runs.md#5-worker-and-adversary-models)): `adversaryKey`, the agent whose model reviews
+the agent's runs, and `adversaryRounds`, how many critique rounds it gets. An export writes each only
+when the agent has a value, never `null`. On install the fields follow the `runtime` rule: absent
+leaves the installed agent's value as it is, and `null` clears it. Both halves are checked with the
+agent library's save rules. Rounds must be a whole number from 1 to 5 and need a key, and the key must
+be a well-formed key of a launchable agent; these are checked before any write, and by `validateBundle`
+in the SDK. Once the install has written every agent the bundle carries, each key the bundle sets must
+name an active GLOBAL agent, one in the bundle or one already installed; otherwise the whole install is
+refused (`400`) and nothing is written. A preview names a key that names neither in its `warnings`.
 
 ### Plugin references
 
@@ -179,6 +194,8 @@ On install the gateway:
    install (and fails `validateBundle` in the SDK). An agent the bundle puts on a harness adds an
    advisory warning naming the harness — for `claude-code`, that it holds a model credential inside
    the workspace container ([agents.md §3.7](./agents.md#37-runtimes-mastra-and-the-harnesses)).
+   Every agent's adversary pairing is checked with the agent library's rules (see
+   [Adversary pairing](#adversary-pairing)).
    An agent a bundle creates or rewrites installs unverified: re-installing over an existing
    GLOBAL agent replaces its prompt in place and clears `isVerified`, whatever the bundle's trust
    state. A bundle's `metadata.source` becomes the `origin` of every row it writes, so the install
@@ -325,11 +342,15 @@ separately.
   deployment sets them on its own connection.
 - **Template versions are exported as a single spec.** The active version is frozen into the bundle;
   experiment versions and version history are not carried.
-- **A bundle without a `runtime` or `reasoning` leaves an installed agent's value as it is.** Absent
+- **A bundle without a `runtime`, `reasoning` or adversary pairing leaves an installed agent's value as it is.** Absent
   is not the same as `null`: a manifest written before the field existed must not clear an admin's
   choice, so only an explicit `null` clears it on re-install, and a new agent starts with none. An
   export writes each field only for an agent that has a value, so a bundle of agents with none
   hashes as it did before the fields existed.
+- **Only the deployment knows whether an adversary key exists.** `validateBundle` checks a pairing's
+  shape and that its key is launchable; whether the key names an active agent is known only at
+  install. A pairing the bundle leaves absent is the installed one, and the install re-checks only its
+  shape, as an edit of another field in the agent library does.
 - **A plugin reference's `ref` only sets a created profile's ref.** It does not change the commit
   read (always `sha`), and a reused profile keeps its own ref, so installing a bundle never moves
   an existing profile onto a branch. The bytes are read from the source host at install time, so

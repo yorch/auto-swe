@@ -38,7 +38,7 @@ import {
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
 import { toImplementerRuntime, toReasoningLevel } from '@auto-swe/shared/types/api';
 import { collectAuthoredCode, materializeUses, type WorkflowSpec } from '@auto-swe/shared/workflow';
-
+import { adversarySaveError } from './agentLibraryService.js';
 import {
   applyPlugins,
   BundlePluginWarningsError,
@@ -457,6 +457,9 @@ export async function exportBundle(
     }
     seenAgentKeys.add(a.key);
     agents.push({
+      // The pairing only when set: an export with no pairing is written as v3 and hashes as before.
+      ...(a.adversaryKey ? { adversaryKey: a.adversaryKey } : {}),
+      ...(a.adversaryRounds != null ? { adversaryRounds: a.adversaryRounds } : {}),
       description: a.description,
       inheritsModelFrom: a.inheritsModelFrom,
       isVerified: a.isVerified,
@@ -785,6 +788,39 @@ function validateBundleForInstall(raw: unknown, opts: InstallOptions): Validated
   return { manifest, origin, trust, trustState };
 }
 
+/** A bundle agent entry and the GLOBAL lineage head the install wrote for it. */
+interface WrittenAgent {
+  entry: BundleAgent;
+  row: { adversaryKey?: string | null; adversaryRounds?: number | null };
+}
+
+/**
+ * Refuse the install when an agent it wrote carries an adversary pairing the agent library would
+ * refuse on save ({@link adversarySaveError} at GLOBAL scope): the key must name an active agent
+ * (the bundle's own are written by now, so it may name one of them or one already installed).
+ * A pairing the bundle leaves absent is the installed one, re-checked only for its shape, as an
+ * edit of another field is in the agent library.
+ */
+async function assertBundlePairings(tx: InstallTx, written: WrittenAgent[]): Promise<void> {
+  const errors: string[] = [];
+  for (const { entry, row } of written) {
+    const issue = await adversarySaveError(
+      tx,
+      { adversaryKey: row.adversaryKey ?? null, adversaryRounds: row.adversaryRounds ?? null },
+      { key: entry.key, scope: 'GLOBAL' },
+      entry.adversaryKey !== undefined && entry.adversaryKey !== null
+    );
+    if (issue) {
+      errors.push(`agent '${entry.key}' [${issue.code}]: ${issue.message}`);
+    }
+  }
+  if (errors.length > 0) {
+    throw new BundleIntegrityError(
+      `bundle contains invalid adversary pairing(s):\n  - ${errors.join('\n  - ')}`
+    );
+  }
+}
+
 /**
  * Install a bundle as a GLOBAL managed base layer (idempotent; re-install = upgrade).
  * Validates the schema + content hash and the dependency manifest *before* any
@@ -933,6 +969,7 @@ export async function installBundle(
         counts.scannerPatterns++;
       }
 
+      const written: WrittenAgent[] = [];
       for (const a of manifest.entities.agents) {
         const base = {
           description: a.description ?? null,
@@ -945,8 +982,10 @@ export async function installBundle(
           // Absent leaves the installed runtime alone — a bundle authored before the
           // field existed must not clear an admin's choice — while `null` clears it.
           ...(a.runtime !== undefined ? { runtime: a.runtime } : {}),
-          // The same rule for the reasoning level.
+          // The same rule for the reasoning level and the adversary pairing (schema v4).
           ...(a.reasoning !== undefined ? { reasoning: a.reasoning } : {}),
+          ...(a.adversaryKey !== undefined ? { adversaryKey: a.adversaryKey } : {}),
+          ...(a.adversaryRounds !== undefined ? { adversaryRounds: a.adversaryRounds } : {}),
           // DbNull (not undefined) so a re-install clears a stale toolKeys override
           // rather than leaving the prior value on the managed base-layer row.
           toolKeys: a.toolKeys ?? Prisma.DbNull,
@@ -992,8 +1031,13 @@ export async function installBundle(
             });
           }
         }
+        written.push({ entry: a, row: agent });
         counts.agents++;
       }
+
+      // Once every bundle agent is written, so a key may name one later in the bundle: each
+      // pairing an agent ends up with meets the agent library's save rules, or nothing installs.
+      await assertBundlePairings(tx, written);
 
       for (const t of manifest.entities.templates) {
         await installBundleTemplate(tx, t, origin, opts.installedById ?? null);
@@ -1132,6 +1176,35 @@ export interface BundlePreviewPlugin {
 }
 
 /**
+ * One note per agent whose adversary key names neither an agent in the bundle nor an active
+ * GLOBAL agent here: the install refuses such a pairing (`ADVERSARY_NOT_FOUND`), so a preview
+ * says so first.
+ */
+async function missingAdversaryWarnings(
+  prisma: PrismaClient,
+  manifest: BundleManifest
+): Promise<string[]> {
+  const inBundle = new Set(manifest.entities.agents.map((a) => a.key));
+  const notes: string[] = [];
+  for (const a of manifest.entities.agents) {
+    const key = a.adversaryKey;
+    if (!key || inBundle.has(key)) {
+      continue;
+    }
+    const found = await prisma.agent.findFirst({
+      select: { id: true },
+      where: { isActive: true, key, scope: 'GLOBAL' },
+    });
+    if (!found) {
+      notes.push(
+        `agent '${a.key}': adversary '${key}' is not in the bundle and no active GLOBAL agent has that key, so the install will refuse it`
+      );
+    }
+  }
+  return notes;
+}
+
+/**
  * Dry run of {@link installBundle}: runs the same pre-write checks and reports what the install
  * would create or replace, without writing. Skill text is scanned so findings are visible
  * before anything lands.
@@ -1220,6 +1293,7 @@ export async function previewBundle(
   }
   warnings.push(...bundleAgentRuntimeWarnings(manifest));
   warnings.push(...bundleContainerImageWarnings(manifest));
+  warnings.push(...(await missingAdversaryWarnings(prisma, manifest)));
   warnings.push(...pluginPlans.flatMap((p) => p.warnings));
   for (const d of pluginDecisions) {
     const w = reuseVersionWarning(d);
