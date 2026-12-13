@@ -8,6 +8,9 @@ const PROVIDER_NAMES: Record<string, string> = {
 };
 
 export function readinessSummary(item: ReadinessItem, data: Readiness): string[] {
+  if (item.hint && !item.ok) {
+    return [`${item.hint.message} ${item.hint.nextStep}`];
+  }
   if (item.id !== 'credentials' || item.ok) {
     return [item.detail];
   }

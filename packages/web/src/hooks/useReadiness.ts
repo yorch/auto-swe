@@ -10,7 +10,10 @@ export interface ReadinessItem {
   id: ReadinessItemId;
   label: string;
   ok: boolean;
+  /** The raw text; show it behind a "Details" disclosure. */
   detail: string;
+  /** A plain reading of `detail` when the item failed on an infrastructure error. */
+  hint?: { kind: string; message: string; nextStep: string };
   /** The studio page (and tab) that fixes this item. */
   href: string;
 }

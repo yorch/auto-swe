@@ -16,6 +16,7 @@
     "./lib/temporalTracing": "./dist/lib/temporalTracing.js",
     "./lib/crypto": "./dist/lib/crypto.js",
     "./lib/egressPolicy": "./dist/lib/egressPolicy.js",
+    "./lib/infraErrorHint": "./dist/lib/infraErrorHint.js",
     "./lib/reportDigestUnsubscribe": "./dist/lib/reportDigestUnsubscribe.js",
     "./lib/securityTraceTags": "./dist/lib/securityTraceTags.js",
     "./lib/runEffects": "./dist/lib/runEffects.js",

@@ -136,6 +136,10 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/egressPolicy.ts'),
       },
       {
+        find: '@auto-swe/shared/lib/infraErrorHint',
+        replacement: path.resolve(__dirname, 'packages/shared/src/lib/infraErrorHint.ts'),
+      },
+      {
         find: '@auto-swe/shared/lib/crypto',
         replacement: path.resolve(__dirname, 'packages/shared/src/lib/crypto.ts'),
       },

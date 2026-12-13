@@ -4,6 +4,7 @@ import {
   loadCoverageInput,
 } from '@auto-swe/shared/lib/credentialCoverage';
 import { deploymentAgentRequirements } from '@auto-swe/shared/lib/deploymentAgents';
+import { type InfraErrorHint, classifyInfraError } from '@auto-swe/shared/lib/infraErrorHint';
 import { SEED_PLACEHOLDER_REPO } from '@auto-swe/shared/lib/seedPlaceholder';
 import { resolveGitHubConfig } from '@auto-swe/shared/lib/systemConfig';
 import { runUnscoped } from '@auto-swe/shared/lib/tenantGuard';
@@ -38,7 +39,10 @@ export interface ReadinessItem {
   id: 'credentials' | 'embeddings' | 'github' | 'connections' | 'egress';
   label: string;
   ok: boolean;
+  /** The raw text; pages show it behind a "Details" disclosure. */
   detail: string;
+  /** A plain-language reading of `detail` when the item failed on an infrastructure error. */
+  hint?: InfraErrorHint;
   href: string;
 }
 
@@ -141,6 +145,9 @@ export const readinessRoutes: FastifyPluginAsync = async (fastify) => {
     const items: ReadinessItem[] = [
       {
         detail: egress.detail,
+        ...(!egress.ok && classifyInfraError(egress.detail)
+          ? { hint: classifyInfraError(egress.detail) as InfraErrorHint }
+          : {}),
         href: '/admin/platform-settings#group-workspace',
         id: 'egress',
         informational: egress.reports.length === 0,
