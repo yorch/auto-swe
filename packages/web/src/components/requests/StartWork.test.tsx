@@ -535,6 +535,19 @@ describe('StartWork', () => {
     expect(screen.getByText('orchestrate form').closest('[hidden]')).not.toBeNull();
   });
 
+  it('leaves a mode that was never chosen out of the page, then keeps it once visited', () => {
+    auth.role = 'USER';
+    gateway();
+    render(withQuery(<StartWork />));
+    // Only the first mode's controls exist; the agent form is not a hidden duplicate.
+    expect(screen.queryByText('agent form')).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: /run an agent/i }));
+    expect(screen.getByText('agent form')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: /orchestrate agents/i }));
+    // Visited, so its half-filled form is kept (hidden) rather than thrown away.
+    expect(screen.getByText('agent form').closest('[hidden]')).not.toBeNull();
+  });
+
   it('neither offers nor starts in orchestration without a session', () => {
     auth.role = '';
     gateway();
